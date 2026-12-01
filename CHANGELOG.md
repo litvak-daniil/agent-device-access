@@ -51,6 +51,8 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
     itself, or why it does not. The CLI keeps the request in a new store item, `renewal:<name>`, and takes
     `renewal.lock` in its config dir, so commands run at once renew once. The function is redeployed; the database,
     the wire and the devices are unchanged, and a v0.3.0 CLI reads the store as before.
+12. `status` with a flag it does not know now prints only the usage on stderr, as every other command does;
+    before, package flag's own error and help for `status` came first.
 
 ## 0.3.0 (2026-12-01)
 

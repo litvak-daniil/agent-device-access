@@ -44,6 +44,7 @@ func runUser(store Store, b *board, iss *issuer, command string, args []string, 
 		return 0, use(store, args[0], out)
 	case "status":
 		flags := flag.NewFlagSet("status", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
 		sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
 		if err := flags.Parse(args); err != nil {
 			return 0, errUsage

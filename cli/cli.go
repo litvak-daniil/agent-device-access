@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -69,6 +70,14 @@ device (Linux with systemd, as root):
   version
 `
 
+// The commands of each role, as usage names them. dispatch routes by these lists, and the role's function has a case
+// for each name; cli/dispatch_test.go checks both against usage.
+var (
+	ownerCommands  = []string{"init", "add", "enroll", "pass", "revoke", "devices", "approve", "import"}
+	userCommands   = []string{"use", "status", "info", "exec", "login", "mfa", "logout", "request"}
+	deviceCommands = []string{"join", "check", "run", "uninstall", "version"}
+)
+
 // output writes results to stdout and explanations to stderr, so that `$(device-access pass ...)` is the bundle.
 type output struct{ stdout, stderr io.Writer }
 
@@ -104,8 +113,7 @@ var errUsage = errors.New("usage")
 // command that is not a device's, an unknown one too, first opens the store, the board, the known devices and the
 // issuer, so that a bad configuration is the error, not the usage.
 func dispatch(command string, args []string, out *output) (int, error) {
-	switch command {
-	case "run", "join", "check", "uninstall", "version":
+	if slices.Contains(deviceCommands, command) {
 		return 0, runDevice(command, args, out)
 	}
 	store, err := openStore()
@@ -124,10 +132,10 @@ func dispatch(command string, args []string, out *output) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	switch command {
-	case "init", "add", "enroll", "pass", "revoke", "devices", "import", "approve":
+	switch {
+	case slices.Contains(ownerCommands, command):
 		return 0, runOwner(openOwner(store, known, b, out, iss), command, args)
-	case "use", "status", "info", "exec", "login", "mfa", "logout", "request":
+	case slices.Contains(userCommands, command):
 		return runUser(store, b, iss, command, args, out)
 	}
 	return 0, errUsage
