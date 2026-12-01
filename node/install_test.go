@@ -95,7 +95,8 @@ func TestJoinPublishesTheEnrollmentRecordThroughEveryGatewayAndNeedsOne(t *testi
 
 // TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord (review finding 6): a device runs for owner A; a join with owner
 // B's invite that no gateway takes installs nothing, so A's owner-record.txt, its revocations across a restart, must
-// still be there. A join that gets through removes it once node.env names owner B.
+// still be there, and the running service is left alone (beforeBinary, which stops it on Windows, does not run). A
+// join that gets through runs beforeBinary once and removes the record once node.env names owner B.
 func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
 	defer refusing.Close()
@@ -113,8 +114,13 @@ func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 		Gateways: []string{refusing.URL}, Relays: []string{"wss://relay.example"}, Kinds: []string{"info"}, Exp: testNow + 60}
 	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }}
 	board := &pkarr.Client{Gateways: []string{refusing.URL}, HTTP: http.DefaultClient}
-	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
+	stopped := 0
+	stopTheService := func() error { stopped++; return nil }
+	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
 		t.Fatalf("a join no gateway took: %v", err)
+	}
+	if stopped != 0 {
+		t.Fatal("a join no gateway took ran beforeBinary: on Windows it would have stopped the running node")
 	}
 	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); err != nil {
 		t.Fatalf("a failed join removed the running install's owner record: %v", err)
@@ -123,11 +129,58 @@ func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 		t.Fatalf("a failed join wrote node.env: %v", err)
 	}
 	board.Gateways = []string{taking.URL}
-	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board); err != nil {
-		t.Fatal(err)
+	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err != nil || stopped != 1 {
+		t.Fatalf("join: %v; beforeBinary ran %d times", err, stopped)
 	}
 	env, _ := os.ReadFile(paths.envFile)
 	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); !os.IsNotExist(err) || !strings.Contains(string(env), "OWNER_KEY="+wire.B64(ownerB.pub)+"\n") {
 		t.Fatalf("after the join: owner record %v, node.env %q", err, env)
 	}
+}
+
+// TestRunSetsTheEnvironmentFromTheEnvFile: `run --env-file` (launchd, the Windows service) sets each line of node.env
+// over the environment, as systemd's EnvironmentFile= does; a missing file is the error.
+func TestRunSetsTheEnvironmentFromTheEnvFile(t *testing.T) {
+	path := t.TempDir() + "/node.env"
+	text := envText(wire.Invite{Name: "box", OwnerKey: "key", Gateways: []string{"https://g1", "https://g2"}, Kinds: []string{"info", "exec"}})
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		t.Setenv(name, "") // restored after the test
+	}
+	t.Setenv("NODE_NAME", "from-the-environment")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := setEnvFrom(path); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"NODE_NAME": "box", "PKARR_GATEWAYS": "https://g1,https://g2", "ALLOWED_KINDS": "info,exec", "NODE_STATE_DIR": installed.stateDir, "DIRECT_ADDR": "127.0.0.1:7701"} {
+		if got := os.Getenv(name); got != want {
+			t.Errorf("%s=%q, want %q", name, got, want)
+		}
+	}
+	if err := setEnvFrom(path + ".missing"); err == nil {
+		t.Fatal("a missing env file is no error")
+	}
+}
+
+// TestInstallPathsKeepTheStateUnlessPurged: on every OS uninstall without --purge keeps the node key, so a join again
+// is the same device; --purge removes it.
+func TestInstallPathsKeepTheStateUnlessPurged(t *testing.T) {
+	for _, path := range installed.removed {
+		if path == installed.stateDir || strings.HasPrefix(installed.stateDir, path+string(os.PathSeparator)) || path == installed.stateDir+string(os.PathSeparator)+nodeKeyFile {
+			t.Errorf("uninstall removes %s, which holds the state %s", path, installed.stateDir)
+		}
+	}
+	if !slices.Contains(installed.purged, installed.stateDir) {
+		t.Errorf("--purge leaves the state %s (it removes %v)", installed.stateDir, installed.purged)
+	}
+	if !slices.Contains(installed.removed, installed.envFile) && !slices.Contains(installed.removed, installed.configDir) {
+		t.Errorf("uninstall leaves node.env %s (it removes %v)", installed.envFile, installed.removed)
+	}
+}
+
+// testInvite is an invite with only what node.env needs from it.
+func testInvite() wire.Invite {
+	return wire.Invite{Name: "box", OwnerKey: "key", Kinds: []string{"info"}}
 }

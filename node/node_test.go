@@ -451,22 +451,17 @@ func TestInviteChecks(t *testing.T) {
 	}
 }
 
-func TestEnvTextAndUnitText(t *testing.T) {
+// TestEnvText: node.env of every OS; the service definitions are tested per OS (install_<os>_test.go).
+func TestEnvText(t *testing.T) {
 	r := newRig(t)
 	invite, err := wire.OpenInvite(r.invite(map[string]any{"gateways": []string{"https://g1", "http://g2:1"}, "relays": []string{"ws://a:1", "wss://b"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := "NODE_NAME=box\nOWNER_KEY=" + wire.B64(r.owner.pub) + "\nPKARR_GATEWAYS=https://g1,http://g2:1\nNOSTR_RELAYS=ws://a:1,wss://b\n" +
-		"NODE_STATE_DIR=/var/lib/device-access\nDIRECT_ADDR=127.0.0.1:7701\nALLOWED_KINDS=info,exec\nOWNER_RECORD_EVERY_S=300\nREANNOUNCE_EVERY_S=3600\n"
+		"NODE_STATE_DIR=" + installed.stateDir + "\nDIRECT_ADDR=127.0.0.1:7701\nALLOWED_KINDS=info,exec\nOWNER_RECORD_EVERY_S=300\nREANNOUNCE_EVERY_S=3600\n"
 	if got := envText(invite); got != want {
 		t.Fatalf("env text:\n%s\nwant:\n%s", got, want)
-	}
-	for _, line := range []string{"EnvironmentFile=/etc/device-access/node.env", "ExecStart=/usr/local/bin/device-access run", "Restart=always",
-		"RestartSec=1", "StartLimitIntervalSec=0", "WantedBy=multi-user.target"} {
-		if !strings.Contains(unitText, line+"\n") {
-			t.Fatalf("unit text lacks %q", line)
-		}
 	}
 }
 

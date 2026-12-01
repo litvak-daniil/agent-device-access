@@ -8,9 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,40 +22,41 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
+// The install of the node as a service: join, check (check.go) and uninstall, the same steps on every OS. What differs
+// per OS is in two files each: paths_<os>.go, where everything goes and what the service is called, and
+// service_<os>.go, the service manager: systemd on Linux, launchd on macOS, the service control manager on Windows.
+// Each service_<os>.go declares:
+//
+//	requireAdmin()      root (Administrator on Windows) and the service manager, or the error that says what to do
+//	beforeBinaryCopy()  what must happen before the binary is replaced (Windows stops the service)
+//	startService()      write the service's definition and (re)start it
+//	serviceState()      whether the service runs, and the line check prints about it
+//	removeService()     stop the service and delete its definition, for uninstall
+//	runService(node)    run the node under the service manager (Windows speaks its protocol; elsewhere a plain call)
+//	privateDir(dir)     make a directory only root (SYSTEM and the Administrators on Windows) can open
+//	logTail, logFollow  the commands that show the node's log, which the errors name
+
 const (
-	installedBinary = "/usr/local/bin/device-access"
-	// legacyBinary is where the node of 16b7710 (the Python CLI's v3) installed itself; a join or an uninstall of this
-	// binary removes it, so that an old install leaves nothing behind.
-	legacyBinary    = "/usr/local/bin/device-access-node"
-	configDir       = "/etc/device-access"
-	envFile         = configDir + "/node.env"
-	unitName        = "device-access-node.service"
-	unitFile        = "/etc/systemd/system/" + unitName
-	installStateDir = "/var/lib/device-access"
-	installDirect   = "127.0.0.1:7701"
-	joinWaitLimit   = 15 * time.Second
+	installDirect = "127.0.0.1:7701"
+	joinWaitLimit = 15 * time.Second
 	// The production intervals of the board (CONTRACT.md, "Board"): the owner record every 5 minutes, the node's own
 	// record and the owner's re-announced every hour.
 	installOwnerRecordEveryS = 300
 	installReannounceEveryS  = 3600
 )
 
-// unitText has no network-online dependency: the node retries the gateways and relays by itself, so it starts at
-// boot without waiting for the network. StartLimitIntervalSec=0: by default systemd stops restarting a unit after 5 starts in
-// 10 s, and the device would stay unreachable until someone logs in.
-const unitText = `[Unit]
-Description=agent-device-access node: the agent's hand on this device
-StartLimitIntervalSec=0
-
-[Service]
-EnvironmentFile=` + envFile + `
-ExecStart=` + installedBinary + ` run
-Restart=always
-RestartSec=1
-
-[Install]
-WantedBy=multi-user.target
-`
+// installPaths are where join writes the state, the binary and node.env, and what uninstall removes: the installed
+// ones (paths_<os>.go), or a temporary directory in a test.
+type installPaths struct {
+	binary    string // the installed binary, which the service runs
+	configDir string // holds envFile
+	envFile   string // node.env
+	stateDir  string // NODE_STATE_DIR: the node key, the answers, the journal
+	// earlier is the binary of an earlier install that join removes once the new service answers; "" for none.
+	earlier string
+	// removed is what uninstall removes besides the service; purged what --purge removes too.
+	removed, purged []string
+}
 
 // envText is node.env. It holds no secret: the invite seed stays out of it, since the invite is used up at join.
 func envText(invite wire.Invite) string {
@@ -65,7 +65,7 @@ func envText(invite wire.Invite) string {
 		"OWNER_KEY=" + invite.OwnerKey,
 		"PKARR_GATEWAYS=" + strings.Join(invite.Gateways, ","),
 		"NOSTR_RELAYS=" + strings.Join(invite.Relays, ","),
-		"NODE_STATE_DIR=" + installStateDir,
+		"NODE_STATE_DIR=" + installed.stateDir,
 		"DIRECT_ADDR=" + installDirect,
 		"ALLOWED_KINDS=" + strings.Join(invite.Kinds, ","),
 		fmt.Sprintf("OWNER_RECORD_EVERY_S=%d", installOwnerRecordEveryS),
@@ -74,27 +74,13 @@ func envText(invite wire.Invite) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// requireRootOnSystemd: the install writes a system unit, so that the node starts at boot with nobody logged in.
-func requireRootOnSystemd() error {
-	if runtime.GOOS != "linux" {
-		return fmt.Errorf("install needs Linux with systemd; this is %s", runtime.GOOS)
-	}
-	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
-		return errors.New("install needs Linux with systemd; systemd is not running here (/run/systemd/system is missing)")
-	}
-	if os.Geteuid() != 0 {
-		return errors.New("install must run as root: put sudo in front")
-	}
-	return nil
-}
-
 // Join installs or re-installs the node from an invite: the long invite, or a short code whose record is read through
 // codeGateways, given as the argument or on stdin when it is "-". It publishes the enrollment record first, so that
 // nothing is installed when the gateways cannot be reached. A second join replaces the config and the binary and
 // keeps the state directory, so the node key and the answers given stay; an owner record the invite's owner key does
 // not check goes.
 func Join(inviteArg string, codeGateways []string) error {
-	if err := requireRootOnSystemd(); err != nil {
+	if err := requireAdmin(); err != nil {
 		return err
 	}
 	text, err := inviteText(inviteArg)
@@ -106,59 +92,48 @@ func Join(inviteArg string, codeGateways []string) error {
 	if err != nil {
 		return err
 	}
-	enrolled, err := enrollAndConfigure(ctx, installed, invite, clk, board)
+	enrolled, err := enrollAndConfigure(ctx, installed, invite, clk, board, beforeBinaryCopy)
 	if err != nil {
 		return err
 	}
-	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", unitFile, err)
-	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", unitName}, {"restart", unitName}} {
-		if err := systemctl(args...); err != nil {
-			return err
-		}
+	if err := startService(); err != nil {
+		return err
 	}
 	health, err := waitForHealth(installDirect, invite.Name)
 	if err != nil {
 		return err
 	}
-	nodeKey, err := joinedNodeKey(installStateDir, health)
+	nodeKey, err := joinedNodeKey(installed.stateDir, health)
 	if err != nil {
 		return err
 	}
-	// Only now that the new unit runs the new binary: a join that failed earlier leaves the old unit's binary in place.
-	if err := os.Remove(legacyBinary); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the binary of an earlier install, %s: %w", legacyBinary, err)
+	// Only now that the new service runs the new binary: a join that failed earlier leaves the old binary in place.
+	if installed.earlier != "" {
+		if err := os.Remove(installed.earlier); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove the binary of an earlier install, %s: %w", installed.earlier, err)
+		}
 	}
-	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, unitName)
+	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, serviceName)
 	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, enrolls this device itself; if add stopped waiting, the owner runs: device-access enroll %s\n",
 		enrolled, invite.Name)
 	if !health.LinkUp {
-		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: journalctl -u %s -f\n", unitName)
+		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: %s\n", logFollow)
 	} else {
 		fmt.Println("channel up: a relay holds the node's subscription")
 	}
 	return nil
 }
 
-// installPaths are where join writes the state, the binary and node.env: the installed ones, or a temporary directory
-// in a test.
-type installPaths struct {
-	stateDir, binary, configDir, envFile string
-}
-
-var installed = installPaths{stateDir: installStateDir, binary: installedBinary, configDir: configDir, envFile: envFile}
-
 // enrollAndConfigure is join from the node key to node.env: it loads or creates the node key, publishes the enrollment
-// record (nothing is installed when no gateway takes it), copies the binary, writes node.env, and only then removes an
-// owner record of another owner key: a join that fails before node.env names the new owner leaves the running install
-// with its owner's revocations. It returns the gateways' answers to the enrollment record.
-func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client) (string, error) {
+// record (nothing is installed when no gateway takes it), runs beforeBinary, copies the binary, writes node.env, and
+// only then removes an owner record of another owner key: a join that fails before node.env names the new owner leaves
+// the running install with its owner's revocations. It returns the gateways' answers to the enrollment record.
+func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client, beforeBinary func() error) (string, error) {
 	ownerKey, err := wire.PublicKey(invite.OwnerKey)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(paths.stateDir, 0o700); err != nil {
+	if err := privateDir(paths.stateDir); err != nil {
 		return "", err
 	}
 	priv, err := loadOrCreateKey(paths.stateDir)
@@ -172,10 +147,13 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	if err != nil {
 		return "", err
 	}
+	if err := beforeBinary(); err != nil {
+		return "", err
+	}
 	if err := installBinary(paths.binary); err != nil {
 		return "", fmt.Errorf("copy the binary to %s: %w", paths.binary, err)
 	}
-	if err := os.MkdirAll(paths.configDir, 0o700); err != nil {
+	if err := privateDir(paths.configDir); err != nil {
 		return "", err
 	}
 	if err := atomicfile.Write(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
@@ -301,41 +279,36 @@ func checkDeviceRecordFits(priv ed25519.PrivateKey, relays []string) error {
 	return nil
 }
 
-// Uninstall removes the service, the binary and the config; purge also removes the state directory and the key.
+// Uninstall removes the service, the binary and the config; purge also removes the state directory with the key. It
+// names what it removed: the paths that were there.
 func Uninstall(purge bool) error {
-	if err := requireRootOnSystemd(); err != nil {
+	if err := requireAdmin(); err != nil {
 		return err
 	}
-	if _, err := os.Stat(unitFile); err == nil {
-		if err := systemctl("disable", "--now", unitName); err != nil {
-			return err
-		}
-		if err := os.Remove(unitFile); err != nil {
-			return err
-		}
-		if err := systemctl("daemon-reload"); err != nil {
-			return err
-		}
-	}
-	removed := []string{unitFile, configDir, installedBinary}
-	if err := os.RemoveAll(configDir); err != nil {
+	removed, err := removeService()
+	if err != nil {
 		return err
 	}
-	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (atomicfile.Write).
-	for _, path := range []string{installedBinary, installedBinary + ".tmp", unitFile + ".tmp", legacyBinary, legacyBinary + ".tmp"} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
+	paths := installed.removed
 	if purge {
-		if err := os.RemoveAll(installStateDir); err != nil {
+		paths = append(slices.Clone(paths), installed.purged...)
+	}
+	for _, path := range paths {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
 			return err
 		}
-		removed = append(removed, installStateDir)
+		removed = append(removed, path)
 	}
-	fmt.Printf("device-access uninstalled; these paths are gone now: %s\n", strings.Join(removed, ", "))
+	if len(removed) == 0 {
+		fmt.Println("device-access was not installed here: nothing to remove")
+	} else {
+		fmt.Printf("device-access uninstalled; gone now: %s\n", strings.Join(removed, ", "))
+	}
 	if !purge {
-		fmt.Printf("kept %s (node key, answers, journal); remove it with: device-access uninstall --purge\n", installStateDir)
+		fmt.Printf("kept %s (node key, answers, journal); remove it with: device-access uninstall --purge\n", strings.Join(installed.purged, ", "))
 	}
 	return nil
 }
@@ -365,15 +338,6 @@ func installBinary(target string) error {
 		return err
 	}
 	return atomicfile.Write(target, data, 0o755)
-}
-
-func systemctl(args ...string) error {
-	cmd := exec.Command("systemctl", args...)
-	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
-	}
-	return nil
 }
 
 type healthReply struct {
@@ -406,7 +370,7 @@ func waitForHealth(addr, name string) (healthReply, error) {
 		}
 	}
 	if !answered {
-		return last, fmt.Errorf("the service did not answer on %s within %s; see: journalctl -u %s -n 50", addr, joinWaitLimit, unitName)
+		return last, fmt.Errorf("the service did not answer on %s within %s; see: %s", addr, joinWaitLimit, logTail)
 	}
 	return last, nil
 }
@@ -421,8 +385,8 @@ func joinedNodeKey(stateDir string, health healthReply) (string, error) {
 	}
 	nodeKey := wire.B64(priv.Public().(ed25519.PublicKey))
 	if health.NodeKey != nodeKey {
-		return "", fmt.Errorf("the process answering on %s reports node key %s, but %s/%s holds %s: another program holds the port; see: journalctl -u %s -n 50",
-			installDirect, health.NodeKey, stateDir, nodeKeyFile, nodeKey, unitName)
+		return "", fmt.Errorf("the process answering on %s reports node key %s, but %s holds %s: another program holds the port; see: %s",
+			installDirect, health.NodeKey, filepath.Join(stateDir, nodeKeyFile), nodeKey, logTail)
 	}
 	return nodeKey, nil
 }

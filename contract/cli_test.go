@@ -332,12 +332,12 @@ func TestTheShortCode(t *testing.T) {
 		t.Fatalf("the code is not used up: %v %v", sealed, err)
 	}
 
-	// The default download URL, with --sha256 so that add reads nothing from the release.
+	// The release's download URL for one arch, with --sha256 so that add reads nothing from the release.
 	for _, byDefault := range []struct {
 		args []string
 		url  string
 	}{
-		{[]string{"box-a", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-arm64"},
+		{[]string{"box-a", "--arch", "arm64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-arm64"},
 		{[]string{"box-b", "--arch", "amd64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-amd64"},
 	} {
 		got := c.addWith(byDefault.args, 3, func(printed []string) {
@@ -364,7 +364,8 @@ func TestTheShortCode(t *testing.T) {
 	if sealed, err := records.ParseShortInvite(first.RecordKey().Public().(ed25519.PublicKey), *firstRecord); err != nil || sealed != nil {
 		t.Fatalf("the first code still holds an invite: %v", err)
 	}
-	for _, args := range [][]string{{"add", "x", "--arch", "arm"}, {"add", "x", "--arch", "amd64", "--download-url", "https://x/a"}} {
+	for _, args := range [][]string{{"add", "x", "--arch", "arm"}, {"add", "x", "--arch", "amd64", "--download-url", "https://x/a"},
+		{"add", "x", "--sha256", sha}, {"add", "x", "--os", "darwin"}, {"add", "x", "--os", "windows", "--arch", "armv7"}} {
 		if got := c.run(nil, args...); got.code != 1 || got.stdout != "" {
 			t.Fatalf("%v: %+v", args, got)
 		}

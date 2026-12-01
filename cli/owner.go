@@ -146,7 +146,8 @@ func runApprove(e *env, args []string) error {
 
 func runAdd(e *env, args []string) error {
 	flags := flag.NewFlagSet("add", flag.ContinueOnError)
-	arch := flags.String("arch", "arm64", "")
+	osName := flags.String("os", "linux", "")
+	arch := flags.String("arch", "", "")
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
 	kinds := flags.String("kinds", "info,exec", "")
@@ -156,18 +157,21 @@ func runAdd(e *env, args []string) error {
 	if err != nil || len(rest) > 0 {
 		return errUsage
 	}
-	archGiven := false
-	flags.Visit(func(f *flag.Flag) { archGiven = archGiven || f.Name == "arch" })
-	if archGiven && *url != "" {
+	target, err := findDeviceOS(*osName)
+	if err != nil {
+		return err
+	}
+	if *arch != "" && *url != "" {
 		return errors.New("give --arch or --download-url, not both")
 	}
-	if *url == "" {
-		if *arch != "arm64" && *arch != "amd64" {
-			return fmt.Errorf("--arch %q is not arm64 or amd64", *arch)
-		}
-		*url = releaseDownload(*arch)
+	if *arch != "" && !slices.Contains(target.archNames(), *arch) {
+		return fmt.Errorf("--arch %q is not one of the release's for %s: %s", *arch, target.name, strings.Join(target.archNames(), ", "))
 	}
-	return openOwner(e).add(addOptions{device: device, downloadURL: *url, sha256: *sum, kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
+	if *sum != "" && *arch == "" && *url == "" {
+		return errors.New("--sha256 is the sha256 of one file: give it with --arch or --download-url")
+	}
+	return openOwner(e).add(addOptions{device: device, os: target, arch: *arch, downloadURL: *url, sha256: *sum,
+		kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
 }
 
 func runPass(e *env, args []string) error {
@@ -195,22 +199,57 @@ Revoke it with: device-access revoke %[6]s`,
 
 type addOptions struct {
 	device      string
-	downloadURL string
-	sha256      string // "" when the owner gave none: then add reads the one of <downloadURL>.sha256
+	os          deviceOS
+	arch        string // "": every arch of the release, the one line picks; or one, as --download-url
+	downloadURL string // "": the release's
+	sha256      string // "" when the owner gave none: then add reads the one of <download URL>.sha256
 	kinds       []string
 	relays      []string
 	wait        time.Duration
 }
 
+// downloads are the binaries the one line may fetch: the one of --download-url or --arch, or else every one of the
+// release for the OS; and the URL of the two short lines.
+func (opts addOptions) downloads() ([]download, string) {
+	if opts.downloadURL != "" {
+		return []download{{url: opts.downloadURL, sha256: opts.sha256}}, opts.downloadURL
+	}
+	if opts.arch != "" {
+		url := releaseDownload(opts.os, opts.arch)
+		return []download{{url: url, sha256: opts.sha256}}, url
+	}
+	downloads := make([]download, 0, len(opts.os.archs))
+	for _, arch := range opts.os.archs {
+		downloads = append(downloads, download{url: releaseDownload(opts.os, arch.name), machines: arch.machines})
+	}
+	return downloads, downloads[0].url
+}
+
+// readChecksums fills in the sha256 the owner did not give from <download URL>.sha256; the first that cannot be read
+// is the error.
+func readChecksums(downloads []download) error {
+	for i := range downloads {
+		if downloads[i].sha256 != "" {
+			continue
+		}
+		sum, err := fetchChecksum(downloads[i].url)
+		if err != nil {
+			return err
+		}
+		downloads[i].sha256 = sum
+	}
+	return nil
+}
+
 // add makes a one-time invite for the device, publishes it sealed under a short code, prints the one line to paste on
-// the device (given a sha256 of the download: the owner's, or the one beside the download) and the two short lines to
-// type instead, and waits until the device's enrollment record and device record are on the board; then the device is
-// pinned and ready. Without a sha256 it prints the two short lines alone and says why.
+// the device for its OS (given a sha256 of each download: the owner's, or the one beside it) and the two short lines
+// to type instead, and waits until the device's enrollment record and device record are on the board; then the
+// device is pinned and ready. Without every sha256 it prints the two short lines alone and says why.
 func (o *owner) add(opts addOptions) error {
 	if !wire.NamePattern.MatchString(opts.device) {
 		return fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", opts.device)
 	}
-	if !downloadURL.MatchString(opts.downloadURL) {
+	if opts.downloadURL != "" && !downloadURL.MatchString(opts.downloadURL) {
 		return fmt.Errorf("the download URL %q is not http(s)://<host>[:<port>][/<path>]", opts.downloadURL)
 	}
 	if opts.sha256 != "" && !sha256Hex.MatchString(opts.sha256) {
@@ -222,10 +261,8 @@ func (o *owner) add(opts addOptions) error {
 	if err := wire.CheckURLs("--relays", opts.relays, "ws://", "wss://"); err != nil {
 		return err
 	}
-	sum, noSum := opts.sha256, error(nil)
-	if sum == "" {
-		sum, noSum = fetchChecksum(opts.downloadURL)
-	}
+	downloads, shortURL := opts.downloads()
+	noSum := readChecksums(downloads)
 	if err := o.mode.ensureKey(); err != nil {
 		return err
 	}
@@ -244,16 +281,23 @@ func (o *owner) add(opts addOptions) error {
 	if err != nil {
 		return err
 	}
-	if sum != "" {
-		o.out.say("on %s, paste this one line (it needs curl, sha256sum and sudo):", opts.device)
-		o.out.print(installLine(opts.downloadURL, sum, blob))
-		o.out.say("or type these two short lines by hand (they need curl and sudo, and do not check the download):")
-	} else {
-		o.out.say("no one line to paste: %s; give --sha256 <hex of the download> for it", withoutControls(noSum.Error()))
-		o.out.say("on %s, type these two lines (they need curl and sudo):", opts.device)
+	osName := opts.os.name
+	which := ""
+	if opts.downloadURL == "" && opts.arch == "" {
+		archs := opts.os.archNames()
+		which = fmt.Sprintf("they download the %s binary: add --arch %s prints them for another", archs[0], strings.Join(archs[1:], "|"))
 	}
-	o.out.print("curl -fLo d " + opts.downloadURL)
-	o.out.print(fmt.Sprintf("chmod +x d && sudo ./d join %s%s", code.code, o.gatewaysFlag()))
+	if noSum == nil {
+		o.out.say("on %s, %s:", opts.device, pasteWhere(osName))
+		o.out.print(oneLine(osName, downloads, blob))
+		o.out.say("or type these two short lines by hand%s:", shortWhere(osName, true, which))
+	} else {
+		o.out.say("no one line to paste: %s; give --sha256 <hex of the download> with --arch or --download-url for it", withoutControls(noSum.Error()))
+		o.out.say("on %s, type these two lines%s:", opts.device, shortWhere(osName, false, which))
+	}
+	for _, line := range shortLines(osName, shortURL, code.code.String(), o.codeGateways()) {
+		o.out.print(line)
+	}
 	o.out.say("the code works until %s joined, for %v at most; its join prints the owner key, which must be yours: %s; waiting up to %v for it to join",
 		opts.device, inviteTTL, wire.B64(ownerPub), opts.wait)
 	deadline := time.Now().Add(opts.wait)
@@ -277,13 +321,13 @@ func (o *owner) add(opts addOptions) error {
 	return nil
 }
 
-// gatewaysFlag names the owner's gateways on the short line when they are not the ones compiled into the binary,
-// where join reads the code's record.
-func (o *owner) gatewaysFlag() string {
+// codeGateways are the owner's gateways for the short line, where join reads the code's record, when they are not the
+// ones compiled into the binary; "" when they are.
+func (o *owner) codeGateways() string {
 	if slices.Equal(o.board.client.Gateways, wire.PublicGateways) {
 		return ""
 	}
-	return " --gateways " + strings.Join(o.board.client.Gateways, ",")
+	return strings.Join(o.board.client.Gateways, ",")
 }
 
 // invite stores the invite's public key and expiry and returns the invite the mode signed and its public key. The
@@ -304,17 +348,6 @@ func (o *owner) invite(opts addOptions, ownerPub ed25519.PublicKey) (string, ed2
 	}
 	blob, err := o.mode.signInvite(invite)
 	return blob, invitePub, err
-}
-
-// installLine is the one line, for any POSIX shell (bash, zsh, dash). mktemp: a new 0600 file of the user's own, so no
-// other local user can plant or swap the download between the sha256 check and sudo. A sha256 that does not match
-// stops the && chain before chmod and sudo. printf is a shell builtin: the invite reaches join on stdin and never
-// stands in a process's arguments (readable by every local user in /proc/<pid>/cmdline) or in sudo's log; sudo asks
-// for the password on the terminal, not on stdin. curl -L follows a release host's redirect to its asset host. The
-// URL and the invite sit in single quotes and hold no quote, $, ! or # (downloadURL; the invite is base64url).
-func installLine(url, sha256, blob string) string {
-	return fmt.Sprintf(`f=$(mktemp) && curl -fsSLo "$f" '%[1]s' && echo "%[2]s  $f" | sha256sum -c - && chmod +x "$f" && printf '%%s\n' '%[3]s' | sudo "$f" join - && rm -f "$f"`,
-		url, sha256, blob)
 }
 
 // enroll pins a device whose `add` stopped waiting before it joined.
@@ -411,7 +444,7 @@ func (o *owner) waitForDeviceRecord(deviceKey string, deadline time.Time) (recor
 			return records.ParseDevice(key, *packet)
 		}
 		if time.Now().After(deadline) {
-			return records.Device{}, fmt.Errorf("its device record did not reach the board in time (%s); see journalctl -u device-access-node on it", pkarr.ResultsText(results))
+			return records.Device{}, fmt.Errorf("its device record did not reach the board in time (%s); see what device-access check says on it", pkarr.ResultsText(results))
 		}
 		time.Sleep(pollEvery)
 	}

@@ -16,12 +16,67 @@ import (
 // .github/workflows/release.yml build them with node.Version set to the same tag.
 const ReleaseTag = "v0.6.0"
 
-// ReleaseURL is where that release's files are served: device-access-linux-<arch> for arch arm64 or amd64, each with
-// <file>.sha256 beside it in the format of sha256sum. GitHub answers a release download with a 302 to its asset host.
+// ReleaseURL is where that release's files are served, each with <file>.sha256 beside it in the format of sha256sum
+// (deviceOSes names the files). GitHub answers a release download with a 302 to its asset host.
 const ReleaseURL = "https://github.com/litvak-daniil/agent-device-access/releases/download/" + ReleaseTag + "/"
 
-// releaseDownload is add's default download URL for the device's arch.
-func releaseDownload(arch string) string { return ReleaseURL + "device-access-linux-" + arch }
+// deviceOS is an OS a device runs, as add's --os names it: the OS in the release's file names, and the archs the
+// release has a binary of, the first being the one the two short lines download when add is given no --arch.
+type deviceOS struct {
+	name  string // --os
+	goos  string // in the file name
+	archs []deviceArch
+}
+
+// deviceArch is an arch of the release, and what the device reports for it: `uname -m` on Linux and macOS,
+// %PROCESSOR_ARCHITECTURE% on Windows. The one line picks its binary by it.
+type deviceArch struct {
+	name     string // in the file name
+	machines []string
+}
+
+// deviceOSes are the OSes a device runs and the release's binaries for each: device-access-<goos>-<arch>, with .exe
+// on Windows (docs/release.md builds them). armv8l is a 32-bit userland on a 64-bit ARM CPU, which runs armv7.
+var deviceOSes = []deviceOS{
+	{name: "linux", goos: "linux", archs: []deviceArch{
+		{"arm64", []string{"aarch64"}}, {"amd64", []string{"x86_64"}}, {"armv7", []string{"armv7l", "armv8l"}}, {"armv6", []string{"armv6l"}},
+	}},
+	{name: "macos", goos: "darwin", archs: []deviceArch{{"arm64", []string{"arm64"}}, {"amd64", []string{"x86_64"}}}},
+	{name: "windows", goos: "windows", archs: []deviceArch{{"amd64", []string{"AMD64"}}, {"arm64", []string{"ARM64"}}}},
+}
+
+// findDeviceOS is the deviceOS of --os.
+func findDeviceOS(name string) (deviceOS, error) {
+	names := make([]string, 0, len(deviceOSes))
+	for _, d := range deviceOSes {
+		if d.name == name {
+			return d, nil
+		}
+		names = append(names, d.name)
+	}
+	return deviceOS{}, fmt.Errorf("--os %q is not one of %s", name, strings.Join(names, ", "))
+}
+
+// archNames are the release's archs for the OS, the short lines' default first.
+func (d deviceOS) archNames() []string {
+	names := make([]string, 0, len(d.archs))
+	for _, arch := range d.archs {
+		names = append(names, arch.name)
+	}
+	return names
+}
+
+// asset is the release's file name of the binary for the arch.
+func (d deviceOS) asset(arch string) string {
+	name := "device-access-" + d.goos + "-" + arch
+	if d.goos == "windows" {
+		name += ".exe"
+	}
+	return name
+}
+
+// releaseDownload is the release's URL of the binary for the OS and arch.
+func releaseDownload(d deviceOS, arch string) string { return ReleaseURL + d.asset(arch) }
 
 const (
 	// checksumTimeout bounds the whole fetch of a checksum: every redirect and the body.

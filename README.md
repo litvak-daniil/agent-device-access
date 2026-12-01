@@ -1,12 +1,12 @@
 # agent-device-access
 
-An agent's hand on remote Linux devices, for someone with a few of them (systemd, arm64 or amd64) who wants an agent
-or a colleague to run commands there without opening a port or running a server. The owner adds devices from his Mac
-and gives each user or agent (Claude Code, Codex, a person) a signed pass; the device checks the pass itself and runs
-the command. Orders and answers travel encrypted through public Pkarr gateways and Nostr relays, so there is no server
-of ours and a device needs only outbound TCP 443. One binary, `device-access`, plays the owner, users and device.
-With an issuer (one Supabase project, optional) the owner adds people instead of handing out secrets: a member signs
-in with Google and gets passes by the owner's rule.
+An agent's hand on remote devices (Linux with systemd, macOS, Windows), for someone with a few of them who wants an
+agent or a colleague to run commands there without opening a port or running a server. The owner adds devices from his
+Mac and gives each user or agent (Claude Code, Codex, a person) a signed pass; the device checks the pass itself and
+runs the command. Orders and answers travel encrypted through public Pkarr gateways and Nostr relays, so there is no
+server of ours and a device needs only outbound TCP 443. One binary, `device-access`, plays the owner, users and device.
+With an issuer (one Supabase project, optional) the owner adds people instead of handing out secrets: a member signs in
+with Google and gets passes by the owner's rule.
 
 ## Quick start
 
@@ -34,19 +34,25 @@ The owner's Mac adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`.
 
        bin/device-access add jetson-1
 
-   On jetson-1, as a user with `sudo`, paste the one line `add` printed first: it downloads the release binary,
-   checks its sha256 before anything runs and installs the node as a systemd service:
+   On jetson-1, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
+   device's arch, checks its sha256 (`add` read each from the release) before anything runs and installs the node as
+   a systemd service:
 
-       f=$(mktemp) && curl -fsSLo "$f" '<download url>' && echo "<sha256>  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"
+       case $(uname -m) in aarch64) u='<arm64 binary url>' s=<its sha256>;; x86_64) u=...;; esac && f=$(mktemp) && curl -fsSLo "$f" "$u" && echo "$s  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"
 
-   Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they do not check
-   the download):
+   Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they download the
+   arm64 binary, `add --arch amd64` (or `armv7`, `armv6`) prints them for another, and they check nothing):
 
        curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-arm64
        chmod +x d && sudo ./d join K7QM-3XRA-9TPW
 
+   A Mac or a Windows PC is added the same way: `add lab-mac --os macos` prints the line for Terminal (it checks with
+   `shasum` and installs a launchd daemon), `add lab-pc --os windows` the line for PowerShell run as Administrator (it
+   checks with `Get-FileHash` and installs a Windows service).
+
    `add` ends with `jetson-1 is ready: node key <node key>, node v0.6.0, relays ...`. On the device, this prints one
-   `PASS` line each for the service, the node key, the direct port, the board record and the relays:
+   `PASS` line each for the service, the node key, the direct port, the board record and the relays (on Windows, as
+   Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`):
 
        sudo device-access check
 
@@ -69,8 +75,8 @@ It follows [`.claude/skills/agent-to-device/SKILL.md`](.claude/skills/agent-to-d
 [`AGENTS.md`](AGENTS.md)).
 
 **A pass that grants `exec` is root on the device**: `exec` runs `/bin/sh -c <cmd>` (`cmd.exe /S /C "<cmd>"` on
-Windows) as the node's user, root. Give `exec` only to a user you would give a root shell, with a short `--days`, and
-revoke it when done.
+Windows) as the node's user: root, or SYSTEM on Windows. Give `exec` only to a user you would give a root shell, with a
+short `--days`, and revoke it when done.
 
 Each step in detail, and how `tests/flow/test_quick_start.py` runs these lines on a fresh VM:
 [`docs/reference.md`](docs/reference.md), "Adding a device, in detail".

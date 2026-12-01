@@ -326,8 +326,9 @@ exits, on the channel and the direct port alike.
 
 ## Install on a device
 
-`device-access` is one static binary (Linux arm64 or amd64; it also builds for macOS, for the owner's and users'
-commands). Its device commands:
+`device-access` is one static binary (Linux amd64, arm64, armv7, armv6; macOS arm64, amd64; Windows amd64, arm64), and
+a device runs any of them. The steps below are Linux's (systemd); on macOS `join` installs a launchd daemon and on
+Windows a service, in the same order, at the paths of docs/reference.md, "What runs where". Its device commands:
 
 1. `device-access join '<invite>'`, `device-access join <code> [--gateways <urls>]` (D11), or `device-access join -`
    to read either from stdin (E20): needs Linux with systemd running and root; otherwise exits 1 saying which. Then,
@@ -373,7 +374,9 @@ the one `add` reads from `<download url>.sha256`):
 check and `sudo`; `printf` is a shell builtin, so the invite reaches join on stdin and stands in no process's
 arguments and in no sudo log (it stays in the shell's history). The download URL is `http(s)://<host>[:<port>][/<path>]`
 without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-linux-<arch>`
-(`<tag>` is `ReleaseTag`, `v0.6.0`; `--arch arm64`, the default, or `amd64`). A server that serves another file than
+(`<tag>` is `ReleaseTag`, `v0.6.0`): `device-access-<os>-<arch>`, `.exe` on Windows, for `--os` and `--arch`; without
+`--arch` the line first picks among the release's binaries of `--os` by `uname -m` (`%PROCESSOR_ARCHITECTURE%` in the
+PowerShell line for Windows), each with its own sha256. A server that serves another file than
 the sha256 names fails the install before anything runs. The sha256 of `--sha256` is the owner's, of the release he
 built (docs/release.md); the one read from the release is the release's own (E29).
 

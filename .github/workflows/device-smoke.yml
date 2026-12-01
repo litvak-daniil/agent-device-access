@@ -1,0 +1,51 @@
+# The device side on real machines, which nobody can run on a laptop: on GitHub's Linux, macOS and Windows runners,
+# the binary built from the checkout is added as a device the way a person adds one (add, the one line it prints run
+# as root or Administrator), then check, a pass, exec, info and uninstall (tests/smoke/device_smoke.py says each step).
+# It installs a system service on the runner and talks to the public Pkarr gateways and Nostr relays, so it runs by
+# hand and on pushes to main that change the device's code, not on pull requests; the unit tests of each OS run in
+# ci.yml. Every action is pinned by its full commit SHA; the comment names the release it is.
+name: device-smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "node/**"
+      - "cli/**"
+      - "cmd/**"
+      - ".github/workflows/device-smoke.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Device on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            os: linux
+            binary: dist/device-access
+          - runner: macos-latest
+            os: macos
+            binary: dist/device-access
+          - runner: windows-latest
+            os: windows
+            binary: dist/device-access.exe
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4" # the release toolchain, docs/release.md
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: build the binary from the checkout
+        run: go build -o ${{ matrix.binary }} ./cmd/device-access
+      - name: add it as a device, use it, uninstall it
+        run: uv run --frozen python -m tests.smoke.device_smoke --os ${{ matrix.os }} --binary ${{ matrix.binary }}

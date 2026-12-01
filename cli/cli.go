@@ -19,11 +19,13 @@ const usage = `usage: device-access <command> ...
 
 owner (on his Mac):
   init                                  make the owner key (add makes it when there is none)
-  add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
-      [--relays wss://..,..] [--wait 10m]
-                                        print the one line to paste on the device, with the sha256 of
-                                        --sha256 or of <URL>.sha256, then the two short lines to type
-                                        instead; wait until it joined
+  add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]]
+      [--kinds info,exec] [--relays wss://..,..] [--wait 10m]
+                                        print the one line to paste on the device (sh on Linux and macOS,
+                                        PowerShell on Windows): it picks the release's binary for the
+                                        device's arch and checks its sha256, read from <file>.sha256; with
+                                        --arch or --download-url one binary, and --sha256 its sha256; then
+                                        the two short lines to type instead; wait until it joined
   enroll <device>                       pin a device whose add stopped waiting before it joined
   remove <device>                       take a device off the list passes are signed for (the issuer's, and
                                         this machine's); it keeps running until uninstall runs on it, and a
@@ -78,12 +80,14 @@ issuer mode (neither of these nor a kept lab link is the local mode, the owner k
                                         remove, pass and revoke go through it
   DEVICE_ACCESS_ISSUER_KEY              the project's publishable key, sent as apikey; required with it
   DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token used instead of the session of login (CI)
-device (Linux with systemd, as root):
+device (Linux with systemd, macOS, Windows; as root, or Administrator on Windows):
   join <code>|<invite>|- [--gateways URL,..]
-                                        install the node as a systemd service; - reads the code or the invite
-                                        from stdin; a code's record is read through --gateways
+                                        install the node as a service (systemd, launchd, Windows service);
+                                        - reads the code or the invite from stdin; a code's record is read
+                                        through --gateways
   check                                 the service, the node key, the board record, the relays
-  run                                   the node itself, what the service starts
+  run [--env-file PATH]                 the node itself, what the service starts; --env-file sets node.env's
+                                        lines in the environment first (launchd, Windows)
   uninstall [--purge]                   remove it; --purge also the state and the node key
   version
 `

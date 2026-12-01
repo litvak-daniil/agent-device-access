@@ -17,9 +17,10 @@ a link names a file or a declaration that is not there. Contract sections are qu
    bundle (`DEVICE_ACCESS_BUNDLE`, or the store item `sender:<name>`). A pass from the issuer also has its request in
    `renewal:<name>` and its key in `request-key[:<agent>]`; the login session is `issuer-session`, and the lab link
    that names the issuer is the file `<config dir>/lab-link`.
-3. **Device**: the node. `/etc/device-access/node.env` holds its name, the owner's public key, the gateways, the
-   relays and the allowed kinds; `/var/lib/device-access` holds its own key (`node-key.txt`), the answers given
-   (`answers.jsonl`), the journal and the newest owner record.
+3. **Device**: the node, a service of Linux (systemd), macOS (launchd) or Windows. `node.env` holds its name, the
+   owner's public key, the gateways, the relays and the allowed kinds; the state directory holds its own key
+   (`node-key.txt`), the answers given (`answers.jsonl`), the journal and the newest owner record. Where each is on
+   each OS: `node/paths_<os>.go` (on Linux `/etc/device-access/node.env` and `/var/lib/device-access`).
 4. **Board**: two public Pkarr gateways in front of the Mainline DHT; signed records only. **Channel**: three public
    Nostr relays; signed events with encrypted content. Both are trusted for nothing (CONTRACT "Parties and keys" 4).
 5. **Issuer** (optional): one Supabase project; the owner seed as the function's secret `OWNER_SEED`, a rule per
@@ -44,10 +45,12 @@ interface `ownerMode`.
 
 ## Add a device
 
-1. **`add jetson-1` on the Mac.** The name, the download URL, the kinds and the relays are checked; without
-   `--sha256` the sha256 is read from `<URL>.sha256`, over https only. The owner key is made when there is none.
-   [`owner.add`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go), [`localMode.ensureKey`](cli/owner_local.go);
-   CONTRACT "Install on a device".
+1. **`add jetson-1 [--os linux|macos|windows]` on the Mac.** The name, the OS, the download URL, the kinds and the
+   relays are checked. The downloads are the release's binaries of the OS, one per arch (`deviceOSes`), or the one of
+   `--arch` or `--download-url`; the sha256 of each that `--sha256` does not give is read from `<URL>.sha256`, over
+   https only. The owner key is made when there is none. [`owner.add`](cli/owner.go),
+   [`addOptions.downloads`](cli/owner.go), [`cli.readChecksums`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go),
+   [`localMode.ensureKey`](cli/owner_local.go); CONTRACT "Install on a device".
 2. **The invite.** A one-time invite key is made and its public half kept as `invite:<device>` for 24 hours; the
    invite (name, owner key, invite seed, gateways, relays, kinds, expiry) is signed by the mode: the owner key here,
    or the issuer's `POST /sign-invite`, which takes the owner or a member whose rule may add devices, and from a member
@@ -55,17 +58,27 @@ interface `ownerMode`.
    [`handlers.requireAdder`](supabase/functions/issuer/handlers.ts),
    [`handlers.signInviteRoute`](supabase/functions/issuer/handlers.ts); CONTRACT "Payloads" 5.
 3. **The short code.** 60 random bits; the invite is sealed under a key derived from the code and published as a
-   board record under another key derived from it. `add` prints the one line (with the sha256) and the two short
+   board record under another key derived from it. `add` prints the one line of the device's OS (sh on Linux and
+   macOS, PowerShell on Windows; it picks the binary for the device's arch and checks its sha256) and the two short
    lines, then waits. [`owner.publishCode`](cli/code.go), [`Code.Seal`](shortcode/shortcode.go),
-   [`cli.installLine`](cli/owner.go); CONTRACT "Short code", "Board" 5.4.
-4. **`join` on the device.** Root and systemd are required. A code is opened from its record; the invite's signature,
+   [`cli.oneLine`](cli/lines.go), [`cli.shellLine`](cli/lines.go), [`cli.powershellLine`](cli/lines.go),
+   [`cli.shortLines`](cli/lines.go); CONTRACT "Short code", "Board" 5.4.
+4. **`join` on the device.** Root (Administrator on Windows) and the service manager are required
+   ([`node.requireAdmin`](node/service_linux.go), and in service_darwin.go, service_windows.go). A code is opened
+   from its record; the invite's signature,
    name, URLs and kinds are checked, then its expiry against the gateways' `Date` headers.
    [`cli.runJoin`](cli/device.go), [`node.Join`](node/install.go), [`node.readInvite`](node/install.go),
    [`node.inviteUnderCode`](node/install.go), [`wire.OpenInvite`](wire/payloads.go); CONTRACT "Install on a device" 1.
-5. **Enrollment, then install.** The node key is loaded or made, and the enrollment record (name, node key) is published
-   under the invite key; when no gateway takes it, nothing is installed. Then the binary, `node.env`, the unit,
-   `systemctl restart`, and a wait for `/health` with the invited name. [`node.enrollAndConfigure`](node/install.go),
-   [`node.publishEnrollment`](node/install.go), [`node.waitForHealth`](node/install.go); CONTRACT "Board" 5.3.
+5. **Enrollment, then install.** The node key is loaded or made in a directory only root can open (on Windows a DACL
+   of SYSTEM and the Administrators, [`node.privateDir`](node/service_windows.go)), and the enrollment record (name,
+   node key) is published under the invite key; when no gateway takes it, nothing is installed. Then the binary (on
+   Windows the running one is first moved aside to `.old`, since a running .exe cannot be replaced,
+   [`node.beforeBinaryCopy`](node/service_windows.go)), `node.env`, the service (the systemd unit, the launchd plist,
+   the Windows service) started anew, and a wait for `/health` with the invited name. [`node.Join`](node/install.go), [`node.enrollAndConfigure`](node/install.go),
+   [`node.publishEnrollment`](node/install.go), [`node.startService`](node/service_linux.go),
+   [`node.startService`](node/service_darwin.go), [`node.startService`](node/service_windows.go),
+   [`node.waitForHealth`](node/install.go); CONTRACT "Board" 5.3. `check` and `uninstall` use the same per-OS
+   functions ([`node.Check`](node/check.go), [`node.Uninstall`](node/install.go)); `node/install.go` lists them.
 6. **Back on the Mac.** `add` polls the enrollment records every 5 s and reads the code's record back every 15 s:
    records for two devices, or a code record it did not write, stop it (someone else used the invite or the code).
    It pins `<name> <node key>` (a different key pinned before fails), registers the device with the issuer in issuer
@@ -77,9 +90,11 @@ interface `ownerMode`.
    ([`owner.enroll`](cli/owner.go)); `remove` takes a device off the issuer's list (the owner any, a member one he
    added) and this machine's pins, revoking nothing ([`owner.remove`](cli/owner.go),
    [`knownDevices.unpin`](cli/board.go), [`handlers.deviceRemoveRoute`](supabase/functions/issuer/handlers.ts)).
-7. **The node runs.** It reads `node.env` (every variable required), loads its state and settles an order cut by a
-   restart, then pings the gateways, fetches the owner record, publishes its device record (Nostr key, X25519 key,
-   relays) hourly, opens the relays and serves the direct port. [`node.Run`](node/run.go),
+7. **The node runs.** It reads `node.env` (every variable required; systemd sets it in the environment, launchd and
+   the Windows service pass `run --env-file`, and on Windows the binary answers the service manager's protocol,
+   [`node.runService`](node/service_windows.go)), loads its state and settles an order cut by a restart, then pings
+   the gateways, fetches the owner record, publishes its device record (Nostr key, X25519 key, relays) hourly, opens
+   the relays and serves the direct port. [`node.Run`](node/run.go),
    [`node.loadConfig`](node/config.go), [`Node.recoverRunning`](node/node.go), [`Board.run`](node/board.go),
    [`Board.publishOwn`](node/board.go), [`Link.start`](node/link.go); CONTRACT "Node behaviour", "Board" 5.1.
 
@@ -260,7 +275,7 @@ interface `ownerMode`.
 2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`,
    `shortcode`, `wire`, `internal/atomicfile`.
 3. `node`: the device: join, check, run, uninstall, the checks and the work. Imports `clock`, `keys`, `nostr`,
-   `pkarr`, `records`, `shortcode`, `wire`, `internal/atomicfile`.
+   `pkarr`, `records`, `shortcode`, `wire`, `internal/atomicfile`, and on Windows `golang.org/x/sys/windows/svc`.
 4. `channel`: the sender's side of the channel. Imports `keys`, `nostr`, `records`, `wire`.
 5. `nostr`: events, relay connections, and the channel's order and answer events for both sides. Imports
    `envelope`, `wire`.

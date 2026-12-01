@@ -1,7 +1,7 @@
 # Security
 
-agent-device-access hands out root on Linux devices by signature, so a flaw here is serious. Section names in
-brackets point at [`CONTRACT.md`](CONTRACT.md) (the wire contract v3), [`README.md`](README.md),
+agent-device-access hands out root (SYSTEM on Windows) on devices by signature, so a flaw here is serious. Section
+names in brackets point at [`CONTRACT.md`](CONTRACT.md) (the wire contract v3), [`README.md`](README.md),
 [`docs/reference.md`](docs/reference.md) ("reference" below), [`docs/issuer.md`](docs/issuer.md) and
 [`docs/design/supabase-issuer.md`](docs/design/supabase-issuer.md) (the issuer design, "design" below), where each
 statement comes from.
@@ -27,8 +27,9 @@ statement comes from.
 ### What a device trusts
 
 1. Only the owner public key and its own node key. The owner key comes from the invite at `join` and is written to
-   `/etc/device-access/node.env` as `OWNER_KEY` [CONTRACT "Install on a device" 1.4]; the node key is made on first
-   start and kept in `node-key.txt` [CONTRACT "Parties and keys" 3, "State on disk" 1].
+   node.env as `OWNER_KEY` (`/etc/device-access/node.env`, on Windows `%ProgramData%\device-access\node.env`)
+   [CONTRACT "Install on a device" 1.4]; the node key is made on first start and kept in `node-key.txt` [CONTRACT
+   "Parties and keys" 3, "State on disk" 1].
 2. Everything else is checked: a pass must be signed by the owner key and list this device by name and node key; an
    order must be signed by the key the pass names; the owner record (the revocations) must be signed by the owner key
    and be newer than the one held [CONTRACT "Node checks" 1-8, "Board" 5.2].
@@ -108,13 +109,18 @@ They cannot:
 ### `exec` is root
 
 1. A pass that grants `exec` is root on the device: `exec` runs `/bin/sh -c <cmd>` (`cmd.exe /S /C "<cmd>"` on
-   Windows) as the node's user, root [README "Quick start", CONTRACT "Kinds of command" 4.1]. Give `exec` only to a
-   user you would give a root shell, with a short `--days`, and revoke it when done.
+   Windows) as the node's user: root, or SYSTEM on Windows [README "Quick start", CONTRACT "Kinds of command" 4.1].
+   Give `exec` only to a user you would give a root shell, with a short `--days`, and revoke it when done.
 2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it can run the granted kinds on the
    named devices until it expires [reference "Cloud mode and agents"].
 3. Any local user of the device can reach the direct port on `127.0.0.1:7701` [reference "What runs where" 1]: send
    orders (they still need a valid pass and a signed order) and read `GET /journal`, which names order ids, senders,
    kinds and decisions, not commands or outputs [CONTRACT "Direct port", "Node checks" (the journal entry), E15].
+4. The node key must stay the node's: on Linux and macOS its directory is root's alone (0700). On Windows,
+   `%ProgramData%` lets every local user read and make directories, so `join` makes `%ProgramData%\device-access`
+   with a DACL of its own (SYSTEM and the Administrators only) from its first moment; one that is there already must
+   be a plain directory (no junction or link) owned by SYSTEM, the Administrators or the user running `join`, and
+   then gets that DACL; otherwise `join` refuses it [reference "What runs where" 4].
 
 ### Revocation latency
 
@@ -156,7 +162,7 @@ From [reference "Known limits"]:
 2. One order runs at a time on a device; a long `exec` holds the rest, at most 600 s (6).
 3. The one line keeps the one-time invite key in the shell's history until `add` pinned the device (7).
 4. The record under a short code may leave the board 2 hours after its last put (9).
-5. Install supports Linux with systemd only (10).
+5. A device is Linux with systemd, macOS or Windows (10).
 
 ### Not covered
 

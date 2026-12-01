@@ -9,11 +9,19 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The device's commands (Linux with systemd, as root). None of them opens the owner's store, the board or the issuer:
-// a device has none of them configured, and e holds only the output.
+// The device's commands (Linux with systemd, macOS, Windows; as root or Administrator). None of them opens the owner's
+// store, the board or the issuer: a device has none of them configured, and e holds only the output.
 
-func runNode(*env, []string) error {
-	node.Run()
+// runNode reads `run [--env-file PATH]`: launchd and the Windows service manager give the file, systemd sets the
+// environment itself.
+func runNode(_ *env, args []string) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	envFile := flags.String("env-file", "", "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		return errUsage
+	}
+	node.Run(*envFile)
 	return nil
 }
 

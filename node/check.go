@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,7 +21,7 @@ import (
 // port answers as this node, the gateways serve its device record, and relays hold its subscription. An error when
 // any check failed.
 func Check() error {
-	if err := requireRootOnSystemd(); err != nil {
+	if err := requireAdmin(); err != nil {
 		return err
 	}
 	failed := 0
@@ -33,26 +32,26 @@ func Check() error {
 		}
 		fmt.Printf(mark+" "+format+"\n", args...)
 	}
-	state, _ := exec.Command("systemctl", "is-active", unitName).Output()
-	report(strings.TrimSpace(string(state)) == "active", "service %s is %s", unitName, strings.TrimSpace(string(state)))
+	running, line := serviceState()
+	report(running, "%s", line)
 
-	priv, err := readNodeKey(filepath.Join(installStateDir, nodeKeyFile))
+	priv, err := readNodeKey(filepath.Join(installed.stateDir, nodeKeyFile))
 	if err != nil {
 		report(false, "node key: %v; join installs one", err)
 		return errors.New("the node is not installed")
 	}
 	pub := priv.Public().(ed25519.PublicKey)
-	report(true, "node key %s (%s/%s)", wire.B64(pub), installStateDir, nodeKeyFile)
+	report(true, "node key %s (%s)", wire.B64(pub), filepath.Join(installed.stateDir, nodeKeyFile))
 
-	env, err := readEnvFile(envFile)
+	env, err := readEnvFile(installed.envFile)
 	if err != nil {
-		report(false, "%s: %v; join writes it", envFile, err)
+		report(false, "%s: %v; join writes it", installed.envFile, err)
 		return errors.New("the node is not installed")
 	}
 
 	health, err := readHealth(installDirect)
 	if err != nil {
-		report(false, "direct port %s: %v; see: journalctl -u %s -n 50", installDirect, err, unitName)
+		report(false, "direct port %s: %v; see: %s", installDirect, err, logTail)
 	} else {
 		report(health.Name == env["NODE_NAME"] && health.NodeKey == wire.B64(pub), "direct port %s answers as %s with node key %s", installDirect, health.Name, health.NodeKey)
 	}
@@ -73,7 +72,7 @@ func Check() error {
 	report(up > 0, "relays holding the node's subscription: %d of %d (%s)", up, len(relays), strings.Join(parts, ", "))
 
 	if failed > 0 {
-		return fmt.Errorf("%d checks failed; see: journalctl -u %s -n 50", failed, unitName)
+		return fmt.Errorf("%d checks failed; see: %s", failed, logTail)
 	}
 	return nil
 }
