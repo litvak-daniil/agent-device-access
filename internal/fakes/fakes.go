@@ -263,6 +263,23 @@ func (r *Relay) ReplayLastOrder() {
 	}
 }
 
+// CloseSubscriptions ends every open subscription with this id and sends NIP-01 ["CLOSED", <id>, <reason>]; the
+// connections stay open.
+func (r *Relay) CloseSubscriptions(id, reason string) {
+	r.mu.Lock()
+	var closed []*websocket.Conn
+	for conn, filters := range r.subs {
+		if _, open := filters[id]; open {
+			delete(filters, id)
+			closed = append(closed, conn)
+		}
+	}
+	r.mu.Unlock()
+	for _, conn := range closed {
+		r.send(conn, []any{"CLOSED", id, reason})
+	}
+}
+
 func (r *Relay) accept(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	w.Header().Set("Date", time.Now().Add(r.DateOffset).UTC().Format(http.TimeFormat))

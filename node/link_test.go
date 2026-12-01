@@ -30,7 +30,7 @@ func (r *rig) orderEvent(t *testing.T, signer *btcec.PrivateKey, msg wire.OrderM
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := nostr.Event{CreatedAt: int64(testNow), Kind: wire.OrderKind, Tags: [][]string{{"p", nostr.PubKeyHex(r.node.transport.Nostr)}},
+	e := nostr.Event{CreatedAt: int64(testNow), Kind: nostr.OrderKind, Tags: [][]string{{"p", nostr.PubKeyHex(r.node.transport.Nostr)}},
 		Content: base64.StdEncoding.EncodeToString(sealed)}
 	if err := e.Sign(signer); err != nil {
 		t.Fatal(err)
@@ -50,13 +50,13 @@ func TestALongAnswerGoesOutInChunksThatReassemble(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := (len(handled.answer) + wire.ChunkBytes - 1) / wire.ChunkBytes
+	want := (len(handled.answer) + nostr.ChunkBytes - 1) / nostr.ChunkBytes
 	if len(events) != want || want < 2 {
 		t.Fatalf("%d events for a %d-byte answer, want %d", len(events), len(handled.answer), want)
 	}
 	var joined bytes.Buffer
 	for i, e := range events {
-		if err := e.Verify(); err != nil || e.PubKey != nostr.PubKeyHex(r.node.transport.Nostr) || e.Kind != wire.AnswerKind {
+		if err := e.Verify(); err != nil || e.PubKey != nostr.PubKeyHex(r.node.transport.Nostr) || e.Kind != nostr.AnswerKind {
 			t.Fatalf("event %d: %v", i, err)
 		}
 		if chunk := e.Tag("chunk"); len(chunk) != 2 || chunk[0] != strconv.Itoa(i) || chunk[1] != strconv.Itoa(len(events)) {
@@ -67,7 +67,7 @@ func TestALongAnswerGoesOutInChunksThatReassemble(t *testing.T) {
 		}
 		sealed, _ := base64.StdEncoding.DecodeString(e.Content)
 		piece, err := envelope.Open(r.reply, sealed)
-		if err != nil || len(piece) > wire.ChunkBytes {
+		if err != nil || len(piece) > nostr.ChunkBytes {
 			t.Fatalf("event %d: %d bytes, %v", i, len(piece), err)
 		}
 		joined.Write(piece)
@@ -179,7 +179,7 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	r.node.cfg.Relays = []string{relay.URL()}
 	link := newLink(r.node)
 	link.start()
-	if !waitUntil(10*time.Second, func() bool { return relay.Subscribers(wire.OrderKind) == 1 }) {
+	if !waitUntil(10*time.Second, func() bool { return relay.Subscribers(nostr.OrderKind) == 1 }) {
 		t.Fatal("the node never subscribed")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -191,14 +191,14 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	defer publisher.Close()
 	answers := func() int {
 		count := 0
-		relay.Set(func(relay *fakes.Relay) { count = relay.KindsIn[wire.AnswerKind] })
+		relay.Set(func(relay *fakes.Relay) { count = relay.KindsIn[nostr.AnswerKind] })
 		return count
 	}
 	sender, attacker := mustKey(t), mustKey(t)
 	message := orderMessage(r.token(nil), r.order("legit", nil))
 	original := r.orderEvent(t, sender, message)
 	rewrapped := func(i int) nostr.Event {
-		e := nostr.Event{CreatedAt: original.CreatedAt + int64(i), Kind: wire.OrderKind, Tags: original.Tags, Content: original.Content}
+		e := nostr.Event{CreatedAt: original.CreatedAt + int64(i), Kind: nostr.OrderKind, Tags: original.Tags, Content: original.Content}
 		if err := e.Sign(attacker); err != nil {
 			t.Fatal(err)
 		}

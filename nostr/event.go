@@ -1,5 +1,6 @@
 // Package nostr builds, signs and checks NIP-01 events and talks to Nostr relays over websockets. Relays are trusted
-// for nothing: every event is checked by its receiver.
+// for nothing: every event is checked by its receiver. channel.go holds the channel's own events, which the node and
+// the sender both build and read.
 package nostr
 
 import (

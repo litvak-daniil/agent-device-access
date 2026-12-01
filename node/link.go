@@ -3,18 +3,15 @@ package node
 import (
 	"context"
 	"crypto/ecdh"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"math/rand"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/envelope"
 	"github.com/litvak-daniil/agent-device-access/nostr"
 
 	"github.com/litvak-daniil/agent-device-access/wire"
@@ -158,10 +155,6 @@ func (l *Link) relaysUp() map[string]bool {
 	return states
 }
 
-func (l *Link) ordersFilter() map[string]any {
-	return map[string]any{"kinds": []int{wire.OrderKind}, "#p": []string{l.ownNostr}, "limit": 0}
-}
-
 // relayLoop keeps the subscription on one relay: connect, subscribe, read until the connection ends, back off
 // 1 s doubling to 60 s (with jitter) after every failure and after a connection that ended within upLongEnough.
 func (l *Link) relayLoop(url string) {
@@ -208,7 +201,7 @@ func (l *Link) connect(url string) (*nostr.Conn, error) {
 	}
 	subscribeCtx, cancelSubscribe := context.WithTimeout(context.Background(), subscribeTimeout)
 	defer cancelSubscribe()
-	if err := conn.Subscribe(subscribeCtx, "orders", l.ordersFilter()); err != nil {
+	if err := conn.Subscribe(subscribeCtx, "orders", nostr.Filter(nostr.OrderKind, l.ownNostr)); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -240,7 +233,7 @@ func (l *Link) incomingLoop() {
 			l.drops.drop(in.relay, "the event does not verify")
 			continue
 		}
-		if e.Kind != wire.OrderKind || !hasTag(e, "p", l.ownNostr) {
+		if e.Kind != nostr.OrderKind || !hasTag(e, "p", l.ownNostr) {
 			l.drops.drop(in.relay, "not an order event for this node")
 			continue
 		}
@@ -288,13 +281,9 @@ func (l *Link) openOrder(e nostr.Event) (wire.OrderMessage, error) {
 	if len(e.Content) > maxOrderContent {
 		return msg, fmt.Errorf("the content is over %d characters", maxOrderContent)
 	}
-	sealed, err := base64.StdEncoding.DecodeString(e.Content)
+	plaintext, err := nostr.OpenContent(l.node.transport.X25519, e.Content)
 	if err != nil {
-		return msg, errors.New("the content is not base64")
-	}
-	plaintext, err := envelope.Open(l.node.transport.X25519, sealed)
-	if err != nil {
-		return msg, errors.New("the envelope does not open")
+		return msg, err
 	}
 	if err := json.Unmarshal(plaintext, &msg); err != nil {
 		return msg, errors.New(`the plaintext is not {"token": <string>, "order": <string>}`)
@@ -367,32 +356,7 @@ func (l *Link) answerEvents(handled handledOrder, to route) ([]nostr.Event, erro
 	if err != nil {
 		return nil, errors.New("the order's reply_x25519 is not an X25519 key")
 	}
-	pieces := split([]byte(handled.answer), wire.ChunkBytes)
-	events := make([]nostr.Event, len(pieces))
-	for i, piece := range pieces {
-		sealed, err := envelope.Seal(replyKey, piece)
-		if err != nil {
-			return nil, err
-		}
-		tags := [][]string{{"p", to.nostr}, {"e", to.event}}
-		if len(pieces) > 1 {
-			tags = append(tags, []string{"chunk", strconv.Itoa(i), strconv.Itoa(len(pieces))})
-		}
-		events[i] = nostr.Event{CreatedAt: l.node.clock.Now().Unix(), Kind: wire.AnswerKind, Tags: tags, Content: base64.StdEncoding.EncodeToString(sealed)}
-		if err := events[i].Sign(l.node.transport.Nostr); err != nil {
-			return nil, err
-		}
-	}
-	return events, nil
-}
-
-func split(data []byte, size int) [][]byte {
-	var pieces [][]byte
-	for len(data) > size {
-		pieces = append(pieces, data[:size])
-		data = data[size:]
-	}
-	return append(pieces, data)
+	return nostr.AnswerEvents(l.node.transport.Nostr, l.node.clock.Now().Unix(), to.nostr, to.event, replyKey, []byte(handled.answer))
 }
 
 // addPending queues an answer for the relays; one answer per order waits at a time.

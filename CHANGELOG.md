@@ -34,6 +34,9 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 9. Package `pkarr` exports `HTTPClient`, `AnyOK` and `ResultsText`, the gateway client and the two helpers over
    gateway answers of which the CLI and the node each had a copy; nothing changes on the wire, on disk or in the
    output.
+10. A user's `info` and `exec` subscribe again on a relay that ended their answer subscription (CLOSED) instead of
+    waiting out their patience there. For importers of the Go packages, `OrderKind`, `AnswerKind` and `ChunkBytes`
+    moved from `wire` to `nostr`, which now builds and reads both channel events (`nostr/channel.go`).
 
 ## 0.3.0 (2026-12-01)
 

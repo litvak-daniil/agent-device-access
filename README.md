@@ -277,8 +277,8 @@ the binary on the device is `/usr/local/bin/device-access` (a join or an uninsta
 1. `cmd/device-access`: the binary. `cli/`: the owner's and the users' commands, the secret store. `node/`: the
    device (join, check, run, uninstall). `channel/`: the user's side of the channel.
 2. `wire/` (signed blobs, the pass, orders, answers, invites, the public lists), `records/` (the board records),
-   `shortcode/` (the short code), `pkarr/`, `nostr/`, `envelope/`, `keys/`, `clock/`: the protocol, shared by both
-   sides.
+   `shortcode/` (the short code), `pkarr/`, `nostr/` (the channel's events and relays), `envelope/`, `keys/`,
+   `clock/`: the protocol, shared by both sides.
 3. `contract/`, `internal/fakes/`: the contract suite and its fakes. `tests/flow/`: the VM tests (Python).
 4. `docs/design/supabase-issuer.md`: the issuer's design. The VM tests write their transcripts to
    `tests/flow/transcripts/<UTC date of the run>/`, which git ignores; those, the probe programs and the research notes

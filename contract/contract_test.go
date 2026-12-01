@@ -14,6 +14,7 @@ import (
 
 	"github.com/litvak-daniil/agent-device-access/channel"
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
+	"github.com/litvak-daniil/agent-device-access/nostr"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -140,7 +141,7 @@ func TestContract(t *testing.T) {
 			id = got.answer.OrderID
 		}
 		sent := lineWith(node.log(), `answer for "`+id+`" sent in `)
-		check(t, "C1", output(got) == strings.Repeat("b", 61440) && len(got.blob) > wire.ChunkBytes && sent != "" && !strings.Contains(sent, " sent in 1 events"), sent)
+		check(t, "C1", output(got) == strings.Repeat("b", 61440) && len(got.blob) > nostr.ChunkBytes && sent != "" && !strings.Contains(sent, " sent in 1 events"), sent)
 	})
 
 	t.Run("hostile relays", func(t *testing.T) {
@@ -190,11 +191,11 @@ func TestContract(t *testing.T) {
 		first.Stop()
 		viaSecond := output(snd.send(snd.message(token, "echo", map[string]any{"text": "via the second"}), 15*time.Second))
 		first.Start()
-		back := waitFor(10*time.Second, func() bool { return first.Subscribers(wire.OrderKind) == 1 })
+		back := waitFor(10*time.Second, func() bool { return first.Subscribers(nostr.OrderKind) == 1 })
 		second.Stop()
 		viaFirst := output(snd.send(snd.message(token, "echo", map[string]any{"text": "via the first"}), 15*time.Second))
 		second.Start()
-		backSecond := waitFor(10*time.Second, func() bool { return second.Subscribers(wire.OrderKind) == 1 })
+		backSecond := waitFor(10*time.Second, func() bool { return second.Subscribers(nostr.OrderKind) == 1 })
 		check(t, "S6", viaSecond == "via the second" && viaFirst == "via the first" && back && backSecond)
 
 		slow := snd.message(token, "sleep", map[string]any{"seconds": 3})
@@ -210,7 +211,9 @@ func TestContract(t *testing.T) {
 		second.Start()
 		wg.Wait()
 		check(t, "S6b", output(got) == "slept 3s" && snd.runsOf(slow) == 1, got.err)
-		waitFor(10*time.Second, func() bool { return first.Subscribers(wire.OrderKind) == 1 && second.Subscribers(wire.OrderKind) == 1 })
+		waitFor(10*time.Second, func() bool {
+			return first.Subscribers(nostr.OrderKind) == 1 && second.Subscribers(nostr.OrderKind) == 1
+		})
 	})
 
 	t.Run("S15", func(t *testing.T) {

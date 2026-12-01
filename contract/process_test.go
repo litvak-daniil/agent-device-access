@@ -103,7 +103,7 @@ func TestAFloodOfUnsignedOrdersLeavesNothingOnDiskAndGetsNoAnswer(t *testing.T) 
 	for range 150 {
 		plaintext, _ := json.Marshal(snd.message("x", "echo", nil))
 		sealed, _ := envelope.Seal(record.X25519, plaintext)
-		e := nostr.Event{CreatedAt: time.Now().Unix(), Kind: wire.OrderKind, Tags: [][]string{{"p", record.Nostr}}, Content: base64.StdEncoding.EncodeToString(sealed)}
+		e := nostr.Event{CreatedAt: time.Now().Unix(), Kind: nostr.OrderKind, Tags: [][]string{{"p", record.Nostr}}, Content: base64.StdEncoding.EncodeToString(sealed)}
 		_ = e.Sign(snd.transport.Nostr)
 		_, _ = conn.Publish(context.Background(), e)
 	}
@@ -112,7 +112,7 @@ func TestAFloodOfUnsignedOrdersLeavesNothingOnDiskAndGetsNoAnswer(t *testing.T) 
 	got := snd.send(snd.message(snd.token(tokenOptions{}), "echo", map[string]any{"text": "behind the flood"}), 30*time.Second)
 	answers := 0
 	for _, relay := range s.relays {
-		relay.Set(func(r *fakes.Relay) { answers += r.KindsIn[wire.AnswerKind] })
+		relay.Set(func(r *fakes.Relay) { answers += r.KindsIn[nostr.AnswerKind] })
 	}
 	if output(got) != "behind the flood" || time.Since(started) > 15*time.Second {
 		t.Fatalf("the real order: %v after %v", got.err, time.Since(started))
