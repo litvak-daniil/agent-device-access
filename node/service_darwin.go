@@ -13,22 +13,14 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
-// The node as a launchd daemon in the system domain: root, started at boot with nobody logged in, started again
-// whenever it exits (launchd waits at least 10 s between two starts), stdout and stderr appended to logFile.
-// install.go says what each function here does for join, check and uninstall.
-
 const (
-	logTail   = "tail -n 50 " + logFile
-	logFollow = "tail -f " + logFile
-	// launchdTarget names the job in launchctl's commands.
+	logTail       = "tail -n 50 " + logFile
+	logFollow     = "tail -f " + logFile
 	launchdTarget = "system/" + serviceName
-	// unloadWait bounds the wait for launchd to let go of the job after bootout.
-	unloadWait = 10 * time.Second
+	unloadWait    = 10 * time.Second
 )
 
-// plistText is the job's property list. RunAtLoad starts it at bootstrap and at boot, KeepAlive again after every
-// exit. PATH is the one of macOS's /etc/paths, so that exec finds what a login shell finds in /usr/local/bin; launchd's
-// own default lacks it.
+// PATH is that of macOS's /etc/paths, so that exec finds /usr/local/bin; launchd's own default lacks it.
 const plistText = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -59,7 +51,7 @@ const plistText = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
-// requireAdmin: the job goes into the system domain, so that the node starts at boot with nobody logged in.
+// Root: a job in the system domain starts at boot with nobody logged in.
 func requireAdmin() error {
 	if os.Geteuid() != 0 {
 		return errors.New("install must run as root: put sudo in front")
@@ -67,9 +59,7 @@ func requireAdmin() error {
 	return nil
 }
 
-// startService writes the plist and loads it again: bootout of the job loaded before, so that launchd reads the new
-// plist, then bootstrap, which starts it. enable undoes a disable (launchctl disable, or Login Items in System
-// Settings), which would make bootstrap fail.
+// bootout first, so that launchd reads the new plist; enable undoes a disable, which would make bootstrap fail.
 func startService() error {
 	if err := atomicfile.Write(plistFile, []byte(plistText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", plistFile, err)
@@ -77,8 +67,6 @@ func startService() error {
 	return restartService()
 }
 
-// restartService loads the plist as it is now (the one startService wrote, or the one a restore put back) and starts
-// the job.
 func restartService() error {
 	if err := unload(); err != nil {
 		return err
@@ -89,25 +77,20 @@ func restartService() error {
 	return launchctl("bootstrap", "system", plistFile)
 }
 
-// stopService boots the job out. launchd then kills what is left in the job's process group (launchd.plist(5),
-// AbandonProcessGroup), which is why an upgrade started through exec runs in a session of its own (detachUpgrade).
+// launchd kills what is left in the job's process group, which is why an upgrade runs in a session of its own.
 func stopService() error { return unload() }
 
-// serviceInstalled: a plist that cannot be examined counts as installed, so that the step that needs it fails with
-// the reason.
+// A plist that cannot be examined counts as installed, so that the step that needs it fails with the reason.
 func serviceInstalled() bool {
 	found, err := present(plistFile)
 	return found || err != nil
 }
 
-// detachUpgrade starts the program in a new session (setsid), so in a process group of its own, which launchd does
-// not kill when it stops the node's job; stdin and stdout are /dev/null, stderr is appended to the upgrade's log, so
-// that a panic lands there. It returns at once; the program goes on after this process ends.
+// A new session is a process group launchd does not kill when it stops the node's job; stderr catches a panic.
 func detachUpgrade(program string, args []string, logPath string) (string, error) {
 	return startInBackground(program, args, logPath, &syscall.SysProcAttr{Setsid: true})
 }
 
-// nodeLogTail is the end of the node's log, for the upgrade's log before a restore.
 func nodeLogTail() string { return fileTail(logFile, 40) }
 
 var (
@@ -115,7 +98,6 @@ var (
 	launchdPID   = regexp.MustCompile(`(?m)^\tpid = (\d+)$`)
 )
 
-// serviceState reads `launchctl print`, whose top level says the job's state and, while it runs, its pid.
 func serviceState() (running bool, line string) {
 	out, err := exec.Command("launchctl", "print", launchdTarget).Output()
 	if err != nil {
@@ -144,8 +126,7 @@ func removeService() ([]string, error) {
 	return []string{plistFile}, nil
 }
 
-// unload boots the job out when launchd holds it, and waits until launchd has let go of it: a bootstrap right after a
-// bootout can fail while the old job is still being torn down.
+// A bootstrap right after a bootout can fail while the old job is still being torn down.
 func unload() error {
 	if !loaded() {
 		return nil

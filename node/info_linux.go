@@ -10,7 +10,6 @@ import (
 	"syscall"
 )
 
-// platformFacts reads uname(2), /proc/uptime, /proc/loadavg and /proc/meminfo.
 func platformFacts() systemInfo {
 	var info systemInfo
 	var uts syscall.Utsname
@@ -30,7 +29,7 @@ func platformFacts() systemInfo {
 	return info
 }
 
-// utsString turns a NUL-terminated utsname field into a string; the element type differs between architectures.
+// Generic: the utsname element type differs between architectures.
 func utsString[T int8 | uint8](field []T) string {
 	var text strings.Builder
 	for _, char := range field {
@@ -55,7 +54,6 @@ func firstNumber(path string) (float64, bool) {
 	return value, err == nil
 }
 
-// meminfoMB reads one "<key>: <n> kB" line of /proc/meminfo, in MiB.
 func meminfoMB(key string) *int64 {
 	file, err := os.Open("/proc/meminfo")
 	if err != nil {

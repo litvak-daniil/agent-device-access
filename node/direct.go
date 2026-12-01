@@ -9,16 +9,13 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// maxBodyBytes is the largest order message the node takes on its direct port.
 const maxBodyBytes = 1 << 20
 
-// directHandler serves the node's own port: POST /orders, GET /journal, GET /health.
 func directHandler(node *Node, link *Link) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /orders", func(w http.ResponseWriter, req *http.Request) {
-		// As on the channel (E18): until the time sources agree, an order window would be checked against a stale
-		// local clock, and its refusal remembered.
+		// Until the time sources agree, an order would be checked against a stale clock and its refusal remembered.
 		if !node.clock.Settled() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the time sources have not agreed on the time yet; try again"})
 			return
@@ -31,8 +28,7 @@ func directHandler(node *Node, link *Link) http.Handler {
 		}
 		handled, err := node.Handle(msg, "direct")
 		if err != nil {
-			// Going on would let the next order overwrite running.json (a repeat of this one would run again) and
-			// append after a line the failed write left torn; the next start settles both.
+			// Going on would let the next order overwrite running.json and append after a torn line; a restart settles both.
 			log.Fatalf("order via the direct port: cannot write the answer to disk: %v", err)
 		}
 		if handled.repeat {

@@ -11,9 +11,7 @@ import (
 	"testing"
 )
 
-// noGrowthStep and noGrowthDir name a step that a child process of the test binary runs while it may not write a byte
-// to any file (RLIMIT_FSIZE 0). A child, because the limit holds for the whole process: in the parent it would also
-// cut the testing package's own log of opened files, whenever its buffer flushes inside the window.
+// A child process: RLIMIT_FSIZE holds for the whole process and would also cut the testing package's log.
 const (
 	noGrowthStep = "DEVICE_ACCESS_TEST_NO_GROWTH_STEP"
 	noGrowthDir  = "DEVICE_ACCESS_TEST_NO_GROWTH_DIR"
@@ -26,7 +24,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// runNoGrowthStep exits 0 when the step's write failed, as it must under the limit, and 1 otherwise.
 func runNoGrowthStep(step, dir string) int {
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
@@ -62,8 +59,6 @@ func runWithoutFileGrowth(t *testing.T, step, dir string) {
 	}
 }
 
-// TestAKeyWriteCutShortLeavesNoKeyFile: a node key whose write fails leaves no node-key.txt, so the next start makes
-// a key instead of failing forever on an empty file.
 func TestAKeyWriteCutShortLeavesNoKeyFile(t *testing.T) {
 	dir := t.TempDir()
 	runWithoutFileGrowth(t, "key", dir)

@@ -16,14 +16,8 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-// The node as a Windows service: LocalSystem (SYSTEM), started automatically at boot with nobody logged in, restarted
-// by the service control manager a second after it ends without having been stopped, its log in logFile. The binary
-// speaks the service control protocol itself (runService). install.go says what each function here does for join,
-// check and uninstall.
-//
-// A scheduled task at startup would need no protocol, but its restart on failure needs an XML definition, it stops
-// a task after 72 hours and on battery unless told otherwise, and schtasks prints its state in the system's language;
-// the service manager restarts on any crash and answers check through its API.
+// A service, not a scheduled task: a task's restart on failure needs an XML definition, it stops after 72 hours and on
+// battery, and schtasks prints its state in the system's language.
 
 var (
 	logTail   = "Get-Content -Tail 50 " + logFile
@@ -33,22 +27,17 @@ var (
 const (
 	serviceDisplayName = "device-access node"
 	serviceDescription = "agent-device-access node: the agent's hand on this device"
-	// serviceRestartDelay is how long the service manager waits before it starts the node again after a crash; every
-	// later crash gets the same (the last recovery action repeats), and the count resets after a day without one.
+	// Every later crash gets the same delay (the last recovery action repeats); the count resets after a day.
 	serviceRestartDelay = time.Second
 	serviceResetPeriodS = 24 * 60 * 60
-	// serviceStopWait bounds the wait for the node to stop and its process to end.
-	serviceStopWait = 30 * time.Second
-	// privateDirSDDL: full control for SYSTEM (SY) and Administrators (BA), inherited by every file and directory made
-	// inside (OICI), nothing inherited from above (P): %ProgramData% lets every local user read what is made in it.
+	serviceStopWait     = 30 * time.Second
+	// Full control for SYSTEM and Administrators, inherited inside, none from above: %ProgramData% is readable by all.
 	privateDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 )
 
-// serviceArgs are the arguments the service manager starts the binary with.
 func serviceArgs() []string { return []string{"run", "--env-file", installed.envFile} }
 
-// serviceCommandLine is the service's command line as the service manager keeps it, quoted as mgr.CreateService
-// quotes it.
+// Quoted as mgr.CreateService quotes it.
 func serviceCommandLine() string {
 	parts := []string{syscall.EscapeArg(installed.binary)}
 	for _, arg := range serviceArgs() {
@@ -67,17 +56,9 @@ func requireAdmin() error {
 	return nil
 }
 
-// replaceBinary puts the staged copy in place of the installed binary. Windows does not let a file replace a running
-// .exe, but lets it be renamed, so the installed binary moves aside first (replaceMovingAside) and the running node
-// goes on from the .old file until startService restarts the service on the new binary; a join that fails before
-// leaves it running.
 func replaceBinary(staged, target string) error { return replaceMovingAside(staged, target) }
 
-// startService creates the service when there is none, sets its definition (the same again after a create, an
-// earlier install's otherwise), stops the node running from the binary replaceBinary moved aside, starts the service,
-// and only then removes that binary: a cleanup that fails is said, and leaves the node running. A start the service
-// manager made between the stop and ours (its restart after a crash) runs the new binary as well, so "already
-// running" is no failure.
+// A crash restart between our stop and start runs the new binary too, so "already running" is no failure.
 func startService() error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -115,8 +96,6 @@ func startService() error {
 	return nil
 }
 
-// restartService stops the service and starts it again with its definition as the service manager holds it: a
-// restore puts back the binary it runs, and the definition is the same for every version (startService).
 func restartService() error {
 	return withService(func(s *mgr.Service) error {
 		if err := stopAndWait(s); err != nil {
@@ -129,8 +108,7 @@ func restartService() error {
 	})
 }
 
-// stopService stops the node and waits until its process has ended, so that its .exe can be replaced. The service
-// manager ends only the service's own process: a process the node started goes on.
+// The service manager ends only the service's own process: a process the node started goes on.
 func stopService() error {
 	return withService(stopAndWait)
 }
@@ -139,17 +117,12 @@ func serviceInstalled() bool {
 	return withService(func(*mgr.Service) error { return nil }) == nil
 }
 
-// detachUpgrade starts the program as a detached process of its own process group, with no console, stdin and stdout
-// NUL and stderr appended to the upgrade's log. It outlives the node: the service manager ends only the service's
-// own process when it stops it, and the job object exec runs the order in (exec_windows.go) does not end its
-// processes when its handle is closed. It returns at once.
+// It outlives the node: the service manager ends only the service's process, and closing exec's job handle ends none.
 func detachUpgrade(program string, args []string, logPath string) (string, error) {
 	attributes := &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
 	return startInBackground(program, args, logPath, attributes)
 }
 
-// nodeLogTail is the end of the node's log, for the upgrade's log before a restore puts back the state directory,
-// which holds the log.
 func nodeLogTail() string { return fileTail(logFile, 40) }
 
 var stateNames = map[svc.State]string{
@@ -177,9 +150,7 @@ func serviceState() (running bool, line string) {
 	return status.State == svc.Running, line
 }
 
-// removeService stops and deletes the service. Uninstall run from the installed binary then moves that binary out of
-// the way: a running .exe cannot be deleted, but it can be moved, so the install directory can go now; Windows
-// deletes the moved file at the next restart.
+// A running .exe cannot be deleted but can be moved; Windows deletes the moved file at the next restart.
 func removeService() ([]string, error) {
 	var removed []string
 	err := withService(func(s *mgr.Service) error {
@@ -219,7 +190,6 @@ func removeService() ([]string, error) {
 
 var errNoService = errors.New("no such service")
 
-// withService opens the service and calls use with it; errNoService when there is none.
 func withService(use func(s *mgr.Service) error) error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -237,7 +207,6 @@ func withService(use func(s *mgr.Service) error) error {
 	return use(s)
 }
 
-// stopAndWait stops the service and waits until its process has ended, so that its .exe can be replaced or moved.
 func stopAndWait(s *mgr.Service) error {
 	status, err := s.Query()
 	if err != nil {
@@ -273,7 +242,7 @@ func stopAndWait(s *mgr.Service) error {
 	}
 	process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
 	if err != nil {
-		return nil // the process has ended already
+		return nil
 	}
 	defer windows.CloseHandle(process)
 	if event, err := windows.WaitForSingleObject(process, uint32(serviceStopWait.Milliseconds())); err != nil || event != windows.WAIT_OBJECT_0 {
@@ -282,8 +251,7 @@ func stopAndWait(s *mgr.Service) error {
 	return nil
 }
 
-// runService runs the node under the service manager when it started this process, else (run in a console) as any
-// program. As a service, the log and stderr, where a panic goes, are appended to logFile: a service has no console.
+// As a service, the log and stderr, where a panic goes, are appended to logFile: a service has no console.
 func runService(node func()) {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
@@ -295,8 +263,7 @@ func runService(node func()) {
 	}
 	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		// Nowhere to say it: the service manager records the unexpected end in the System event log, and check says
-		// the service is not running.
+		// Nowhere to say it: the service manager records the unexpected end in the System event log.
 		os.Exit(1)
 	}
 	log.SetOutput(file)
@@ -309,8 +276,7 @@ func runService(node func()) {
 	}
 }
 
-// nodeService answers the service manager: running once the node started, stopped when asked. The node itself never
-// returns; when it fails it ends the process (log.Fatal), which the service manager takes as a crash and restarts.
+// The node never returns; it fails with log.Fatal, which the service manager takes as a crash and restarts.
 type nodeService struct{ node func() }
 
 func (n nodeService) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
@@ -329,10 +295,8 @@ func (n nodeService) Execute(_ []string, requests <-chan svc.ChangeRequest, stat
 	return false, 0
 }
 
-// privateDir makes dir with a DACL of its own (privateDirSDDL) from its first moment. A dir that is there already must
-// be a plain directory, not a junction or a link, owned by SYSTEM, the Administrators or this user, and then gets the
-// same DACL: any local user may make a directory in %ProgramData% before the install, would own it, and could change
-// its DACL back or swap what is inside.
+// A dir that exists must be a plain directory owned by SYSTEM, the Administrators or this user: any local user may make
+// one in %ProgramData% before the install, and could change its DACL back or swap what is inside.
 func privateDir(dir string) error {
 	private, err := windows.SecurityDescriptorFromString(privateDirSDDL)
 	if err != nil {

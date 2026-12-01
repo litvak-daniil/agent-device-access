@@ -24,7 +24,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/records"
 )
 
-// goldenSeed is bytes start, start+1, ... start+31.
 func goldenSeed(start byte) []byte {
 	seed := make([]byte, 32)
 	for i := range seed {
@@ -33,8 +32,6 @@ func goldenSeed(start byte) []byte {
 	return seed
 }
 
-// TestTheEnrollmentRecordMatchesTheGoldenFile: node/testdata/enrollment-record.hex is the record of invite seed
-// 00..1f, node seed 20..3f, name box, timestamp 1795000000000000.
 func TestTheEnrollmentRecordMatchesTheGoldenFile(t *testing.T) {
 	invite := ed25519.NewKeyFromSeed(goldenSeed(0))
 	node := ed25519.NewKeyFromSeed(goldenSeed(32))
@@ -95,16 +92,12 @@ func TestJoinPublishesTheEnrollmentRecordThroughEveryGatewayAndNeedsOne(t *testi
 	}
 }
 
-// TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord (review finding 6): a device runs for owner A; a join with owner
-// B's invite that no gateway takes installs nothing, so A's owner-record.txt, its revocations across a restart, must
-// still be there, and the running service is left alone (replace, which moves the running binary aside on Windows, does not run). A
-// join that gets through runs replace once and removes the record once node.env names owner B.
 func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
 	defer refusing.Close()
 	taking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer taking.Close()
-	r := newRig(t) // owner A, its record kept in the state directory
+	r := newRig(t)
 	dir := t.TempDir()
 	paths := installPaths{stateDir: dir + "/state", binary: dir + "/bin/device-access", configDir: dir + "/etc", envFile: dir + "/etc/node.env"}
 	store, err := openStore(paths.stateDir)
@@ -140,14 +133,12 @@ func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	}
 }
 
-// TestRunSetsTheEnvironmentFromTheEnvFile: `run --env-file` (launchd, the Windows service) sets each line of node.env
-// over the environment, as systemd's EnvironmentFile= does; a missing file is the error.
 func TestRunSetsTheEnvironmentFromTheEnvFile(t *testing.T) {
 	path := t.TempDir() + "/node.env"
 	text := envText(wire.Invite{Name: "box", OwnerKey: "key", Gateways: []string{"https://g1", "https://g2"}, Kinds: []string{"info", "exec"}})
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
 		name, _, _ := strings.Cut(line, "=")
-		t.Setenv(name, "") // restored after the test
+		t.Setenv(name, "")
 	}
 	t.Setenv("NODE_NAME", "from-the-environment")
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -166,8 +157,6 @@ func TestRunSetsTheEnvironmentFromTheEnvFile(t *testing.T) {
 	}
 }
 
-// TestInstallPathsKeepTheStateUnlessPurged: on every OS uninstall without --purge keeps the node key, so a join again
-// is the same device; --purge removes it.
 func TestInstallPathsKeepTheStateUnlessPurged(t *testing.T) {
 	for _, path := range installed.removed {
 		if path == installed.stateDir || strings.HasPrefix(installed.stateDir, path+string(os.PathSeparator)) || path == installed.stateDir+string(os.PathSeparator)+nodeKeyFile {
@@ -182,14 +171,10 @@ func TestInstallPathsKeepTheStateUnlessPurged(t *testing.T) {
 	}
 }
 
-// testInvite is an invite with only what node.env needs from it.
 func testInvite() wire.Invite {
 	return wire.Invite{Name: "box", OwnerKey: "key", Kinds: []string{"info"}}
 }
 
-// TestJoinReadsTheInviteAsAShellPipesIt: join - takes the invite whatever the shell put around it: the line end of
-// printf or echo, CRLF, and the byte order mark Windows PowerShell 5.1 can put before what it pipes into a program;
-// the argument too. What is inside stays as it is.
 func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
 	const blob = "eyJ2IjozfQ.c2ln"
 	for _, piped := range []string{blob, blob + "\n", blob + "\r\n", "\uFEFF" + blob + "\r\n", " \uFEFF" + blob + " \r\n\r\n", "\t" + blob + "\uFEFF\n"} {
@@ -205,22 +190,19 @@ func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
 	}
 }
 
-// TestAJoinThatGetsNoHealthAnswerSaysWhyTheLastAttemptFailed: the error names the last connection error, not only
-// that nothing answered.
 func TestAJoinThatGetsNoHealthAnswerSaysWhyTheLastAttemptFailed(t *testing.T) {
 	previous := joinWaitLimit
 	joinWaitLimit = time.Second
 	defer func() { joinWaitLimit = previous }()
 	closed := httptest.NewServer(http.NotFoundHandler())
 	addr := closed.Listener.Addr().String()
-	closed.Close() // nobody listens there now
+	closed.Close()
 	_, err := waitForHealth(addr, "box")
 	if err == nil || !strings.Contains(err.Error(), "the last attempt:") || !strings.Contains(err.Error(), "connect") {
 		t.Fatalf("%v", err)
 	}
 }
 
-// TestAnInviteWithABadSeedFailsLoud: the invite key's seed is checked where it is used.
 func TestAnInviteWithABadSeedFailsLoud(t *testing.T) {
 	_, err := publishEnrollment(context.Background(), &pkarr.Client{}, clock.New(), wire.Invite{InviteSeed: "x"}, make(ed25519.PublicKey, 32))
 	if err == nil || !strings.Contains(err.Error(), "the invite's seed") {
@@ -228,14 +210,11 @@ func TestAnInviteWithABadSeedFailsLoud(t *testing.T) {
 	}
 }
 
-// TestAFailedCopyOfTheBinaryLeavesTheInstalledOne: the copy is made beside the installed binary before anything is
-// replaced, so a copy that cannot be written, or a replace that fails, leaves the binary the service runs.
 func TestAFailedCopyOfTheBinaryLeavesTheInstalledOne(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "bin", "device-access")
 	write(t, target, "the installed binary", 0o755)
 	replaced := 0
 	replace := func(staged, target string) error { replaced++; return os.Rename(staged, target) }
-	// The copy cannot be written: its place is a directory with something in it.
 	write(t, target+".new/inside", "x", 0o600)
 	if err := installBinary(target, replace); err == nil || replaced != 0 {
 		t.Fatalf("a copy that cannot be written: %v, replace ran %d times", err, replaced)
@@ -246,7 +225,6 @@ func TestAFailedCopyOfTheBinaryLeavesTheInstalledOne(t *testing.T) {
 	if err := os.RemoveAll(target + ".new"); err != nil {
 		t.Fatal(err)
 	}
-	// The replace fails: the copy is removed and the installed binary stays.
 	failing := func(string, string) error { return errors.New("the swap failed") }
 	if err := installBinary(target, failing); err == nil || !strings.Contains(err.Error(), "the swap failed") {
 		t.Fatalf("a replace that fails: %v", err)
@@ -257,7 +235,6 @@ func TestAFailedCopyOfTheBinaryLeavesTheInstalledOne(t *testing.T) {
 	if _, err := os.Stat(target + ".new"); !os.IsNotExist(err) {
 		t.Fatalf("the copy stays: %v", err)
 	}
-	// And it works: the installed binary is the running one now.
 	if err := installBinary(target, replace); err != nil || replaced != 1 {
 		t.Fatalf("a good install: %v, replace ran %d times", err, replaced)
 	}
@@ -266,8 +243,6 @@ func TestAFailedCopyOfTheBinaryLeavesTheInstalledOne(t *testing.T) {
 	}
 }
 
-// TestMovingAsideGivesTheOldBinaryBackWhenTheSwapFails: Windows replaces a running binary by renaming it to .old; when
-// the copy then cannot be moved in, the .old goes back and the service path has its binary.
 func TestMovingAsideGivesTheOldBinaryBackWhenTheSwapFails(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "device-access.exe")
@@ -289,7 +264,7 @@ func TestMovingAsideGivesTheOldBinaryBackWhenTheSwapFails(t *testing.T) {
 	if got, _ := os.ReadFile(target + ".old"); string(got) != "old" {
 		t.Fatalf("the .old holds %q", got)
 	}
-	first := filepath.Join(dir, "fresh", "device-access.exe") // a first install: nothing to move aside
+	first := filepath.Join(dir, "fresh", "device-access.exe")
 	write(t, filepath.Join(dir, "staged"), "first", 0o755)
 	if err := os.MkdirAll(filepath.Dir(first), 0o755); err != nil {
 		t.Fatal(err)

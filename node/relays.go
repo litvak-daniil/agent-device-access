@@ -18,15 +18,12 @@ const (
 	publishTimeout   = 15 * time.Second
 	reconnectStart   = time.Second
 	reconnectMax     = time.Minute
-	// upLongEnough: only a connection that stayed up this long resets the backoff, so a relay that closes right
-	// after EOSE is not dialled again every second.
+	// A relay that closes right after EOSE must not reset the backoff and be dialled every second.
 	upLongEnough     = 30 * time.Second
 	rateLimitedPause = 10 * time.Second
 	bannedPause      = 5 * time.Minute
 )
 
-// relayState is one relay of NOSTR_RELAYS: its connection while subscribed, a pause after it refused events, and
-// whether it is still sending an earlier answer.
 type relayState struct {
 	conn        *nostr.Conn
 	pausedUntil time.Time
@@ -34,13 +31,10 @@ type relayState struct {
 	busy        bool
 }
 
-// relayPool keeps the node's subscription for order events on every relay of NOSTR_RELAYS and publishes answers to
-// them (CONTRACT.md, "Channel" 7). Every event a relay delivers goes to onEvent; notify is called when a relay connects
-// or finishes sending, so that an answer that waits for a relay is tried again.
 type relayPool struct {
 	urls     []string
 	ownNostr string
-	observe  func(relay, date string) // a clock sample from the Date header of a relay's websocket upgrade (E18)
+	observe  func(relay, date string) // a clock sample from the Date header of the websocket upgrade
 	onEvent  func(relay string, e nostr.Event)
 	notify   func()
 
@@ -55,9 +49,7 @@ const (
 	noticeLogChars = 200
 )
 
-// noticeLog logs a relay's NOTICE texts, which anyone running a relay can send as often and as long as it likes
-// (up to a frame of nostr.MaxFrameBytes): per relay the first at once and then at most one a minute, cut to
-// noticeLogChars, with the count of those left out.
+// Anyone running a relay can send NOTICEs as often as it likes, so they are logged at most once a minute per relay.
 type noticeLog struct {
 	mu   sync.Mutex
 	last map[string]time.Time
@@ -100,7 +92,6 @@ func (p *relayPool) start() {
 	}
 }
 
-// up: at least one relay holds the node's subscription.
 func (p *relayPool) up() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -112,7 +103,6 @@ func (p *relayPool) up() bool {
 	return false
 }
 
-// relaysUp says for every relay whether it holds the node's subscription now.
 func (p *relayPool) relaysUp() map[string]bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -123,8 +113,6 @@ func (p *relayPool) relaysUp() map[string]bool {
 	return states
 }
 
-// relayLoop keeps the subscription on one relay: connect, subscribe, read until the connection ends, back off
-// 1 s doubling to 60 s (with jitter) after every failure and after a connection that ended within upLongEnough.
 func (p *relayPool) relayLoop(url string) {
 	backoff := reconnectStart
 	outage := outageLog{what: "channel " + url}
@@ -183,10 +171,7 @@ func (p *relayPool) setConn(url string, conn *nostr.Conn) {
 	}
 }
 
-// publishEverywhere sends the events to every connected relay that is not paused or still sending an earlier answer,
-// each relay on its own. The answer is delivered as soon as one relay took every event: the node goes on to the next
-// answer and the other relays finish in the background, so a relay that takes events and never answers OK holds one
-// answer at a time and slows none (CONTRACT.md E25). A relay that answers "rate-limited" or "banned" is paused.
+// Delivered once one relay took every event, so a relay that never answers OK holds one answer at a time.
 func (p *relayPool) publishEverywhere(events []nostr.Event) (bool, string) {
 	p.mu.Lock()
 	targets := map[string]*nostr.Conn{}
@@ -212,7 +197,7 @@ func (p *relayPool) publishEverywhere(events []nostr.Event) (bool, string) {
 		took   bool
 		report string
 	}
-	results := make(chan published, len(targets)) // buffered: a relay that finishes after the answer was delivered does not block
+	results := make(chan published, len(targets)) // buffered: a relay that finishes after delivery does not block
 	for url, conn := range targets {
 		go func() {
 			took, report := p.publishTo(url, conn, events)
@@ -253,8 +238,7 @@ func (p *relayPool) publishTo(url string, conn *nostr.Conn, events []nostr.Event
 	return true, "taken"
 }
 
-// pauseIfAsked: NIP-01 machine-readable prefixes "rate-limited:" and a ban the relay names (relay.damus.io answered
-// "banned: too many rate-limit violations" in the probe of 2026-11-20).
+// NIP-01's "rate-limited:" prefix, or a ban the relay names.
 func (p *relayPool) pauseIfAsked(url, message string) {
 	var pause time.Duration
 	switch {

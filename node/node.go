@@ -22,10 +22,9 @@ import (
 const (
 	maxOrderAgeS    = 600
 	maxOrderFutureS = 60
-	maxSleepS       = 3600 // the contract sets no limit; this keeps a typo from blocking the node for days
+	maxSleepS       = 3600 // the contract sets none; a typo must not block the node for days
 )
 
-// outcome is what checking and running one order produced.
 type outcome struct {
 	decision string // accepted, refused or interrupted
 	reason   string
@@ -47,9 +46,7 @@ type JournalEntry struct {
 	Path     string  `json:"path"`
 }
 
-// storedAnswer is the first answer to an order, the reply key of the copy it answered, and the sha256 of that copy's
-// signed order. Only a byte-identical copy gets the stored answer back, sealed to the stored key: anyone who learns an
-// order id (the journal names them) could otherwise read the output with a payload of their own.
+// Only a byte-identical copy gets the stored answer: an order id alone (the journal names them) must not read it.
 type storedAnswer struct {
 	answer    string
 	reply     string
@@ -70,16 +67,14 @@ type Node struct {
 	revocations *Revocations
 	clock       *clock.Clock
 
-	// mu serves one order at a time, from the channel and from the direct port alike.
 	mu      sync.Mutex
 	handled map[string]storedAnswer
-	runs    int // how many orders were executed since start (tests read it)
+	runs    int
 
 	journalMu sync.Mutex
 	journal   []JournalEntry
 }
 
-// newNode loads the state from disk and settles an order that a restart cut off (see recoverRunning).
 func newNode(cfg Config, priv ed25519.PrivateKey, store *Store, clk *clock.Clock) (*Node, error) {
 	transport, err := keys.Derive(priv.Seed())
 	if err != nil {
@@ -114,7 +109,6 @@ func newNode(cfg Config, priv ed25519.PrivateKey, store *Store, clk *clock.Clock
 	return node, nil
 }
 
-// now is the corrected time in Unix seconds: every pass and order window is checked against it.
 func (n *Node) now() float64 {
 	return float64(n.clock.Now().UnixNano()) / 1e9
 }
@@ -124,10 +118,7 @@ const (
 	reasonOrderIDUsed = "order id already used by another order"
 )
 
-// handledOrder is what Handle gives back: the signed answer; the id of the order it answers ("" when the payload
-// names no valid id, reason "bad order id"); whether the channel sends the answer (false for an order no owner-signed
-// token comes with, E16, and for a copy that names a used id with another payload); the reply key the channel seals
-// the answer to; and, for a repeat (the stored first answer), the order's issued_at.
+// send is false for an order no owner-signed token vouches for, and for a copy of a used id with another payload.
 type handledOrder struct {
 	answer   string
 	orderID  string
@@ -137,12 +128,11 @@ type handledOrder struct {
 	issuedAt float64
 }
 
-// Handle checks and runs one order and returns its signed answer.
 func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 
-	peeked, ok := wire.PeekOrder(msg.Order) // unverified, for the id, the journal and the reply key only
+	peeked, ok := wire.PeekOrder(msg.Order) // unverified: for the id, the journal and the reply key only
 	if !ok {
 		answer := wire.Answer{V: wire.Version, Typ: "answer", Host: n.cfg.Name, Decision: "refused", Reason: reasonBadOrderID}
 		signed, err := n.answerNotStored(answer, "", path)
@@ -154,17 +144,13 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 			signed, err := n.answerNotStored(answer, peeked.Kind, path)
 			return handledOrder{answer: signed, orderID: peeked.ID, reply: peeked.Reply}, err
 		}
-		// The caller logs the repeat: the channel may not send it again (Link.repeatRefused).
 		return handledOrder{answer: previous.answer, orderID: peeked.ID, send: true, reply: previous.reply, repeat: true, issuedAt: peeked.IssuedAt}, nil
 	}
 
 	sender, order, verified, reason := n.check(msg)
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: peeked.ID, Host: n.cfg.Name, Sender: sender}
 	if !verified {
-		// Checks 1-4 refuse before the order's signature is checked: anyone who holds an owner-signed token, even an
-		// expired or revoked one, can send such orders without a sender seed, so they are not stored. A later copy of
-		// the same message is refused again by the same check. Without an owner-signed token the channel sends
-		// nothing (E16).
+		// No sender seed is needed to reach these refusals, so they are not stored.
 		answer.Decision, answer.Reason = "refused", reason
 		signed, err := n.answerNotStored(answer, peeked.Kind, path)
 		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, reply: peeked.Reply}, err
@@ -182,9 +168,7 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 	return handledOrder{answer: signed, orderID: peeked.ID, send: true, reply: peeked.Reply}, err
 }
 
-// answerNotStored signs the answer to an order refused before its signature checked and only logs it: such an order
-// never runs, and keeping its answer or a journal entry would let anyone who reaches the device fill its disk. A copy
-// of it under the same id later is checked again.
+// Not stored: such an order never runs, and keeping it would let anyone who reaches the device fill its disk.
 func (n *Node) answerNotStored(answer wire.Answer, kind, path string) (string, error) {
 	signed, err := wire.Sign(n.priv, answer)
 	if err != nil {
@@ -205,8 +189,7 @@ func senderName(sender *string) string {
 	return *sender
 }
 
-// commit signs the answer and writes it to disk (answer, then journal, then running.json removal) before
-// anything is sent. It needs n.mu or startup.
+// Answer, then journal, then running.json removal, all before anything is sent. Needs n.mu or startup.
 func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string) (string, error) {
 	signed, err := wire.Sign(n.priv, answer)
 	if err != nil {
@@ -229,8 +212,7 @@ func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string) (strin
 	return signed, nil
 }
 
-// recoverRunning: a leftover running.json means a restart cut that order. It is answered "interrupted", journaled
-// and never run again; the sender's next copy of the order gets that answer as a repeat.
+// A leftover running.json means a restart cut that order: it is answered "interrupted" and never run again.
 func (n *Node) recoverRunning() error {
 	run, found, err := n.store.loadRunning()
 	if err != nil || !found {
@@ -246,7 +228,6 @@ func (n *Node) recoverRunning() error {
 	}
 	peeked, ok := wire.PeekOrder(run.Message.Order)
 	if !ok {
-		// Only an order a node before this check let through (no reply key) can be here: it has no key to answer to.
 		log.Printf("order %q was running when the node stopped, and its payload has no valid id, kind and reply key: the answer is kept, never sent", run.OrderID)
 	}
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: run.OrderID, Host: n.cfg.Name, Decision: "interrupted", Reason: "node restarted while running", Sender: sender}
@@ -254,9 +235,6 @@ func (n *Node) recoverRunning() error {
 	return err
 }
 
-// check runs the contract checks in order and returns the first failure as the reason ("" = all passed). sender is
-// the token's sub when the token signature checked, else nil; verified reports that the order's signature checked
-// (checks 1-4 passed).
 func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, verified bool, reason string) {
 	now := n.now()
 
@@ -296,8 +274,7 @@ func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, v
 	return sender, order, true, ""
 }
 
-// namedIn: the token lists this node by its own name and its own key; an entry with this name and another key names
-// another device.
+// An entry with this name and another key names another device.
 func (n *Node) namedIn(hosts []wire.HostEntry) bool {
 	own := wire.B64(n.pub)
 	for _, host := range hosts {
@@ -308,7 +285,6 @@ func (n *Node) namedIn(hosts []wire.HostEntry) bool {
 	return false
 }
 
-// execute runs an order that passed all checks; arguments of the wrong shape are refused with "bad args".
 func (n *Node) execute(order wire.Order) outcome {
 	n.runs++
 	switch order.Kind {
@@ -319,7 +295,7 @@ func (n *Node) execute(order wire.Order) outcome {
 		}
 		return accepted(text)
 	case "sleep":
-		// The number is printed exactly as it came in: 3 -> "slept 3s", 0.5 -> "slept 0.5s".
+		// Printed as it came in: 3 -> "slept 3s", 0.5 -> "slept 0.5s".
 		literal := strings.TrimSpace(string(order.Args["seconds"]))
 		seconds, err := strconv.ParseFloat(literal, 64)
 		if err != nil || math.IsNaN(seconds) || seconds < 0 || seconds > maxSleepS {

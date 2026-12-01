@@ -15,9 +15,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// What join does with a short code before it installs anything, against a fake gateway on the loopback: the record
-// under the code's key is read over HTTP, verified, decrypted, and the invite in it checked like a pasted one.
-
 func codeInvite(t *testing.T, gateway string, exp time.Time) string {
 	t.Helper()
 	_, owner, _ := ed25519.GenerateKey(nil)
@@ -73,7 +70,7 @@ func TestACodeGivesTheInvite(t *testing.T) {
 	blob := codeInvite(t, gateway.URL(), time.Now().Add(24*time.Hour))
 	putCode(t, gateway.URL(), code, sealed(t, code, blob), uint64(time.Now().UnixMicro()))
 
-	typed := strings.ToLower(code.String()) // as typed on the device
+	typed := strings.ToLower(code.String())
 	invite, err := joinWithCode(typed, gateway.URL())
 	if err != nil {
 		t.Fatal(err)
@@ -124,8 +121,6 @@ func TestAUsedUpCodeFails(t *testing.T) {
 	}
 }
 
-// A record under the code's key that the code does not decrypt: someone who knows the code could write one, nobody
-// else could sign it.
 func TestARecordTheCodeDoesNotOpenFails(t *testing.T) {
 	gateway := fakes.NewGateway()
 	defer gateway.Stop()

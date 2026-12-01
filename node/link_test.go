@@ -24,7 +24,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// orderEvent is an order event as a sender publishes it: the order message sealed to the node's X25519 key.
 func (r *rig) orderEvent(t *testing.T, signer *btcec.PrivateKey, msg wire.OrderMessage) nostr.Event {
 	t.Helper()
 	plaintext, _ := json.Marshal(msg)
@@ -83,8 +82,6 @@ func TestALongAnswerGoesOutInChunksThatReassemble(t *testing.T) {
 	}
 }
 
-// TestAnAlteredCopyDoesNotTakeTheIDOfTheRealEvent: a relay that changes the content and keeps the id and the signature
-// is caught by the event check, and the real event under that id is still taken afterwards.
 func TestAnAlteredCopyDoesNotTakeTheIDOfTheRealEvent(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -93,11 +90,11 @@ func TestAnAlteredCopyDoesNotTakeTheIDOfTheRealEvent(t *testing.T) {
 	altered := real
 	altered.Content = "A" + real.Content[1:]
 	forged := r.orderEvent(t, sender, orderMessage(r.token(nil), r.order("forged", nil)))
-	forged.Tags = [][]string{{"p", strings.Repeat("0", 64)}} // addressed elsewhere: its signature no longer checks either
+	forged.Tags = [][]string{{"p", strings.Repeat("0", 64)}}
 	link.in.deliver("wss://a", altered)
 	link.in.deliver("wss://a", forged)
 	link.in.deliver("wss://a", real)
-	link.in.deliver("wss://b", real) // the same event through a second relay
+	link.in.deliver("wss://b", real)
 	if len(link.work) != 1 {
 		t.Fatalf("%d orders queued, want 1", len(link.work))
 	}
@@ -110,8 +107,6 @@ func TestAnAlteredCopyDoesNotTakeTheIDOfTheRealEvent(t *testing.T) {
 	}
 }
 
-// TestACopyOfAnOrderInFlightIsDropped: a sender's fresh copy (another event, the same order message) of an order that
-// is still queued is not queued again, so a long order is answered once and not once per copy.
 func TestACopyOfAnOrderInFlightIsDropped(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -130,8 +125,6 @@ func TestACopyOfAnOrderInFlightIsDropped(t *testing.T) {
 	}
 }
 
-// TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor: anyone who knows the node's record can seal orders to it; the
-// node answers none of those on the channel, so it cannot be made to publish.
 func TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -143,8 +136,6 @@ func TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor(t *testing.T) {
 	}
 }
 
-// movableClock is fixedClock whose time the test moves forward with pass, also while the node's goroutines read it:
-// it starts at testNow, settled.
 func movableClock() (clk *clock.Clock, pass func(time.Duration)) {
 	var monotonic atomic.Int64
 	monotonic.Store(int64(500 * time.Millisecond))
@@ -156,17 +147,12 @@ func movableClock() (clk *clock.Clock, pass func(time.Duration)) {
 	return clk, func(elapsed time.Duration) { monotonic.Add(int64(elapsed)) }
 }
 
-// runsNow reads how many orders ran while the node's goroutines may run more.
 func (r *rig) runsNow() int {
 	r.node.mu.Lock()
 	defer r.node.mu.Unlock()
 	return r.node.runs
 }
 
-// TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow (review finding 3): anyone who records an order event on a
-// relay can wrap its content in new events of his own Nostr key, and each one is a repeat that the node answers from
-// its store. The node runs the order once, publishes the answer to a repeat at most once per repeatAnswerEvery, and
-// none once the order is older than its window plus the longest patience; the direct port still answers.
 func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -231,10 +217,6 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	}
 }
 
-// TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother (review of the relays' read loops): of the node's two
-// relays, one forwards a flood of events as large as a relay frame; an order through the other must not wait behind
-// it. Each copy costs the node a full signature check before its id is known as seen (E3), so a queue that the relays
-// shared in front of the checks would hold the order back by one check per copy queued before it.
 func TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother(t *testing.T) {
 	flood, other := fakes.NewRelay(), fakes.NewRelay()
 	defer flood.Stop()
@@ -271,7 +253,7 @@ func TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother(t *testing.T) {
 	}
 	flooding, stop := sync.WaitGroup{}, make(chan struct{})
 	defer func() { close(stop); flooding.Wait() }()
-	for range 3 { // three publishers: the relay forwards copies faster than the node can check them
+	for range 3 {
 		publisher := dial(flood)
 		flooding.Go(func() {
 			defer publisher.Close()
@@ -287,8 +269,7 @@ func TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother(t *testing.T) {
 			}
 		})
 	}
-	// Without -race the node reads a copy in half the time it checks one, so a shared queue would hold over 100
-	// copies after 250 checks' time; the cap keeps a -race run short, where reading is the slower step.
+	// Without -race a shared queue would hold over 100 copies after 250 checks; the cap keeps a -race run short.
 	time.Sleep(min(250*check, 1500*time.Millisecond))
 	orders := dial(other)
 	defer orders.Close()
@@ -325,8 +306,6 @@ func waitUntil(limit time.Duration, condition func() bool) bool {
 	return false
 }
 
-// TestARelayCannotFloodTheLogWithNotices: a relay's NOTICE is logged at once the first time, then at most once a
-// minute, cut to noticeLogChars, with the count of those left out.
 func TestARelayCannotFloodTheLogWithNotices(t *testing.T) {
 	capture := captureLog(t)
 	at := time.Unix(1_800_000_000, 0)

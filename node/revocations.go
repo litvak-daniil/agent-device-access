@@ -10,7 +10,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// openOwnerRecord opens a Pkarr payload under the owner key and reads it (CONTRACT.md, "Board" 5.2).
 func openOwnerRecord(owner ed25519.PublicKey, payload []byte) (records.Owner, error) {
 	packet, err := pkarr.Open(owner, payload)
 	if err != nil {
@@ -19,8 +18,7 @@ func openOwnerRecord(owner ed25519.PublicKey, payload []byte) (records.Owner, er
 	return records.ParseOwner(owner, packet)
 }
 
-// Revocations holds the newest owner record the node has verified. It is kept in owner-record.txt too, so a restart
-// neither forgets a revoked token nor takes an older record back.
+// Revocations holds the newest verified owner record, on disk so that a restart forgets no revoked token.
 type Revocations struct {
 	owner ed25519.PublicKey
 	store *Store
@@ -31,8 +29,7 @@ type Revocations struct {
 	payload []byte
 }
 
-// loadRevocations reads the record kept on disk. A file that the owner key does not check is an error: the node
-// wrote it only after checking it, so it was damaged or replaced.
+// A file the owner key does not check is an error: the node wrote it only after checking it.
 func loadRevocations(owner ed25519.PublicKey, store *Store) (*Revocations, error) {
 	revocations := &Revocations{owner: owner, store: store}
 	text, err := store.loadOwnerRecord()
@@ -55,8 +52,7 @@ func (r *Revocations) Has(jti string) bool {
 	return r.held.Jtis[jti]
 }
 
-// Offer takes a payload served for the owner key and keeps it only if the owner signed it and its timestamp is
-// higher than the one held. It is written to disk before the node uses it; an error means it was not taken.
+// Offer keeps a payload only if the owner signed it with a higher timestamp, and writes it to disk before use.
 func (r *Revocations) Offer(payload []byte) (bool, error) {
 	record, err := openOwnerRecord(r.owner, payload)
 	if err != nil {
@@ -74,23 +70,19 @@ func (r *Revocations) Offer(payload []byte) (bool, error) {
 	return true, nil
 }
 
-// Held returns the payload held (nil when none), its timestamp, its rev_seq and how many tokens it revokes.
 func (r *Revocations) Held() (payload []byte, timestamp uint64, revSeq int64, revoked int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.payload, r.held.Timestamp, r.held.RevSeq, len(r.held.Jtis)
 }
 
-// Payload returns the payload held (nil when none) and its rev_seq.
 func (r *Revocations) Payload() ([]byte, int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.payload, r.held.RevSeq
 }
 
-// forgetOwnerRecordOfAnotherOwner removes a kept record that owner does not check: the record of a previous owner
-// key says nothing about the new owner's tokens, and the node does not start with a record its owner key does not
-// check.
+// A previous owner key's record says nothing about the new owner's tokens, and the node does not start with it.
 func forgetOwnerRecordOfAnotherOwner(stateDir string, owner ed25519.PublicKey) (bool, error) {
 	store := &Store{dir: stateDir}
 	text, err := store.loadOwnerRecord()

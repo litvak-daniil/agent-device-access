@@ -12,13 +12,9 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// TestTheDirectPortRunsNoOrderBeforeTheClockSettles (review finding 7): at a boot with a stale clock and no two time
-// sources agreeing yet, an order on the direct port would be checked against the local clock: a correct one refused
-// "order too old" and remembered, or a pass that expired run. The port answers 503 until the sources agree, as the
-// channel waits (E18).
 func TestTheDirectPortRunsNoOrderBeforeTheClockSettles(t *testing.T) {
 	r := newRig(t)
-	stale := time.Unix(testNow, 0).Add(-time.Hour) // the local clock an hour behind
+	stale := time.Unix(testNow, 0).Add(-time.Hour)
 	clk := &clock.Clock{Local: func() time.Time { return stale }, Monotonic: func() time.Duration { return 0 }}
 	r.node.clock = clk
 	server := httptest.NewServer(directHandler(r.node, newLink(r.node)))

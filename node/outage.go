@@ -5,12 +5,10 @@ import (
 	"time"
 )
 
-// outageLogEvery is how often a failure that goes on is logged again: a relay that stays down would otherwise
-// write a line per retry, about 43,000 a day at the 2 s backoff.
+// A relay that stays down would otherwise log a line per retry, about 43,000 a day at the 2 s backoff.
 const outageLogEvery = time.Minute
 
-// outageLog logs when a repeated step starts failing, at most once per outageLogEvery while it keeps failing, and
-// when it works again. One goroutine uses each outageLog.
+// One goroutine uses each outageLog.
 type outageLog struct {
 	what     string
 	down     bool

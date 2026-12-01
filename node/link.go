@@ -13,31 +13,24 @@ import (
 )
 
 const (
-	// ordersQueued: at most this many orders wait for the work loop (CONTRACT.md, "Channel" 7.1).
 	ordersQueued = 64
-	// repeatAnswerEvery: the channel answers a repeat of one order at most this often. Anyone who records an order
-	// event on a relay can wrap its content in new events of his own key, and each one is a repeat; a sender
-	// resubmits every 10 s (channel.ResubmitEvery), so half of that never drops a sender's copy.
+	// Anyone can rewrap a recorded order event as a repeat; half of channel.ResubmitEvery never drops a sender's copy.
 	repeatAnswerEvery = 5 * time.Second
-	// repeatAnswerFor: no sender waits for an order longer than its window (its clock may be maxOrderAgeS behind) plus
-	// the longest patience (exec: timeout_s up to execMaxTimeoutS, plus 30 s; CONTRACT.md, "Senders" 4), so a repeat
-	// of an older order is not answered on the channel.
+	// No sender waits longer than the order's window plus the longest patience (exec timeout_s + 30 s).
 	repeatAnswerFor = (maxOrderAgeS + execMaxTimeoutS + 30) * time.Second
 )
 
-// Link is the node's side of the channel (CONTRACT.md, "Channel"): a subscription for order events on every relay
-// (relays.go), the events checked and the orders queued (inbound.go), one order run at a time (workLoop below), and
-// the answers published to every relay (outbound.go).
+// Link is the node's side of the channel: relays.go subscribes, inbound.go checks, workLoop runs, outbound.go answers.
 type Link struct {
 	node *Node
 	pool *relayPool
 	in   *inbound
 	out  *outbound
 
-	work  chan workItem // inbound queues orders here, workLoop runs them
-	drops dropLog       // events and repeats the channel drops, from inbound and workLoop
+	work  chan workItem
+	drops dropLog
 
-	// repeated holds when the channel last answered a repeat of each order (workLoop only).
+	// Touched by workLoop only.
 	repeated map[string]time.Time
 }
 
@@ -55,15 +48,11 @@ func (l *Link) start() {
 	go l.out.flushLoop(l.pool.publishEverywhere)
 }
 
-// up: at least one relay holds the node's subscription.
 func (l *Link) up() bool { return l.pool.up() }
 
-// relaysUp says for every relay whether it holds the node's subscription now.
 func (l *Link) relaysUp() map[string]bool { return l.pool.relaysUp() }
 
-// workLoop runs queued orders one at a time and queues their answers. It starts once the clock's time sources have
-// agreed, so that no order window is checked against a stale clock. An answer to an order no owner-signed token comes
-// with is not sent: anyone who knows the node's keys could otherwise make it publish.
+// An answer no owner-signed token vouches for is not sent, or anyone who knows the node's keys could make it publish.
 func (l *Link) workLoop() {
 	if !l.node.clock.Settled() {
 		log.Printf("channel: orders wait until two time sources agree on the time")
@@ -97,9 +86,6 @@ func (l *Link) workLoop() {
 	}
 }
 
-// repeatRefused says why the channel does not answer this repeat, "" when it does (and then marks it answered): a
-// repeat of an order issued more than repeatAnswerFor ago, or of one whose repeat was answered within
-// repeatAnswerEvery, is not answered.
 func (l *Link) repeatRefused(handled handledOrder, now time.Time) string {
 	if l.node.now()-handled.issuedAt > repeatAnswerFor.Seconds() {
 		return fmt.Sprintf("a repeat of an order issued more than %v ago", repeatAnswerFor)
@@ -116,7 +102,6 @@ func (l *Link) repeatRefused(handled handledOrder, now time.Time) string {
 	return ""
 }
 
-// answerEvents seals the signed answer to the order's reply key, in pieces of ChunkBytes when it is longer.
 func (l *Link) answerEvents(handled handledOrder, to route) ([]nostr.Event, error) {
 	raw, err := wire.Unb64(handled.reply)
 	if err != nil {

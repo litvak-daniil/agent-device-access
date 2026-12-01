@@ -11,17 +11,13 @@ import (
 	"github.com/litvak-daniil/agent-device-access/records"
 )
 
-// boardRetryEvery: a publish no gateway took is tried again this soon, not an hour later.
 const boardRetryEvery = time.Minute
 
-// Board is the node's side of the board (CONTRACT.md, "Board"): it publishes the device record under the node key,
-// fetches the owner's record, and re-announces both.
+// Board publishes the device record and fetches and re-announces the owner's record.
 type Board struct {
 	node   *Node
 	client *pkarr.Client
-	// lastPublished is the timestamp of the node's own record last written, kept in published.txt across restarts:
-	// the next one is higher, also when a restart comes within a second and the corrected clock, whose Date headers
-	// have whole-second resolution, reads a little lower than before.
+	// Kept in published.txt: the next timestamp must stay higher across a restart within a second.
 	lastPublished uint64
 	fetchOutage   outageLog
 	publishOutage outageLog
@@ -41,8 +37,6 @@ func newBoard(node *Node) (*Board, error) {
 	}, nil
 }
 
-// run pings the gateways (the clock's first samples), fetches the owner record and publishes the device record at
-// start, then keeps both on their intervals.
 func (b *Board) run() {
 	ctx := context.Background()
 	b.client.Ping(ctx)
@@ -70,7 +64,6 @@ func (b *Board) nextAnnounce(published bool) time.Duration {
 	return min(boardRetryEvery, b.node.cfg.ReannounceEvery)
 }
 
-// fetchOwner reads the owner record from every gateway and offers the newest verified one.
 func (b *Board) fetchOwner(ctx context.Context) {
 	packet, results := b.client.GetNewest(ctx, b.node.cfg.OwnerKey)
 	if !anyAnswered(results) {
@@ -91,16 +84,14 @@ func (b *Board) fetchOwner(ctx context.Context) {
 	}
 }
 
-// publishOwn writes the device record through every gateway with a timestamp above the last one. A 409 means a
-// gateway holds a newer record under the node key (an earlier run with a clock ahead): the node takes the newest
-// timestamp served and writes once more above it. It reports whether a gateway took the record.
+// A 409 means a gateway holds a newer record under the node key (a clock that ran ahead): write once more above it.
 func (b *Board) publishOwn(ctx context.Context) bool {
 	v, err := pkarr.BuildRecord(b.node.pub, records.DeviceEntries(b.node.transport, b.node.cfg.Relays, Version))
 	if err != nil {
 		log.Fatalf("board: the device record cannot be built: %v", err)
 	}
 	results := b.put(ctx, v)
-	conflict := "" // what the read after a 409 served, when it did not settle the conflict
+	conflict := ""
 	if hasStatus(results, http.StatusConflict) {
 		newest, read := b.client.GetNewest(ctx, b.node.pub)
 		if newest != nil && newest.Timestamp >= b.lastPublished {
@@ -132,8 +123,7 @@ func (b *Board) put(ctx context.Context, v []byte) []pkarr.Result {
 	return b.client.PutAll(ctx, b.node.pub, packet)
 }
 
-// reannounceOwner writes the owner record the node holds through every gateway unchanged: a BEP44 item may expire
-// after 2 hours without a put, and anyone may put a signed item again.
+// A BEP44 item may expire after 2 hours without a put.
 func (b *Board) reannounceOwner(ctx context.Context) {
 	payload, revSeq := b.node.revocations.Payload()
 	if payload == nil {
@@ -146,7 +136,6 @@ func (b *Board) reannounceOwner(ctx context.Context) {
 	log.Printf("board: owner record rev_seq %d re-announced: %s", revSeq, pkarr.ResultsText(b.client.PutAll(ctx, b.node.cfg.OwnerKey, owner)))
 }
 
-// anyAnswered: some gateway gave an HTTP answer below 500 (a 404 for a key nobody wrote counts).
 func anyAnswered(results []pkarr.Result) bool {
 	for _, result := range results {
 		if result.Err == nil && result.Status < 500 {

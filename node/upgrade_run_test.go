@@ -19,13 +19,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// upgradeRig is an install on temporary directories (testInstall) with a stand-in for the service manager: the real
-// upgradeRun (upgrade, rollback, putBack, startAgain) runs against it, with the board on an in-process gateway.
-//
-// The stand-in node starts from the binary at installed.binary, or from the earlier layout's, and the binary's
-// content says what it does: its first word is its version; "sick" starts, answers an order and serves the board
-// a record of another version, so that it is never healthy. Each node that starts publishes its record on the board
-// and appends one answer, "ran-<version>", to answers.jsonl, as a node that answers an order does.
+// The stand-in node's binary content is its version; "sick" starts and answers an order but is never healthy.
 type upgradeRig struct {
 	t       *testing.T
 	i       testInstall
@@ -68,11 +62,10 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 	}
 	t.Cleanup(func() { logFile.Close() })
 	rig.run = &upgradeRun{log: logFile, status: UpgradeStatus{Action: "upgrade", Status: UpgradeRunning}}
-	rig.startNode() // the node of the install, running before the upgrade
+	rig.startNode()
 	return rig
 }
 
-// binaryContent is the content of the binary the unit runs.
 func (r *upgradeRig) binaryContent() string {
 	for _, path := range []string{r.i.binary, r.i.legacy} {
 		if content, err := os.ReadFile(path); err == nil {
@@ -82,7 +75,6 @@ func (r *upgradeRig) binaryContent() string {
 	return ""
 }
 
-// startNode is the node starting from the install as it is: it publishes its record and answers one order.
 func (r *upgradeRig) startNode() {
 	r.t.Helper()
 	version, _, _ := strings.Cut(r.binaryContent(), " ")
@@ -146,7 +138,6 @@ func (r *upgradeRig) health() (healthReply, error) {
 	return healthReply{Name: "box", NodeKey: wire.B64(r.priv.Public().(ed25519.PublicKey)), LinkUp: true}, nil
 }
 
-// candidate is a binary of the given content to upgrade to; its content is the version the run waits for.
 func (r *upgradeRig) candidate(content string) string {
 	r.run.status.To = content
 	path := filepath.Join(r.t.TempDir(), "candidate")
@@ -170,9 +161,6 @@ func (r *upgradeRig) file(path string) string {
 	return string(raw)
 }
 
-// TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried: the new node runs in the health window and answers an
-// order; it is not healthy, so the snapshot is put back, but not over the state: the answer stays, so that the order
-// is not run again when its sender sends it again (it ran twice when putBack restored the state too).
 func TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried(t *testing.T) {
 	r := newUpgradeRig(t)
 	err := r.run.upgrade(r.candidate("sick"), 300*time.Millisecond)
@@ -198,8 +186,6 @@ func TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried(t *testing.T) {
 
 func (r *upgradeRig) status() string { return r.run.status.Status }
 
-// TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall: the service does not stop when the trial
-// failed, so a node may still be writing the state: nothing is put back, the run says rollback-failed.
 func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t *testing.T) {
 	r := newUpgradeRig(t)
 	r.failStopFrom = 2 // the first stop is the upgrade's own
@@ -215,8 +201,6 @@ func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t 
 	}
 }
 
-// TestRollbackKeepsTheStateAndTheSecondOneReturns: an upgrade that took, a rollback and a second rollback, on the real
-// supervisor code: each puts the other install back and keeps the state, so that every answer given stays.
 func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	r := newUpgradeRig(t)
 	if err := r.run.upgrade(r.candidate("v-new"), time.Second); err != nil || r.status() != UpgradeOK {

@@ -10,17 +10,13 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
-// The node as a systemd system unit: root, started at boot with nobody logged in, restarted a second after any exit,
-// its log in the journal. install.go says what each function here does for join, check and uninstall.
-
 const (
 	logTail   = "journalctl -u " + serviceName + " -n 50"
 	logFollow = "journalctl -u " + serviceName + " -f"
 )
 
-// unitText has no network-online dependency: the node retries the gateways and relays by itself, so it starts at
-// boot without waiting for the network. StartLimitIntervalSec=0: by default systemd stops restarting a unit after 5 starts in
-// 10 s, and the device would stay unreachable until someone logs in.
+// No network-online dependency: the node retries the network itself. StartLimitIntervalSec=0: by default systemd stops
+// restarting a unit after 5 starts in 10 s, and the device would stay unreachable.
 const unitText = `[Unit]
 Description=agent-device-access node: the agent's hand on this device
 StartLimitIntervalSec=0
@@ -35,7 +31,7 @@ RestartSec=1
 WantedBy=multi-user.target
 `
 
-// requireAdmin: the install writes a system unit, so that the node starts at boot with nobody logged in.
+// Root: a system unit starts the node at boot with nobody logged in.
 func requireAdmin() error {
 	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
 		return errors.New("install needs Linux with systemd; systemd is not running here (/run/systemd/system is missing)")
@@ -53,8 +49,6 @@ func startService() error {
 	return restartService()
 }
 
-// restartService (re)starts the service from the unit file as it is now: the one startService wrote, or the one a
-// restore put back.
 func restartService() error {
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", serviceName}, {"restart", serviceName}} {
 		if err := systemctl(args...); err != nil {
@@ -64,24 +58,19 @@ func restartService() error {
 	return nil
 }
 
-// stopService stops the node; systemd ends every process of its unit, which is why an upgrade started through exec
-// runs in a unit of its own (detachUpgrade).
+// systemd ends every process of the unit, which is why an upgrade runs in a unit of its own.
 func stopService() error { return systemctl("stop", serviceName) }
 
-// serviceInstalled: a unit file that cannot be examined counts as installed, so that the step that needs it fails
-// with the reason.
+// A unit file that cannot be examined counts as installed, so that the step that needs it fails with the reason.
 func serviceInstalled() bool {
 	found, err := present(unitFile)
 	return found || err != nil
 }
 
-// upgradeUnit is the transient unit a detached upgrade runs in. Its fixed name makes a second detached upgrade fail
-// loud while one runs: systemd-run refuses a unit name that is loaded.
+// A fixed name makes a second detached upgrade fail loud: systemd-run refuses a unit name that is loaded.
 const upgradeUnit = "device-access-upgrade"
 
-// detachUpgrade starts the program in a transient systemd unit of its own, outside the node's unit and its cgroup,
-// so that it survives the stop of the node's service; its output goes to the journal (journalctl -u
-// device-access-upgrade), and --collect unloads the unit when it ends, failed or not.
+// Outside the node's unit and cgroup, so that it survives the node's stop; --collect unloads it when it ends.
 func detachUpgrade(program string, args []string, _ string) (string, error) {
 	cmd := exec.Command("systemd-run", append([]string{"--unit=" + upgradeUnit, "--collect", "--quiet",
 		"--description=device-access upgrade", "--", program}, args...)...)
@@ -92,7 +81,6 @@ func detachUpgrade(program string, args []string, _ string) (string, error) {
 	return "the systemd unit " + upgradeUnit, nil
 }
 
-// nodeLogTail is the end of the node's log, for the upgrade's log before a restore.
 func nodeLogTail() string {
 	out, err := exec.Command("journalctl", "-u", serviceName, "-n", "40", "--no-pager").CombinedOutput()
 	if err != nil {

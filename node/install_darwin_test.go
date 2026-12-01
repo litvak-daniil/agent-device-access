@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// TestTheLaunchdJobRunsTheInstalledNode: the plist is one plutil takes, a daemon of the system domain with no user
-// named (root), started at load and kept alive, running `run --env-file` on node.env with its log in logFile.
 func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), serviceName+".plist")
 	if err := os.WriteFile(path, []byte(plistText), 0o644); err != nil {
@@ -50,7 +48,6 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 	}
 }
 
-// TestTheMacOSPaths: the binary and the config as on Linux, the state in /var/db; node.env names that state.
 func TestTheMacOSPaths(t *testing.T) {
 	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
 		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/db/device-access" || installed.earlier != "" {
@@ -69,7 +66,6 @@ func TestTheMacOSPaths(t *testing.T) {
 	}
 }
 
-// TestInstallSaysToPutSudoInFront: join, check and uninstall need root; as root, nothing stops them here.
 func TestInstallSaysToPutSudoInFront(t *testing.T) {
 	err := requireAdmin()
 	if os.Geteuid() == 0 {
@@ -83,7 +79,6 @@ func TestInstallSaysToPutSudoInFront(t *testing.T) {
 	}
 }
 
-// TestLaunchctlPrintIsRead: the state and pid of the job's top level, not of a nested block.
 func TestLaunchctlPrintIsRead(t *testing.T) {
 	printed := "system/device-access-node = {\n\tactive count = 1\n\tstate = running\n\n\tendpoints = {\n\t\tstate = active\n\t}\n\tpid = 4242\n}\n"
 	if m := launchdState.FindStringSubmatch(printed); m == nil || m[1] != "running" {

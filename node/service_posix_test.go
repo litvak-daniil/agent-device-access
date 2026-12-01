@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// TestPresentTellsAMissingFileFromOneThatCannotBeExamined: only a missing definition file means "not installed".
 func TestPresentTellsAMissingFileFromOneThatCannotBeExamined(t *testing.T) {
 	dir := t.TempDir()
 	unit := filepath.Join(dir, "x.service")

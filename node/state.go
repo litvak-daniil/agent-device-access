@@ -38,8 +38,7 @@ func openStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	// MkdirAll leaves the mode of a directory that exists; the state holds the node key (CONTRACT.md, "State on disk").
-	// On Windows Chmod touches the read-only bit only, and join's privateDir has set the DACL.
+	// MkdirAll keeps an existing dir's mode. On Windows Chmod sets only the read-only bit; privateDir set the DACL.
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -71,7 +70,6 @@ func (s *Store) appendLine(name string, value any) error {
 	return nil
 }
 
-// replaceFile writes a temp file and renames it over the target, so a crash leaves the old or the new content.
 func (s *Store) replaceFile(name string, data []byte) error {
 	return atomicfile.Write(s.path(name), data, 0o600)
 }
@@ -87,10 +85,7 @@ func (s *Store) removeFile(name string) error {
 	return atomicfile.SyncDir(s.dir)
 }
 
-// readLines calls each for every line of a JSONL file; a missing file is empty, a bad line is an error.
-// A last line without "\n" is an append that a crash cut (appendLine writes a line and its "\n" in one write, and
-// nothing that depends on a line happens before its fsync returns): it is logged and cut off the file, so the next
-// append starts on a line of its own.
+// A last line without "\n" is an append a crash cut: it is logged and cut off, so the next append starts a new line.
 func (s *Store) readLines(name string, each func(line []byte) error) error {
 	file, err := os.OpenFile(s.path(name), os.O_RDWR, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -101,7 +96,7 @@ func (s *Store) readLines(name string, each func(line []byte) error) error {
 	}
 	defer file.Close()
 	reader := bufio.NewReader(file)
-	var complete int64 // bytes of the file up to the end of the last line read whole
+	var complete int64
 	for {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
@@ -135,8 +130,6 @@ func (s *Store) cutTornLine(file *os.File, name string, complete int64, torn int
 	return nil
 }
 
-// answerRecord is one line of answers.jsonl; Reply is the reply key of the order copy the answer was given to and
-// OrderHash the sha256 of its signed order.
 type answerRecord struct {
 	OrderID   string `json:"order_id"`
 	Answer    string `json:"answer"`
@@ -189,8 +182,6 @@ func (s *Store) loadRunning() (run runningOrder, found bool, err error) {
 	return run, true, json.Unmarshal(raw, &run)
 }
 
-// loadOwnerRecord returns the owner's record kept on disk (b64 of its Pkarr payload), or "" when the node has never
-// accepted one.
 func (s *Store) loadOwnerRecord() (string, error) {
 	raw, err := os.ReadFile(s.path(ownerRecordFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -203,9 +194,7 @@ func (s *Store) saveOwnerRecord(payload []byte) error {
 	return s.replaceFile(ownerRecordFile, []byte(wire.B64(payload)))
 }
 
-// loadPublished is the timestamp of the device record this node wrote last (published.txt), 0 when the file is
-// missing: a node of an earlier build never wrote it. A file that cannot be read or holds no timestamp is an error:
-// starting from 0 could write the record below the one written last.
+// A missing file is 0; one that cannot be read is an error: starting from 0 could write below the record written last.
 func (s *Store) loadPublished() (uint64, error) {
 	raw, err := os.ReadFile(s.path(publishedFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -221,7 +210,7 @@ func (s *Store) loadPublished() (uint64, error) {
 	return timestamp, nil
 }
 
-// savePublished is written before the record is sent, so a crash between the two cannot let a later run go lower.
+// Written before the record is sent, so a crash between the two cannot let a later run go lower.
 func (s *Store) savePublished(timestamp uint64) error {
 	return s.replaceFile(publishedFile, []byte(strconv.FormatUint(timestamp, 10)))
 }

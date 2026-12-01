@@ -4,7 +4,6 @@ package node
 
 import "golang.org/x/sys/windows"
 
-// freeBytes is the space the volume that holds the directory has for this user.
 func freeBytes(dir string) (int64, error) {
 	path, err := windows.UTF16PtrFromString(dir)
 	if err != nil {

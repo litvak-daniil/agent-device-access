@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// testInstall is an install laid out under a temporary directory, with the paths an upgrade owns on Linux: the binary
-// of this layout, the binary of 16b7710's, the unit file, the directory of node.env, and the state.
 type testInstall struct {
 	root, binary, legacy, unit, config, env, state string
 }
@@ -30,9 +28,6 @@ func newTestInstall(t *testing.T) testInstall {
 
 func (i testInstall) owned() []string { return []string{i.binary, i.legacy, i.unit, i.config, i.state} }
 
-// layOutOld writes the install as the node of 16b7710 left it: its binary under the old name, the unit running it,
-// node.env in a 0700 directory, the state in a 0700 directory (with a directory inside, to see the copy go deep);
-// no binary under this layout's name.
 func (i testInstall) layOutOld(t *testing.T) {
 	t.Helper()
 	write(t, i.legacy, "the node of 16b7710", 0o755)
@@ -46,8 +41,6 @@ func (i testInstall) layOutOld(t *testing.T) {
 	write(t, filepath.Join(i.state, "inside", "kept.txt"), "deep", 0o644)
 }
 
-// installNew does what an upgrade does to the files: the binary of this layout, a unit running it, the old binary
-// gone; and what the new node does to its state.
 func (i testInstall) installNew(t *testing.T, content string) {
 	t.Helper()
 	write(t, i.binary, content, 0o755)
@@ -83,8 +76,6 @@ func mkdir(t *testing.T, path string, mode fs.FileMode) {
 	}
 }
 
-// tree is every path under root with what it is: a directory or a file with its content, and the permission bits
-// where the OS keeps them (Windows keeps only a read-only bit).
 func tree(t *testing.T, root string) map[string]string {
 	t.Helper()
 	found := map[string]string{}
@@ -131,11 +122,6 @@ func sameTree(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps: an upgrade of an install of 16b7710 that did not take puts
-// back every file and directory with its content and mode, and removes what did not exist before (the binary of this
-// layout), but leaves the state directory as the node that ran last left it: its answers are not dropped
-// (TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried runs it through the supervisor). Without a path to
-// keep, restoreSnapshot puts back everything, the state too, and removes what the new node wrote there.
 func TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
@@ -174,8 +160,6 @@ func TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps(t *testing.T) {
 	sameTree(t, "after the restore of everything", tree(t, i.root), before)
 }
 
-// TestACutSnapshotIsNoSnapshot: the manifest is written last, so a snapshot a crash cut before it is refused, and the
-// install stays as it is.
 func TestACutSnapshotIsNoSnapshot(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
@@ -194,7 +178,6 @@ func TestACutSnapshotIsNoSnapshot(t *testing.T) {
 	sameTree(t, "after a refused restore", tree(t, i.root), changed)
 }
 
-// TestASnapshotReplacesTheOneBefore: what an earlier snapshot held does not stay in the next one.
 func TestASnapshotReplacesTheOneBefore(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
@@ -211,13 +194,11 @@ func TestASnapshotReplacesTheOneBefore(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	// 0, the binary of this layout, did not exist.
 	if want := []string{"1", "2", "3", "4", manifestFile}; !slices.Equal(names, want) {
 		t.Fatalf("the snapshot holds %v, want %v", names, want)
 	}
 }
 
-// TestPathSizeCountsTheFiles: the free-space check counts what a snapshot copies.
 func TestPathSizeCountsTheFiles(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)

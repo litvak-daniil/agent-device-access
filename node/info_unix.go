@@ -4,7 +4,7 @@ package node
 
 import "syscall"
 
-// rootFreeMB is the space on "/" available to unprivileged users (what df shows as Avail), in MiB.
+// Bavail, not Bfree: the space unprivileged users can use, as df shows it.
 func rootFreeMB() *int64 {
 	var stat syscall.Statfs_t
 	if syscall.Statfs("/", &stat) != nil {

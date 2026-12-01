@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// pendingFor: an answer no relay took is dropped after this; the sender's next copy of the order gets it again.
+	// An answer no relay took is dropped after this; the sender's next copy of the order gets it again.
 	pendingFor   = 10 * time.Minute
 	pendingLimit = 256
 	retryPending = 5 * time.Second
@@ -22,11 +22,9 @@ type pendingAnswer struct {
 	until   time.Time
 }
 
-// outbound holds the answers that wait for a relay and publishes them, the oldest first and one at a time (CONTRACT.md,
-// "Channel" 7.2, E4): an answer lives in memory only, since the stored answer is the durable copy that the sender's
-// next copy of the order gets.
+// Answers live in memory only: the stored answer is the durable copy that the sender's next copy of the order gets.
 type outbound struct {
-	wake chan struct{} // poke: an answer was added, a relay connected, or a relay finished sending
+	wake chan struct{}
 
 	mu      sync.Mutex
 	pending []pendingAnswer
@@ -43,7 +41,6 @@ func (o *outbound) poke() {
 	}
 }
 
-// add queues an answer for the relays; one answer per order waits at a time.
 func (o *outbound) add(item pendingAnswer) {
 	o.mu.Lock()
 	for _, waiting := range o.pending {
@@ -78,7 +75,6 @@ func (o *outbound) pop() {
 	o.pending = o.pending[1:]
 }
 
-// flushLoop publishes the oldest answer until a relay takes all its events, one answer at a time.
 func (o *outbound) flushLoop(publish func(events []nostr.Event) (bool, string)) {
 	outage := outageLog{what: "answer delivery"}
 	for {

@@ -23,8 +23,7 @@ import (
 
 const testNow = 1_800_000_000.0
 
-// fixedClock is the node's clock stopped at testNow, settled: two sources agree on it. Their answers came half a
-// second after their Date second began, so the corrected time is testNow exactly.
+// Answers half a second into their Date second make the corrected time testNow exactly.
 func fixedClock() *clock.Clock {
 	monotonic := 500 * time.Millisecond
 	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }, Monotonic: func() time.Duration { return monotonic }}
@@ -54,7 +53,7 @@ type rig struct {
 	owner   party
 	sender  party
 	nodeKey party
-	reply   *ecdh.PrivateKey // the sender's X25519 key, named in its orders
+	reply   *ecdh.PrivateKey
 	dir     string
 	node    *Node
 }
@@ -69,7 +68,6 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-// restart replaces the node by a new one on the same state directory, as a process restart would.
 func (r *rig) restart() {
 	cfg := Config{Name: "box", OwnerKey: r.owner.pub, AllowedKinds: map[string]bool{"echo": true, "sleep": true, "info": true, "exec": true}}
 	store, err := openStore(r.dir)
@@ -104,13 +102,11 @@ func orderMessage(token, order string) wire.OrderMessage {
 	return wire.OrderMessage{Token: token, Order: order}
 }
 
-// testID is a valid order id (32 lowercase hex characters) named by a short label.
 func testID(label string) string {
 	sum := sha256.Sum256([]byte(label))
 	return hex.EncodeToString(sum[:16])
 }
 
-// hosts is a token's hosts list naming the rig's node under each name given.
 func (r *rig) hosts(names ...string) []map[string]string {
 	entries := []map[string]string{}
 	for _, name := range names {
@@ -180,7 +176,7 @@ func TestOrderChecks(t *testing.T) {
 		name       string
 		msg        wire.OrderMessage
 		wantReason string
-		wantSender any // nil or the sub
+		wantSender any
 	}{
 		{"ok", orderMessage(r.token(nil), r.order("a1", nil)), "", "claude"},
 		{"bad token signature", orderMessage(otherOwnerToken, r.order("a2", nil)), "bad token signature", nil},
@@ -194,7 +190,6 @@ func TestOrderChecks(t *testing.T) {
 		{"kind not allowed on this host", orderMessage(r.token(map[string]any{"kinds": []string{"rm"}}), r.order("a8", map[string]any{"kind": "rm"})), "kind not allowed on this host", "claude"},
 		{"order too old", orderMessage(r.token(nil), r.order("a9", map[string]any{"issued_at": testNow - 601})), "order too old", "claude"},
 		{"order from the future", orderMessage(r.token(nil), r.order("b1", map[string]any{"issued_at": testNow + 61})), "order from the future", "claude"},
-		// Two faults at once: the earlier check must win.
 		{"token expired beats bad order signature", orderMessage(r.token(map[string]any{"exp": testNow - 1}), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("b2"), "host": "box", "kind": "echo", "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})), "token expired", "claude"},
 		{"wrong host beats kind not in token", orderMessage(r.token(map[string]any{"kinds": []string{}}), r.order("b3", map[string]any{"host": "other"})), "wrong host", "claude"},
 	}
@@ -318,7 +313,6 @@ func TestLeftoverRunningFileGivesInterrupted(t *testing.T) {
 	if len(journal) != 1 || journal[0].Decision != "interrupted" || journal[0].Reason != "node restarted while running" || journal[0].Sender == nil || *journal[0].Sender != "claude" || journal[0].Path != "nostr" {
 		t.Fatalf("journal %+v", journal)
 	}
-	// A sender repeating the order gets the interrupted answer, and nothing runs.
 	answer := r.handle(msg)
 	if answer.Decision != "interrupted" || r.node.runs != 0 {
 		t.Fatalf("repeat got %+v, runs %d", answer, r.node.runs)
@@ -336,8 +330,6 @@ func TestEchoAnswerHasNullExitCode(t *testing.T) {
 		t.Fatalf("exit_code %d on an echo answer, want null", *answer.ExitCode)
 	}
 }
-
-// The exec tests that run a shell are exec_unix_test.go's (/bin/sh) and exec_windows_test.go's (cmd.exe).
 
 func TestExecBadArgs(t *testing.T) {
 	r := newRig(t)
@@ -389,12 +381,12 @@ func TestInfoReportsTheFields(t *testing.T) {
 	if len(facts) != 10 || facts["os"] != runtime.GOOS || facts["node_version"] != Version || facts["root_free_mb"] == nil {
 		t.Fatalf("facts %v", facts)
 	}
-	nullable := map[string]bool{} // on Linux every fact is read
+	nullable := map[string]bool{}
 	switch runtime.GOOS {
 	case "darwin":
 		nullable = map[string]bool{"uptime_s": true, "load1": true, "mem_total_mb": true, "mem_available_mb": true}
 	case "windows":
-		nullable = map[string]bool{"load1": true} // Windows keeps no load average
+		nullable = map[string]bool{"load1": true}
 	}
 	for key, value := range facts {
 		if (value == nil) != nullable[key] {
@@ -451,7 +443,6 @@ func TestInviteChecks(t *testing.T) {
 	}
 }
 
-// TestEnvText: node.env of every OS; the service definitions are tested per OS (install_<os>_test.go).
 func TestEnvText(t *testing.T) {
 	r := newRig(t)
 	invite, err := wire.OpenInvite(r.invite(map[string]any{"gateways": []string{"https://g1", "http://g2:1"}, "relays": []string{"ws://a:1", "wss://b"}}))
@@ -491,8 +482,6 @@ func TestACopyWithAnotherReplyKeyGetsNoOutput(t *testing.T) {
 	}
 }
 
-// TestARepeatMustBeTheSameSignedOrder: a copy that names a handled id with another payload gets no stored answer, is
-// not stored itself, and the real copy still gets its first answer.
 func TestARepeatMustBeTheSameSignedOrder(t *testing.T) {
 	r := newRig(t)
 	real := orderMessage(r.token(nil), r.order("same", map[string]any{"kind": "exec", "args": map[string]any{"cmd": "echo secret"}}))
@@ -513,9 +502,6 @@ func TestARepeatMustBeTheSameSignedOrder(t *testing.T) {
 	}
 }
 
-// TestRefusalsBeforeTheOrderSignatureAreNotStored (review finding 2): an expired or revoked pass, or a valid pass with
-// an order its sender did not sign, needs no sender seed; such refusals are answered (the channel sends them) and
-// logged, but leave nothing on disk or in memory, and a later copy is refused again by the same check.
 func TestRefusalsBeforeTheOrderSignatureAreNotStored(t *testing.T) {
 	capture := captureLog(t)
 	r := newRig(t)
@@ -546,8 +532,6 @@ func TestRefusalsBeforeTheOrderSignatureAreNotStored(t *testing.T) {
 	assertNothingStored(t, r)
 }
 
-// TestARefusalThatALaterCopyWouldNotGetIsRemembered: an order from the future that the sender was told is refused
-// must never run, also once the corrected time has come close to its issued_at.
 func TestARefusalThatALaterCopyWouldNotGetIsRemembered(t *testing.T) {
 	r := newRig(t)
 	monotonic := 500 * time.Millisecond

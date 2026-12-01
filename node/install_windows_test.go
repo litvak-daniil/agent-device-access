@@ -11,8 +11,6 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-// TestTheWindowsPaths: the binary under %ProgramFiles%, node.env, the log and the state in one directory under
-// %ProgramData%; uninstall keeps the state and the log, --purge removes the directory.
 func TestTheWindowsPaths(t *testing.T) {
 	paths := windowsPaths(`C:\ProgramData`, `C:\Program Files`)
 	if paths.binary != `C:\Program Files\device-access\device-access.exe` || paths.configDir != `C:\ProgramData\device-access` ||
@@ -32,8 +30,6 @@ func TestTheWindowsPaths(t *testing.T) {
 	}
 }
 
-// TestTheServiceRunsTheInstalledNode: the service manager starts the installed binary with `run --env-file`, quoted
-// as mgr.CreateService quotes it (the path has a space).
 func TestTheServiceRunsTheInstalledNode(t *testing.T) {
 	want := `"` + installed.binary + `" run --env-file ` + installed.envFile
 	if strings.Contains(installed.envFile, " ") {
@@ -49,8 +45,6 @@ func TestTheServiceRunsTheInstalledNode(t *testing.T) {
 	}
 }
 
-// TestThePrivateDirectoryIsForSystemAndAdministratorsOnly: the DACL privateDir sets is protected from inheritance and
-// grants SYSTEM and the Administrators alone, to everything made inside.
 func TestThePrivateDirectoryIsForSystemAndAdministratorsOnly(t *testing.T) {
 	sd, err := windows.SecurityDescriptorFromString(privateDirSDDL)
 	if err != nil {
@@ -65,7 +59,6 @@ func TestThePrivateDirectoryIsForSystemAndAdministratorsOnly(t *testing.T) {
 	}
 }
 
-// TestInstallSaysToRunAsAdministrator: join, check and uninstall need an elevated token.
 func TestInstallSaysToRunAsAdministrator(t *testing.T) {
 	err := requireAdmin()
 	if windows.GetCurrentProcessToken().IsElevated() {

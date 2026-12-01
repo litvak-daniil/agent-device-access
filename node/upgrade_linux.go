@@ -7,9 +7,7 @@ import (
 	"os"
 )
 
-// refuseInsideService: a supervisor that runs in the node's own systemd unit (an upgrade started through exec
-// without --detach) is stopped with the unit, since systemd ends every process of its cgroup, and leaves the install
-// half done. /proc/self/cgroup names the unit; --detach starts the supervisor in a unit of its own.
+// systemd ends every process of a stopped unit's cgroup, so a supervisor inside the node's unit would end with it.
 func refuseInsideService() error {
 	cgroup, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {

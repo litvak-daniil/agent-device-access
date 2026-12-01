@@ -8,7 +8,7 @@ import (
 
 const mib = 1 << 20
 
-// systemInfo is the output of the `info` kind. A fact this system does not offer, or that cannot be read, is null.
+// A fact this system does not offer, or that cannot be read, is null.
 type systemInfo struct {
 	Hostname       *string  `json:"hostname"`
 	OS             string   `json:"os"`
@@ -22,8 +22,6 @@ type systemInfo struct {
 	NodeVersion    string   `json:"node_version"`
 }
 
-// systemInfoText is the JSON text of systemInfo; platformFacts and rootFreeMB live in info_<os>.go (info_unix.go for
-// rootFreeMB on Linux and macOS).
 func systemInfoText() string {
 	info := platformFacts()
 	info.OS = runtime.GOOS

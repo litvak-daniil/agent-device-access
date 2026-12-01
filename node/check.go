@@ -17,9 +17,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// Check says, one line each, whether the installed node works: the service runs, the node key is there, the direct
-// port answers as this node, the gateways serve its device record, and relays hold its subscription. An error when
-// any check failed.
+// Check returns an error when any check of the installed node failed.
 func Check() error {
 	if err := requireAdmin(); err != nil {
 		return err
@@ -81,8 +79,6 @@ func Check() error {
 	return nil
 }
 
-// boardCheck reads the node's key from each gateway on its own: served is whether at least one serves a device record
-// that the node's key signed, detail what each gateway answered.
 func boardCheck(pub ed25519.PublicKey, gateways []string) (served bool, detail string) {
 	parts := make([]string, 0, len(gateways))
 	for _, gateway := range gateways {
@@ -114,8 +110,7 @@ func readHealth(addr string) (healthReply, error) {
 	return reply, json.NewDecoder(resp.Body).Decode(&reply)
 }
 
-// directOf is the port the node listens on, as node.env names it; installDirect, with the error, when it names none
-// that works, so that the check still looks where join puts it.
+// Falls back to installDirect so that check still looks where join puts the port.
 func directOf(env map[string]string) (string, error) {
 	if err := checkDirectAddr(env["DIRECT_ADDR"]); err != nil {
 		return installDirect, err
@@ -123,7 +118,6 @@ func directOf(env map[string]string) (string, error) {
 	return env["DIRECT_ADDR"], nil
 }
 
-// readEnvFile reads node.env, the `NAME=value` lines join wrote.
 func readEnvFile(path string) (map[string]string, error) {
 	file, err := os.Open(path)
 	if err != nil {

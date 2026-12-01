@@ -16,7 +16,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// ownerEntries is an owner record's TXT entries: the rev_seq and the revoked token ids.
 func ownerEntries(revSeq int, jtis ...string) []string {
 	entries := []string{"v=dap/3", fmt.Sprintf("rev_seq=%d", revSeq)}
 	if len(jtis) > 0 {
@@ -25,7 +24,6 @@ func ownerEntries(revSeq int, jtis ...string) []string {
 	return entries
 }
 
-// signedRecord is the Pkarr payload of a record under key, signed by signer (the key's own private key, or another).
 func signedRecord(t *testing.T, signer ed25519.PrivateKey, key ed25519.PublicKey, timestamp uint64, entries []string) []byte {
 	t.Helper()
 	v, err := pkarr.BuildRecord(key, entries)
@@ -43,9 +41,6 @@ func (r *rig) ownerRecord(timestamp uint64, revSeq int, jtis ...string) []byte {
 	return signedRecord(r.t, r.owner.priv, r.owner.pub, timestamp, ownerEntries(revSeq, jtis...))
 }
 
-// TestOwnerRecordSurvivesARestart: Offer, restart, junk, still refused. The node keeps the newest owner record on
-// disk, so a restart forgets no revoked token, and neither a record signed by another key nor an older owner-signed
-// one replaces it.
 func TestOwnerRecordSurvivesARestart(t *testing.T) {
 	r := newRig(t)
 	if taken, err := r.node.revocations.Offer(r.ownerRecord(50, 5, testID("j1"))); !taken || err != nil {
@@ -68,7 +63,6 @@ func TestOwnerRecordSurvivesARestart(t *testing.T) {
 	}
 }
 
-// TestOwnerRecordParsing: a record without v=dap/3, without one rev_seq, or with a malformed id is not taken.
 func TestOwnerRecordParsing(t *testing.T) {
 	r := newRig(t)
 	for name, entries := range map[string][]string{
@@ -95,8 +89,6 @@ func TestOwnerRecordParsing(t *testing.T) {
 	}
 }
 
-// TestAKeptOwnerRecordThatDoesNotCheckStopsTheNode: the node wrote the file only after checking it, so a file that
-// does not check was damaged or replaced; starting without it would accept revoked tokens.
 func TestAKeptOwnerRecordThatDoesNotCheckStopsTheNode(t *testing.T) {
 	r := newRig(t)
 	forged := signedRecord(t, newParty(t).priv, r.owner.pub, 9, ownerEntries(1))
@@ -109,8 +101,6 @@ func TestAKeptOwnerRecordThatDoesNotCheckStopsTheNode(t *testing.T) {
 	}
 }
 
-// TestJoinForgetsTheOwnerRecordOfAnotherOwner: a re-join with an invite of another owner key removes the kept record
-// of the old key (the node would not start with it); the record of the same owner stays.
 func TestJoinForgetsTheOwnerRecordOfAnotherOwner(t *testing.T) {
 	r := newRig(t)
 	if taken, err := r.node.revocations.Offer(r.ownerRecord(3, 3, testID("j1"))); !taken || err != nil {
@@ -132,8 +122,6 @@ func TestJoinForgetsTheOwnerRecordOfAnotherOwner(t *testing.T) {
 	}
 }
 
-// TestATornLastLineIsCutAtStart: a power loss during an append leaves a last line without "\n"; the node starts,
-// cuts it off, keeps every whole line, and the next append starts on a line of its own.
 func TestATornLastLineIsCutAtStart(t *testing.T) {
 	r := newRig(t)
 	kept := orderMessage(r.token(nil), r.order("kept", map[string]any{"args": map[string]any{"text": "kept"}}))
@@ -171,7 +159,6 @@ func TestATornLastLineIsCutAtStart(t *testing.T) {
 	}
 }
 
-// TestACorruptLineBeforeTheLastStopsTheNode: only the last line can be cut by a crash; anything else is damage.
 func TestACorruptLineBeforeTheLastStopsTheNode(t *testing.T) {
 	r := newRig(t)
 	record, _ := json.Marshal(answerRecord{OrderID: testID("ok"), Answer: "P.sig"})
@@ -185,8 +172,6 @@ func TestACorruptLineBeforeTheLastStopsTheNode(t *testing.T) {
 	}
 }
 
-// TestJoinPrintsTheKeyOfTheStateDirectory: join reports the key in node-key.txt, and refuses when whatever answers on
-// the direct port reports another one (a program that holds the port instead of the node).
 func TestJoinPrintsTheKeyOfTheStateDirectory(t *testing.T) {
 	dir := t.TempDir()
 	priv, err := loadOrCreateKey(dir)
@@ -204,8 +189,6 @@ func TestJoinPrintsTheKeyOfTheStateDirectory(t *testing.T) {
 	}
 }
 
-// TestTheDeviceRecordTimestampNeverGoesBackAcrossARestart: a node restarted within a second, whose corrected clock reads
-// a little lower than before, still writes its record above the one it wrote last.
 func TestTheDeviceRecordTimestampNeverGoesBackAcrossARestart(t *testing.T) {
 	r := newRig(t)
 	ahead := uint64(time.Unix(testNow, 0).UnixMicro()) + 5_000_000
@@ -217,7 +200,7 @@ func TestTheDeviceRecordTimestampNeverGoesBackAcrossARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	board.client.Gateways = nil // no gateway: put only signs and keeps the timestamp
+	board.client.Gateways = nil
 	board.put(context.Background(), []byte{0})
 	kept, err := r.node.store.loadPublished()
 	if board.lastPublished != ahead+1 || kept != ahead+1 || err != nil {
@@ -225,9 +208,6 @@ func TestTheDeviceRecordTimestampNeverGoesBackAcrossARestart(t *testing.T) {
 	}
 }
 
-// TestAPublishedFileThatCannotBeReadStopsTheNode: a missing published.txt is 0 (a node of an earlier build never wrote
-// it); one that does not hold a timestamp, or cannot be read, stops the node with an error naming it, since starting
-// from 0 could write the device record below the one written last.
 func TestAPublishedFileThatCannotBeReadStopsTheNode(t *testing.T) {
 	r := newRig(t)
 	if board, err := newBoard(r.node); err != nil || board.lastPublished != 0 {
@@ -243,7 +223,7 @@ func TestAPublishedFileThatCannotBeReadStopsTheNode(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(path, 0o700); err != nil { // reading a directory fails as a disk error would
+	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := newBoard(r.node); err == nil || !strings.Contains(err.Error(), publishedFile) {

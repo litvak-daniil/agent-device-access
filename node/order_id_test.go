@@ -13,13 +13,11 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// signRaw signs payload bytes as they are, so a test can send JSON that a Go map cannot hold (a repeated key).
 func signRaw(priv ed25519.PrivateKey, raw string) string {
 	p := wire.B64([]byte(raw))
 	return p + "." + wire.B64(ed25519.Sign(priv, []byte(p)))
 }
 
-// logCapture collects the standard logger's output; the node's goroutines may write while a test reads.
 type logCapture struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -44,8 +42,6 @@ func captureLog(t *testing.T) *logCapture {
 	return capture
 }
 
-// assertNoForgedLine: every line the node logs starts with the logger's date; a line that starts with the text an
-// attacker put into an id was forged.
 func assertNoForgedLine(t *testing.T, capture *logCapture) {
 	t.Helper()
 	for _, line := range strings.Split(capture.text(), "\n") {
@@ -67,8 +63,6 @@ func assertNothingStored(t *testing.T, r *rig) {
 	}
 }
 
-// TestOrderWithoutAValidIDIsRefusedAndLeavesNothing: the review's wedge came from a payload where the relay and the
-// node read different ids; every such payload is refused before it can enter the store, the journal or the outbox.
 func TestOrderWithoutAValidIDIsRefusedAndLeavesNothing(t *testing.T) {
 	hexID := testID("valid")
 	rest := `"host":"box","kind":"echo","args":{"text":"hi"},"issued_at":1800000000,"reply_x25519":"` + wire.B64(make([]byte, 32)) + `"`
@@ -89,7 +83,6 @@ func TestOrderWithoutAValidIDIsRefusedAndLeavesNothing(t *testing.T) {
 	for name, payload := range payloads {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
-			// Signed by the sender, under a valid token: the id rule comes before every signature check.
 			msg := orderMessage(r.token(nil), signRaw(r.sender.priv, payload))
 			handled, err := r.node.Handle(msg, "relay")
 			if err != nil {
@@ -107,8 +100,6 @@ func TestOrderWithoutAValidIDIsRefusedAndLeavesNothing(t *testing.T) {
 	}
 }
 
-// TestTheLinkSendsNoAnswerForAnOrderWithoutAValidID: the answer to an order whose payload names no valid id is not
-// queued for the relays, so the answer queued after it is the first one waiting.
 func TestTheLinkSendsNoAnswerForAnOrderWithoutAValidID(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -122,8 +113,6 @@ func TestTheLinkSendsNoAnswerForAnOrderWithoutAValidID(t *testing.T) {
 	}
 }
 
-// TestUnattributedRefusalIsAnsweredButNotStored: an order whose token the owner did not sign is answered, leaves no
-// answer, journal entry or log of it on disk, and does not take its id from the real order sent later.
 func TestUnattributedRefusalIsAnsweredButNotStored(t *testing.T) {
 	r := newRig(t)
 	stranger := newParty(t)
@@ -139,13 +128,11 @@ func TestUnattributedRefusalIsAnsweredButNotStored(t *testing.T) {
 	if first.Decision != "accepted" || first.Output != "real" || r.node.runs != 1 {
 		t.Fatalf("the real order after a junk copy got %+v, runs %d; want it run", first, r.node.runs)
 	}
-	// Once the real order is handled, a junk copy gets its answer again.
 	if again := r.handle(orderMessage("x", real)); again.Decision != "accepted" || again.Output != "real" || r.node.runs != 1 {
 		t.Fatalf("a junk copy after the real order got %+v, runs %d", again, r.node.runs)
 	}
 }
 
-// TestIDsWithANewlineCannotForgeALogLine: the payload id and the kind are logged with %q.
 func TestIDsWithANewlineCannotForgeALogLine(t *testing.T) {
 	capture := captureLog(t)
 	r := newRig(t)
@@ -157,9 +144,6 @@ func TestIDsWithANewlineCannotForgeALogLine(t *testing.T) {
 	assertNoForgedLine(t, capture)
 }
 
-// TestTheFieldsReadBeforeTheChecksAreBounded (review finding 2): the kind and the reply key are read from the payload
-// before any signature is checked and written to the log, the journal and answers.jsonl; a payload whose kind is not a
-// string of 1-64 bytes, or whose reply_x25519 is not b64 of 32 bytes, is refused at check 0 and leaves nothing.
 func TestTheFieldsReadBeforeTheChecksAreBounded(t *testing.T) {
 	big := strings.Repeat("A", 30000)
 	reply := wire.B64(make([]byte, 32))
@@ -181,7 +165,6 @@ func TestTheFieldsReadBeforeTheChecksAreBounded(t *testing.T) {
 			for key, value := range fields {
 				payload[key] = value
 			}
-			// Under an expired pass, the cheapest way in: no sender seed is needed to reach check 2.
 			for _, token := range []string{r.token(nil), r.token(map[string]any{"exp": testNow - 86400*365})} {
 				handled, err := r.node.Handle(orderMessage(token, r.sign(r.sender.priv, payload)), "nostr")
 				var answer wire.Answer

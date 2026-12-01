@@ -19,15 +19,13 @@ import (
 )
 
 type Config struct {
-	Name         string
-	OwnerKey     ed25519.PublicKey
-	Gateways     []string // Pkarr HTTPS gateways: the board
-	Relays       []string // Nostr relays: the channel
-	StateDir     string
-	DirectAddr   string
-	AllowedKinds map[string]bool
-	// OwnerRecordEvery is how often the owner's record is fetched; ReannounceEvery how often the node publishes its
-	// own record and re-announces the owner's (CONTRACT.md, "Board").
+	Name             string
+	OwnerKey         ed25519.PublicKey
+	Gateways         []string // Pkarr HTTPS gateways: the board
+	Relays           []string // Nostr relays: the channel
+	StateDir         string
+	DirectAddr       string
+	AllowedKinds     map[string]bool
 	OwnerRecordEvery time.Duration
 	ReannounceEvery  time.Duration
 }
@@ -88,7 +86,6 @@ func loadConfig() (Config, error) {
 	return cfg, nil
 }
 
-// checkDirectAddr: DIRECT_ADDR is host:port with a port from 1 to 65535, which serveDirect listens on.
 func checkDirectAddr(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if number, convErr := strconv.Atoi(port); err != nil || host == "" || convErr != nil || number < 1 || number > 65535 {
@@ -109,8 +106,7 @@ func (cfg Config) kindList() []string { return slices.Sorted(maps.Keys(cfg.Allow
 
 const nodeKeyFile = "node-key.txt"
 
-// loadOrCreateKey reads NODE_STATE_DIR/node-key.txt (32-byte seed, b64 text). A missing file is created with mode
-// 0600 through atomicfile.Write, so a crash leaves no file or a whole one; an existing one is never replaced.
+// An existing key is never replaced; a new one is written whole, mode 0600.
 func loadOrCreateKey(stateDir string) (ed25519.PrivateKey, error) {
 	path := filepath.Join(stateDir, nodeKeyFile)
 	_, err := os.Stat(path)

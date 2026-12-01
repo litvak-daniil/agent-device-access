@@ -16,15 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// shellName is the shell exec runs, as the refusal "cannot start cmd.exe" names it.
 const shellName = "cmd.exe"
 
-// runShell runs `cmd.exe /S /C "line"` from the system directory, in a job object of its own, in the root of the
-// system drive (C:\), with stdin from NUL. With /S cmd.exe strips only the first and the last quote of what follows
-// /C (`cmd /?`, how quotes after /C are read), so it runs line exactly as the order wrote it. The shell starts
-// suspended and runs only once it is in the job, so every process it starts is in the job too; when ctx is done the
-// job is terminated, which ends the whole tree. A process still running when cmd.exe exits stays, as a background
-// child does on Unix: closing the job's handle does not end it.
+// With /S cmd.exe strips only the outer quotes, so line runs as written. The shell starts suspended and resumes only
+// once it is in the job, so every process it starts is in the job too.
 func runShell(ctx context.Context, line string, output io.Writer) shellRun {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
@@ -53,16 +48,12 @@ func runShell(ctx context.Context, line string, output io.Writer) shellRun {
 		_ = cmd.Wait()
 		return shellRun{err: err}
 	}
-	// As on Unix, a non-zero exit and a pipe held past execPipeWait are errors of Wait, yet both leave ProcessState set.
 	err = cmd.Wait()
 	return shellRun{state: cmd.ProcessState, err: err, timedOut: timedOut.Load()}
 }
 
-// driveRoot is the root of the drive that holds the directory: C:\ for C:\Windows\System32.
 func driveRoot(directory string) string { return filepath.VolumeName(directory) + `\` }
 
-// runInJob puts the suspended process in the job, then resumes its thread: from then on every process it starts is
-// in the job too.
 func runInJob(job windows.Handle, pid int) error {
 	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(pid))
 	if err != nil {
@@ -75,8 +66,7 @@ func runInJob(job windows.Handle, pid int) error {
 	return resumeThreads(uint32(pid))
 }
 
-// resumeThreads resumes the threads of a process that CreateProcess made suspended (one thread). os/exec does not
-// keep the thread's handle, so the thread is found in a snapshot of the system's threads.
+// os/exec does not keep the thread's handle, so the thread is found in a snapshot of the system's threads.
 func resumeThreads(pid uint32) error {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
 	if err != nil {

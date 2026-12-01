@@ -23,65 +23,38 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The install of the node as a service: join, check (check.go) and uninstall, the same steps on every OS. What differs
-// per OS is in two files each: paths_<os>.go, where everything goes and what the service is called, and
-// service_<os>.go, the service manager: systemd on Linux, launchd on macOS, the service control manager on Windows.
-// Each service_<os>.go declares:
-//
-//	requireAdmin()      root (Administrator on Windows) and the service manager, or the error that says what to do
-//	replaceBinary(staged, target)  put the copy of the binary at staged in place of the installed one (Windows moves
-//	                    the running binary aside first, and puts it back when the swap fails)
-//	startService()      write the service's definition and (re)start it
-//	serviceState()      whether the service runs, and the line check prints about it
-//	removeService()     stop the service and delete its definition, for uninstall
-//	runService(node)    run the node under the service manager (Windows speaks its protocol; elsewhere a plain call)
-//	privateDir(dir)     make a directory only root (SYSTEM and the Administrators on Windows) can open
-//	logTail, logFollow  the commands that show the node's log, which the errors name
+// Per OS: paths_<os>.go says where an install goes, service_<os>.go drives the service manager.
 
 const (
-	installDirect = "127.0.0.1:7701"
-	// The production intervals of the board (CONTRACT.md, "Board"): the owner record every 5 minutes, the node's own
-	// record and the owner's re-announced every hour.
+	installDirect            = "127.0.0.1:7701"
 	installOwnerRecordEveryS = 300
 	installReannounceEveryS  = 3600
 )
 
-// joinWaitLimit is how long join waits for the new service to answer on the direct port (a variable for the tests).
 var joinWaitLimit = 15 * time.Second
 
-// installPaths are where join writes the state, the binary and node.env, and what uninstall removes: the installed
-// ones (paths_<os>.go), or a temporary directory in a test.
 type installPaths struct {
-	binary    string // the installed binary, which the service runs
-	configDir string // holds envFile
-	envFile   string // node.env
-	stateDir  string // NODE_STATE_DIR: the node key, the answers, the journal
-	// earlier is the binary of an earlier install that join removes once the new service answers; "" for none.
-	earlier string
-	// removed is what uninstall removes besides the service; purged what --purge removes too.
+	binary          string
+	configDir       string
+	envFile         string
+	stateDir        string // NODE_STATE_DIR
+	earlier         string
 	removed, purged []string
-	// owned is everything of an install, of this layout or an earlier one, that an upgrade snapshots and a restore
-	// puts back (upgrade.go): the binaries, the service's definition when it is a file, node.env, the state.
+	// owned is what an upgrade snapshots and a restore puts back.
 	owned []string
 }
 
-// The directories upgrade.go keeps beside the state directory, never inside it: a restore replaces the state
-// directory, and these must outlive it. --purge removes them with the state (upgradeDirs).
-//
-//	<state dir>.prev     the snapshot of the install before the last upgrade, which rollback puts back
-//	<state dir>.swap     the snapshot of the running install that a rollback takes while it runs
-//	<state dir>.upgrade  the upgrade's status.json, its log, its lock and the copy of the binary that supervises it
+// Beside the state directory, never inside it: a restore replaces the state directory, and these must outlive it.
 func (p installPaths) prevDir() string    { return p.stateDir + ".prev" }
 func (p installPaths) swapDir() string    { return p.stateDir + ".swap" }
 func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
 
-// upgradeDirs are those three directories of the state directory.
 func upgradeDirs(stateDir string) []string {
 	p := installPaths{stateDir: stateDir}
 	return []string{p.prevDir(), p.swapDir(), p.upgradeDir()}
 }
 
-// envText is node.env. It holds no secret: the invite seed stays out of it, since the invite is used up at join.
+// node.env holds no secret: the invite seed is used up at join.
 func envText(invite wire.Invite) string {
 	lines := []string{
 		"NODE_NAME=" + invite.Name,
@@ -97,11 +70,7 @@ func envText(invite wire.Invite) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// Join installs or re-installs the node from an invite: the long invite, or a short code whose record is read through
-// codeGateways, given as the argument or on stdin when it is "-". It publishes the enrollment record first, so that
-// nothing is installed when the gateways cannot be reached. A second join replaces the config and the binary and
-// keeps the state directory, so the node key and the answers given stay; an owner record the invite's owner key does
-// not check goes.
+// Join installs or re-installs the node; the enrollment record goes first, so nothing installs without the gateways.
 func Join(inviteArg string, codeGateways []string) error {
 	if err := requireAdmin(); err != nil {
 		return err
@@ -147,11 +116,7 @@ func Join(inviteArg string, codeGateways []string) error {
 	return nil
 }
 
-// enrollAndConfigure is join from the node key to node.env: it loads or creates the node key, publishes the enrollment
-// record (nothing is installed when no gateway takes it), copies the binary beside its place and puts the copy in
-// place with replace (so that a copy that fails leaves the installed binary where it was), writes node.env, and
-// only then removes an owner record of another owner key: a join that fails before node.env names the new owner leaves
-// the running install with its owner's revocations. It returns the gateways' answers to the enrollment record.
+// Another owner's record goes only after node.env names the new owner, so a failed join keeps its revocations.
 func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client, replace func(staged, target string) error) (string, error) {
 	ownerKey, err := wire.PublicKey(invite.OwnerKey)
 	if err != nil {
@@ -180,8 +145,7 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	if err := atomicfile.Write(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", paths.envFile, err)
 	}
-	// A restart between the write above and this removal finds a record OWNER_KEY does not check and stops loud
-	// (CONTRACT.md, "State on disk" 5); running join again removes it.
+	// A restart before this removal finds a record OWNER_KEY does not check and stops loud; running join again removes it.
 	forgotten, err := forgetOwnerRecordOfAnotherOwner(paths.stateDir, ownerKey)
 	if err != nil {
 		return "", fmt.Errorf("check %s/%s: %w", paths.stateDir, ownerRecordFile, err)
@@ -192,8 +156,7 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	return enrolled, nil
 }
 
-// readInvite opens the invite, given as text or read under a short code, and checks its expiry against the time of
-// the gateways' Date headers.
+// The expiry is checked against the gateways' Date headers, not the local clock.
 func readInvite(ctx context.Context, text string, codeGateways []string) (wire.Invite, *clock.Clock, *pkarr.Client, error) {
 	clk := clock.New()
 	blob := text
@@ -219,8 +182,6 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	return invite, clk, board, nil
 }
 
-// inviteUnderCode reads the short-invite record under the code's key (CONTRACT.md, "Short code") and decrypts the
-// invite in it.
 func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (string, error) {
 	code, err := shortcode.Parse(text)
 	if err != nil {
@@ -252,12 +213,9 @@ func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (
 	return blob, nil
 }
 
-// maxInviteBytes caps what join reads of an invite or a code from stdin.
 const maxInviteBytes = 64 << 10
 
-// inviteText is the invite given as the argument, or read from stdin when the argument is "-": the install line pipes
-// it in with the shell's printf, so that the invite key never stands in a process's arguments (readable by every
-// local user in /proc/<pid>/cmdline) or in sudo's log.
+// Read from stdin, so that the invite key never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's log.
 func inviteText(arg string, stdin io.Reader) (string, error) {
 	if arg != "-" {
 		return trimPasted(arg), nil
@@ -269,13 +227,11 @@ func inviteText(arg string, stdin io.Reader) (string, error) {
 	return trimPasted(string(raw)), nil
 }
 
-// trimPasted drops the whitespace and line ends around a pasted or piped invite or code, and a byte order mark
-// (U+FEFF): Windows PowerShell 5.1 can put one before what it pipes into a program, and CRLF after it.
+// Windows PowerShell 5.1 can put a byte order mark (U+FEFF) before what it pipes, and CRLF after it.
 func trimPasted(text string) string {
 	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
 }
 
-// publishEnrollment writes the enrollment record under the invite key through every gateway; one 2xx is enough.
 func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Clock, invite wire.Invite, nodeKey ed25519.PublicKey) (string, error) {
 	key, err := wire.Seed(invite.InviteSeed)
 	if err != nil {
@@ -297,7 +253,6 @@ func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Cloc
 	return pkarr.ResultsText(results), nil
 }
 
-// checkDeviceRecordFits: the device record must fit one Pkarr packet with the invite's relays.
 func checkDeviceRecordFits(priv ed25519.PrivateKey, relays []string) error {
 	transport, err := keys.Derive(priv.Seed())
 	if err != nil {
@@ -309,8 +264,7 @@ func checkDeviceRecordFits(priv ed25519.PrivateKey, relays []string) error {
 	return nil
 }
 
-// Uninstall removes the service, the binary and the config; purge also removes the state directory with the key. It
-// names what it removed: the paths that were there.
+// Uninstall keeps the state directory with the node key unless purge.
 func Uninstall(purge bool) error {
 	if err := requireAdmin(); err != nil {
 		return err
@@ -343,9 +297,7 @@ func Uninstall(purge bool) error {
 	return nil
 }
 
-// installBinary copies the running executable to <target>.new, whole and synced, and then replace puts that copy in
-// place of target: a copy that fails (a full disk, a read error) has touched nothing installed. It does nothing when
-// the executable runs from target already.
+// Copies to <target>.new first, so that a failed copy touches nothing installed.
 func installBinary(target string, replace func(staged, target string) error) error {
 	self, err := os.Executable()
 	if err != nil {
@@ -375,11 +327,7 @@ func installBinary(target string, replace func(staged, target string) error) err
 	return nil
 }
 
-// replaceMovingAside puts the staged copy in place of target by moving target aside to <target>.old first, the way a
-// running binary is replaced where a file cannot be (Windows). The copy was made whole before this (installBinary),
-// and when the rename into place fails the .old goes back, so that the path the service runs never lacks a binary. An
-// .old that a join before left behind goes first; it is still running only if that join never got to restart the
-// service, and then this fails loud.
+// Windows cannot overwrite a running binary: it moves aside to .old and comes back if the swap fails.
 func replaceMovingAside(staged, target string) error {
 	old := target + ".old"
 	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -407,16 +355,14 @@ type healthReply struct {
 	Name    string          `json:"name"`
 	NodeKey string          `json:"node_key"`
 	LinkUp  bool            `json:"link_up"`
-	Relays  map[string]bool `json:"relays"` // whether each relay holds the subscription
+	Relays  map[string]bool `json:"relays"`
 }
 
-// waitForHealth waits until the new process answers on the direct port with the invited name, and gives the
-// channel the rest of the wait to come up.
 func waitForHealth(addr, name string) (healthReply, error) {
 	client := wire.NoRedirectHTTP(time.Second)
 	var last healthReply
 	answered := false
-	var lastErr error // why the last attempt did not take
+	var lastErr error
 	for deadline := time.Now().Add(joinWaitLimit); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		resp, err := client.Get("http://" + addr + "/health")
 		if err != nil {
@@ -445,9 +391,7 @@ func waitForHealth(addr, name string) (healthReply, error) {
 	return last, nil
 }
 
-// joinedNodeKey is the public key of the seed in stateDir/node-key.txt: what join prints for the owner to compare
-// with `device-access devices`. Whatever listens on the direct port only confirms it: a process that reports another
-// key holds the port instead of the node.
+// Read from node-key.txt; the health answer only confirms it, since another process may hold the port.
 func joinedNodeKey(stateDir string, health healthReply) (string, error) {
 	priv, err := readNodeKey(filepath.Join(stateDir, nodeKeyFile))
 	if err != nil {

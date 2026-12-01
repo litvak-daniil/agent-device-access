@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// TestTheSystemdUnitRunsTheInstalledNode: the unit of every Linux install so far, byte for byte; its environment is
-// node.env, and it starts `run` without --env-file.
 func TestTheSystemdUnitRunsTheInstalledNode(t *testing.T) {
 	want := `[Unit]
 Description=agent-device-access node: the agent's hand on this device
@@ -28,8 +26,6 @@ WantedBy=multi-user.target
 	}
 }
 
-// TestTheLinuxPaths: as every Linux install so far; node.env names the state directory, and a join removes the node
-// of 16b7710.
 func TestTheLinuxPaths(t *testing.T) {
 	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
 		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/lib/device-access" ||
@@ -41,8 +37,6 @@ func TestTheLinuxPaths(t *testing.T) {
 	}
 }
 
-// TestAnUpgradeSnapshotsBothLinuxLayouts: the node of 16b7710 has the same unit file, node.env and state, but its
-// binary is /usr/local/bin/device-access-node; a snapshot holds both binaries, so a restore puts back whichever ran.
 func TestAnUpgradeSnapshotsBothLinuxLayouts(t *testing.T) {
 	want := "/usr/local/bin/device-access|/usr/local/bin/device-access-node|/etc/systemd/system/device-access-node.service|/etc/device-access|/var/lib/device-access"
 	if owned := strings.Join(installed.owned, "|"); owned != want {

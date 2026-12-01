@@ -10,9 +10,6 @@ import (
 	"testing"
 )
 
-// TestTheCLINamesTheUpgradeFilesOfThisOS: the paths the CLI's update and rollback read through exec on a device of
-// this OS are the ones this OS's install writes, once the device's shell has expanded them (cmd.exe's %ProgramData%
-// and %ProgramFiles% on Windows).
 func TestTheCLINamesTheUpgradeFilesOfThisOS(t *testing.T) {
 	files, err := DeviceFilesOf(runtime.GOOS)
 	if err != nil {
@@ -30,9 +27,6 @@ func TestTheCLINamesTheUpgradeFilesOfThisOS(t *testing.T) {
 	}
 }
 
-// TestAnUpgradeKeepsItsDirectoriesBesideTheState: the snapshots and the upgrade's status and log live outside the
-// state directory and outside every path a restore replaces, so a restore leaves them; --purge removes them; and a
-// snapshot holds the binary, node.env and the state.
 func TestAnUpgradeKeepsItsDirectoriesBesideTheState(t *testing.T) {
 	inside := func(path, dir string) bool {
 		return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
@@ -57,8 +51,6 @@ func TestAnUpgradeKeepsItsDirectoriesBesideTheState(t *testing.T) {
 	}
 }
 
-// TestOneUpgradeAtATime: while one supervisor holds the lock, another fails loud, saying where the running one logs;
-// once it is let go, the next takes it.
 func TestOneUpgradeAtATime(t *testing.T) {
 	dir := t.TempDir()
 	release, err := lockUpgrade(dir, 0)
@@ -76,7 +68,6 @@ func TestOneUpgradeAtATime(t *testing.T) {
 	again()
 }
 
-// TestFileTailIsTheLastLines: what the upgrade's log keeps of the node's log before a restore.
 func TestFileTailIsTheLastLines(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.log")
 	if err := os.WriteFile(path, []byte("one\ntwo\nthree\n"), 0o600); err != nil {
@@ -93,9 +84,6 @@ func TestFileTailIsTheLastLines(t *testing.T) {
 	}
 }
 
-// TestAnUpgradeInsideTheNodesUnitIsRefused: systemd ends every process in a stopped unit's cgroup, so a foreground
-// supervisor in the node's own unit would end with the service it stops. /proc/self/cgroup names the unit, on
-// cgroup v2 and v1.
 func TestAnUpgradeInsideTheNodesUnitIsRefused(t *testing.T) {
 	const unit = "device-access-node.service"
 	inside := []string{

@@ -22,39 +22,16 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The upgrade of an installed node to another binary, and the way back (docs/reference.md, "Updating and rolling
-// back"). `upgrade --binary PATH`, as root or Administrator, is the supervisor: it stops the service, snapshots
-// everything the install owns into <state dir>.prev (snapshot.go), installs the binary in this layout (over the
-// layout of 16b7710 too), starts the service and waits until the new node is healthy; when it is not, it puts the
-// snapshot back (all but the state directory, which stays the running node's), starts the node that ran before and waits until that one is healthy. `upgrade --rollback` swaps the
-// install with the snapshot, so a second rollback returns to the newer one. Each run replaces status.json and appends
-// to upgrade.log in <state dir>.upgrade, which neither a snapshot nor a restore touches, so the CLI reads both through
-// exec whichever node runs then.
-//
-// A supervisor started through exec must not run inside the node's service, which it stops: --detach checks what it
-// can at once, starts the same command from a copy of this binary outside the service and returns. Each
-// service_<os>.go declares, besides what install.go lists:
-//
-//	restartService()    (re)start the service from its definition as it is now, a restored one too
-//	stopService()       stop the service and wait for its process to end
-//	serviceInstalled()  whether the service is installed
-//	detachUpgrade(...)  start the supervisor outside the service, so that it outlives the service's stop
-//	nodeLogTail()       the end of the node's log
-//
-// A run reaches the service manager through ops (deviceOps), which a test replaces.
+// Each service_<os>.go also declares restartService, stopService, serviceInstalled, detachUpgrade and nodeLogTail.
 
 const (
 	// DefaultUpgradeWait is how long a new or a restored node has to become healthy.
 	DefaultUpgradeWait = 2 * time.Minute
-	// orderWait bounds the wait for the node to finish the order that is running (settle).
-	orderWait = time.Minute
-	// upgradeLockWait: a detached supervisor waits this long for the lock, which its detacher holds until it has
-	// written the status.
+	orderWait          = time.Minute
+	// The detacher holds the lock until it has written the status.
 	upgradeLockWait = 30 * time.Second
-	// upgradeSpare is the free space an upgrade leaves beyond the snapshot and the new binary.
-	upgradeSpare = 32 << 20
-	// versionWait bounds `<binary> version`.
-	versionWait = 30 * time.Second
+	upgradeSpare    = 32 << 20
+	versionWait     = 30 * time.Second
 
 	upgradeStatusFile = "status.json"
 	upgradeLogFile    = "upgrade.log"
@@ -62,25 +39,22 @@ const (
 	supervisorFile    = "supervisor"
 )
 
-// The waits of a run, variables so that a test does not wait them out.
+// Variables so that a test does not wait them out.
 var (
-	// upgradeSettle: once that order's answer is on disk, the supervisor waits this long before it stops the node,
-	// which meanwhile sends the answer.
-	upgradeSettle = 3 * time.Second
-	// upgradeStable: a healthy node must keep running and answering this long before it counts.
+	// Once that order's answer is on disk, the node gets this long to send it before the stop.
+	upgradeSettle     = 3 * time.Second
 	upgradeStable     = 10 * time.Second
 	upgradeProbeEvery = 3 * time.Second
 )
 
-// deviceOps is what a run asks of the OS: the service manager (each service_<os>.go) and the direct port. A test
-// puts its own in ops, so that putBack, rollback and upgrade run on temporary directories without a service.
+// A test replaces ops, so that a run works on temporary directories without a service.
 type deviceOps struct {
-	stop    func() error                       // stop the service and wait for its process to end
-	start   func() error                       // write the service's definition and (re)start it
-	restart func() error                       // (re)start the service from its definition as it is now
-	state   func() (running bool, line string) // whether the service runs, and a line that says so
-	health  func() (healthReply, error)        // what the direct port answers
-	logTail func() string                      // the end of the node's log
+	stop    func() error
+	start   func() error
+	restart func() error
+	state   func() (running bool, line string)
+	health  func() (healthReply, error)
+	logTail func() string
 }
 
 var ops = deviceOps{
@@ -91,7 +65,7 @@ var ops = deviceOps{
 // The values of UpgradeStatus.Status.
 const (
 	UpgradeRunning        = "running"
-	UpgradeOK             = "ok"          // the new install (or, for a rollback, the one before) runs and is healthy
+	UpgradeOK             = "ok"          // the new install (for a rollback, the one before) runs and is healthy
 	UpgradeRolledBack     = "rolled-back" // it did not take: the install that ran before runs again, healthy
 	UpgradeRollbackFailed = "rollback-failed"
 )
@@ -100,8 +74,8 @@ const (
 type UpgradeStatus struct {
 	Status   string `json:"status"`
 	Action   string `json:"action"` // upgrade or rollback
-	From     string `json:"from"`   // the node version that ran before, as its board record says; "" until read
-	To       string `json:"to"`     // the version this run installs
+	From     string `json:"from"`   // the version that ran before; "" until read
+	To       string `json:"to"`
 	Started  string `json:"started"`
 	Finished string `json:"finished,omitempty"`
 	Detail   string `json:"detail,omitempty"`
@@ -113,17 +87,14 @@ var (
 	ErrRollbackFailed = errors.New("rollback failed")
 )
 
-// DeviceFiles are the paths the CLI's update and rollback name in their exec orders, as the device's shell takes
-// them: /bin/sh, or on Windows cmd.exe, which expands %ProgramFiles% and %ProgramData%.
+// DeviceFiles are the paths the CLI's exec orders name; cmd.exe expands %ProgramFiles% and %ProgramData%.
 type DeviceFiles struct {
-	Binary     string // the installed binary
-	Supervisor string // the copy of the binary the last detached upgrade ran from (startDetached)
-	Status     string // the upgrade's status.json
-	Log        string // the upgrade's log
+	Binary     string
+	Supervisor string // the copy a detached upgrade runs from
+	Status     string
+	Log        string
 }
 
-// DeviceFilesOf are the DeviceFiles of a device whose info says os goos (Go's name: linux, darwin, windows).
-// TestTheCLINamesTheUpgradeFilesOfThisOS checks them against the paths of the OS the tests run on.
 func DeviceFilesOf(goos string) (DeviceFiles, error) {
 	unixFiles := func(stateDir string) DeviceFiles {
 		dir := stateDir + ".upgrade/"
@@ -145,8 +116,7 @@ func DeviceFilesOf(goos string) (DeviceFiles, error) {
 func statusPath() string { return filepath.Join(installed.upgradeDir(), upgradeStatusFile) }
 func logPath() string    { return filepath.Join(installed.upgradeDir(), upgradeLogFile) }
 
-// supervisorPath is where startDetached keeps the copy it runs: outside every path a restore replaces, so that it
-// is still there after a rollback to the layout of 16b7710, whose binary has no upgrade, and runs the next rollback.
+// Outside every path a restore replaces, so that it survives a rollback to an older layout and runs the next rollback.
 func supervisorPath() string {
 	path := filepath.Join(installed.upgradeDir(), supervisorFile)
 	if runtime.GOOS == "windows" {
@@ -155,8 +125,7 @@ func supervisorPath() string {
 	return path
 }
 
-// Upgrade is `upgrade --binary PATH [--wait] [--detach]`. Before anything changes it checks root, the binary (its
-// `version`), the install and the free space; detached, it then starts the supervisor and returns.
+// Upgrade checks root, the binary, the install and the free space before anything changes.
 func Upgrade(binary string, wait time.Duration, detach bool) error {
 	if err := requireAdmin(); err != nil {
 		return err
@@ -182,7 +151,7 @@ func Upgrade(binary string, wait time.Duration, detach bool) error {
 	return supervise(status, func(r *upgradeRun) error { return r.upgrade(candidate, wait) })
 }
 
-// Rollback is `upgrade --rollback [--wait] [--detach]`: it swaps the install with the snapshot in <state dir>.prev.
+// Rollback swaps the install with the snapshot in <state dir>.prev.
 func Rollback(wait time.Duration, detach bool) error {
 	if err := requireAdmin(); err != nil {
 		return err
@@ -204,11 +173,8 @@ func Rollback(wait time.Duration, detach bool) error {
 	return supervise(status, func(r *upgradeRun) error { return r.rollback(wait) })
 }
 
-// startDetached copies this binary into <state dir>.upgrade (supervisorPath) and starts the supervisor from the copy
-// outside the node's service: the copy, because a rollback replaces the installed binary, which Windows does not
-// allow while it runs. Run from that copy already (a rollback from the layout of 16b7710), it copies nothing. It
-// holds the lock until it has written the status "running", so that the CLI never reads the status of an earlier
-// run, and the supervisor waits for it.
+// A copy: a rollback replaces the installed binary, which Windows does not allow while it runs. The lock is held
+// until the status says "running", so that the CLI never reads the status of an earlier run.
 func startDetached(status UpgradeStatus, args ...string) error {
 	dir := installed.upgradeDir()
 	if err := privateDir(dir); err != nil {
@@ -241,8 +207,6 @@ func startDetached(status UpgradeStatus, args ...string) error {
 	return nil
 }
 
-// startInBackground starts the program with stdin and stdout on the null device and stderr appended to the log, and
-// does not wait for it (detachUpgrade on macOS and Windows).
 func startInBackground(program string, args []string, log string, attributes *syscall.SysProcAttr) (string, error) {
 	file, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -259,7 +223,6 @@ func startInBackground(program string, args []string, log string, attributes *sy
 	return where, cmd.Process.Release()
 }
 
-// supervise runs one upgrade or rollback under the lock, with its status and log.
 func supervise(status UpgradeStatus, work func(r *upgradeRun) error) error {
 	if err := refuseReplacingSelf(); err != nil {
 		return err
@@ -290,8 +253,7 @@ func supervise(status UpgradeStatus, work func(r *upgradeRun) error) error {
 	return work(r)
 }
 
-// refuseReplacingSelf: Windows does not let a running .exe be replaced, so there a supervisor must not run from a
-// path the install owns (--detach runs a copy).
+// Windows does not let a running .exe be replaced, so a supervisor must not run from a path the install owns.
 func refuseReplacingSelf() error {
 	self, err := os.Executable()
 	if err != nil {
@@ -303,8 +265,7 @@ func refuseReplacingSelf() error {
 	return nil
 }
 
-// inUnit says whether the text of /proc/<pid>/cgroup places the process in the systemd unit: its cgroup path (the
-// last field of a line, `0::/system.slice/<unit>` on cgroup v2) holds the unit's name as a directory.
+// The cgroup path, a line's last field (`0::/system.slice/<unit>` on cgroup v2), holds the unit's name as a directory.
 func inUnit(cgroup, unit string) bool {
 	for _, line := range strings.Split(cgroup, "\n") {
 		path := line[strings.LastIndex(line, ":")+1:]
@@ -315,8 +276,6 @@ func inUnit(cgroup, unit string) bool {
 	return false
 }
 
-// lockUpgrade takes the lock of the upgrade directory, waiting up to wait for it, and returns its release. One
-// upgrade at a time: a second fails loud.
 func lockUpgrade(dir string, wait time.Duration) (func(), error) {
 	path := filepath.Join(dir, upgradeLockFile)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -339,21 +298,18 @@ func lockUpgrade(dir string, wait time.Duration) (func(), error) {
 	}
 }
 
-// upgradeRun is one run of the supervisor: its log and its status.
 type upgradeRun struct {
 	log    *os.File
 	status UpgradeStatus
 }
 
-// say appends a line to the upgrade's log and prints it. A line the log cannot take is printed only: an upgrade
-// half done must go on to its end.
+// A line the log cannot take is printed only: an upgrade half done must go on to its end.
 func (r *upgradeRun) say(format string, args ...any) {
 	line := now() + " " + fmt.Sprintf(format, args...) + "\n"
 	_, _ = r.log.WriteString(line)
 	fmt.Print(line)
 }
 
-// finish writes the outcome to the status and the log, and returns what upgrade exits with.
 func (r *upgradeRun) finish(status, detail string) error {
 	r.status.Status, r.status.Detail, r.status.Finished = status, detail, now()
 	r.say("%s: %s", status, detail)
@@ -380,8 +336,6 @@ func writeStatus(status UpgradeStatus) error {
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// upgrade installs the candidate and keeps it when the new node is healthy within wait; else it puts the snapshot
-// back (putBack).
 func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	r.settle()
 	node, before, err := r.readRunningNode()
@@ -414,16 +368,7 @@ func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before.NodeVersion, prev))
 }
 
-// rollback swaps the install with the snapshot in <state dir>.prev: the running install goes into <state dir>.swap,
-// the snapshot is put back, and when that node is healthy the swap becomes the snapshot; else the running install
-// comes back from the swap.
-//
-// The state directory stays the running node's: the snapshot's is as old as the last upgrade, and putting it back
-// would drop every answer given since, so that an order answered then would run again when its sender or anyone who
-// saw it on a relay sends it again within its 10 minutes (node.go, handled; this rollback's own order first), and the
-// revocations taken since would be lost until the next fetch of the owner record. Every version so far keeps the
-// same state (CONTRACT.md, "State on disk"); an older node that cannot read it is not healthy, and the running
-// install comes back. (On Windows node.env lies in the state directory and stays too: no version changes it.)
+// The state directory stays the running node's: the snapshot's would drop the answers and revocations taken since.
 func (r *upgradeRun) rollback(wait time.Duration) error {
 	r.settle()
 	prev, swap := installed.prevDir(), installed.swapDir()
@@ -454,7 +399,6 @@ func (r *upgradeRun) rollback(wait time.Duration) error {
 	return err
 }
 
-// replaceDir moves the directory from over to.
 func replaceDir(from, to string) error {
 	if err := os.RemoveAll(to); err != nil {
 		return err
@@ -462,12 +406,7 @@ func replaceDir(from, to string) error {
 	return os.Rename(from, to)
 }
 
-// settle waits until the node has written its answer to the order that started this, then upgradeSettle more for
-// the answer to go out. The node removes running.json once the answer is on disk (node.go, commit; the node of
-// 16b7710 does the same, CONTRACT.md "State on disk" 4), and an answer on disk outlives the restart: the next node
-// gives it to the sender's next copy of the order. A restart while running.json is there would answer that order
-// "interrupted" instead, so the wait for it comes first, up to orderWait; an order of someone else that still runs
-// after that is answered so.
+// A restart while running.json is there would answer that order "interrupted", so its answer is awaited first.
 func (r *upgradeRun) settle() {
 	running := filepath.Join(installed.stateDir, runningFile)
 	for deadline := time.Now().Add(orderWait); exists(running) && time.Now().Before(deadline); {
@@ -480,9 +419,7 @@ func (r *upgradeRun) settle() {
 	time.Sleep(upgradeSettle)
 }
 
-// readRunningNode reads the running node's name, key and gateways, and its newest record on the board: the version
-// it runs, and the timestamp a restarted node's record must be newer than. Without the board nothing goes on: the
-// health check after the restart needs it.
+// Without the board nothing goes on: the health check after the restart needs it.
 func (r *upgradeRun) readRunningNode() (installedNode, records.Device, error) {
 	node, err := readInstalledNode()
 	if err != nil {
@@ -497,7 +434,6 @@ func (r *upgradeRun) readRunningNode() (installedNode, records.Device, error) {
 	return node, record, writeStatus(r.status)
 }
 
-// stopAndSnapshot stops the service and takes the snapshot of the install into dir.
 func (r *upgradeRun) stopAndSnapshot(dir, version string) error {
 	if err := ops.stop(); err != nil {
 		return fmt.Errorf("stop the service %s: %w", serviceName, err)
@@ -510,10 +446,7 @@ func (r *upgradeRun) stopAndSnapshot(dir, version string) error {
 	return nil
 }
 
-// putBack restores the snapshot in dir over a node that is not healthy, and starts the node it holds again. The
-// state directory stays the running node's, as in rollback: the node that was tried may have answered orders, and the
-// snapshot's state knows nothing of them, so that an order answered then would run again when its sender sends it
-// again. A service that cannot be stopped stops putBack: a node that may still run is writing the state.
+// A service that cannot be stopped stops putBack: a node that may still run is writing the state.
 func (r *upgradeRun) putBack(dir string, node installedNode, version string, wait time.Duration) error {
 	r.say("the end of the node's log:\n%s", ops.logTail())
 	if err := ops.stop(); err != nil {
@@ -526,8 +459,6 @@ func (r *upgradeRun) putBack(dir string, node installedNode, version string, wai
 	return r.startAgain(node, version, wait, fmt.Sprintf("the %s to %s did not take; node %s runs again", r.status.Action, r.status.To, version))
 }
 
-// startAgain starts the service of the install as it is now (put back, or never changed) and waits until its node
-// is healthy: rolled-back, saying what, or rollback-failed.
 func (r *upgradeRun) startAgain(node installedNode, version string, wait time.Duration, what string) error {
 	var after uint64
 	if record, err := node.boardRecord(); err == nil {
@@ -542,8 +473,6 @@ func (r *upgradeRun) startAgain(node installedNode, version string, wait time.Du
 	return r.finish(UpgradeRolledBack, what)
 }
 
-// waitHealthy probes the node until it is healthy and stays so for upgradeStable, or wait has passed. It logs what
-// is missing whenever that changes.
 func (r *upgradeRun) waitHealthy(node installedNode, version string, after uint64, wait time.Duration) bool {
 	r.say("waiting up to %v for node %s to be healthy", wait, version)
 	last := ""
@@ -567,7 +496,6 @@ func (r *upgradeRun) waitHealthy(node installedNode, version string, after uint6
 	}
 }
 
-// installedNode is what a health check of the install needs: its name, its key and the gateways of its board.
 type installedNode struct {
 	name     string
 	key      ed25519.PublicKey
@@ -586,7 +514,6 @@ func readInstalledNode() (installedNode, error) {
 	return installedNode{name: env["NODE_NAME"], key: priv.Public().(ed25519.PublicKey), gateways: wire.CommaList(env["PKARR_GATEWAYS"])}, nil
 }
 
-// boardRecord is the newest device record the gateways serve under the node key.
 func (n installedNode) boardRecord() (records.Device, error) {
 	client := &pkarr.Client{Gateways: n.gateways, HTTP: pkarr.HTTPClient()}
 	packet, results := client.GetNewest(context.Background(), n.key)
@@ -596,9 +523,7 @@ func (n installedNode) boardRecord() (records.Device, error) {
 	return records.ParseDevice(n.key, *packet)
 }
 
-// missing is "" when the node is healthy, as check sees it: the service runs, the direct port answers with the
-// node's name and key, a relay holds its subscription, and the board serves a record newer than after, published by
-// the version (any version when it is ""). Else it says what is missing.
+// missing is "" when the node is healthy as check sees it, else what is missing.
 func (n installedNode) missing(version string, after uint64) string {
 	if running, line := ops.state(); !running {
 		return line
@@ -626,8 +551,6 @@ func (n installedNode) missing(version string, after uint64) string {
 	return ""
 }
 
-// stayedUp is "" when the service keeps running and the direct port keeps answering with the node's key for
-// upgradeStable; else what failed.
 func (n installedNode) stayedUp() string {
 	for end := time.Now().Add(upgradeStable); time.Now().Before(end); time.Sleep(time.Second) {
 		if running, line := ops.state(); !running {
@@ -640,8 +563,6 @@ func (n installedNode) stayedUp() string {
 	return ""
 }
 
-// findInstall fails, naming what is missing, unless an installed node is here: the service, a binary (of this layout
-// or the earlier one), node.env and the node key.
 func findInstall() error {
 	var missing []string
 	if !serviceInstalled() {
@@ -666,8 +587,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// checkSpace fails unless the file systems of the snapshots and of the binary each have room for a snapshot of the
-// install, the candidate ("" for none) and upgradeSpare.
 func checkSpace(candidate string) error {
 	need := int64(upgradeSpare)
 	for _, path := range append(slices.Clone(installed.owned), candidate) {
@@ -695,7 +614,7 @@ func checkSpace(candidate string) error {
 	return nil
 }
 
-// binaryVersion is what `<binary> version` prints: one line, which also shows that it runs on this OS and arch.
+// Running `version` also shows that the binary runs on this OS and arch.
 func binaryVersion(binary string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), versionWait)
 	defer cancel()
@@ -707,8 +626,7 @@ func binaryVersion(binary string) (string, error) {
 	return version, nil
 }
 
-// fileTail is the last lines of a file, read from its last 64 KiB (nothing rotates the node's log on macOS and
-// Windows), or why it cannot be read.
+// Reads only the last 64 KiB: nothing rotates the node's log on macOS and Windows.
 func fileTail(path string, lines int) string {
 	file, err := os.Open(path)
 	if err != nil {

@@ -17,10 +17,7 @@ import (
 // Version is the build's version, set with -ldflags "-X github.com/litvak-daniil/agent-device-access/node.Version=<v>".
 var Version = "dev"
 
-// Run is the node itself, configured by environment (CONTRACT.md, "Node behaviour"): what the service starts. With an
-// envFile, its `NAME=value` lines are set in the environment first: launchd and the Windows service manager start
-// `run --env-file <node.env>`, where systemd reads node.env itself (EnvironmentFile=). runService (service_<os>.go)
-// runs it under the OS's service manager.
+// Run is the node itself. launchd and the Windows service pass --env-file; systemd reads node.env itself.
 func Run(envFile string) {
 	runService(func() {
 		if envFile != "" {
@@ -61,8 +58,6 @@ func runNode() {
 	serveDirect(cfg.DirectAddr, directHandler(node, link))
 }
 
-// setEnvFrom sets every `NAME=value` line of the file in the environment, over what was there, as systemd's
-// EnvironmentFile= does.
 func setEnvFrom(path string) error {
 	env, err := readEnvFile(path)
 	if err != nil {
@@ -76,11 +71,9 @@ func setEnvFrom(path string) error {
 	return nil
 }
 
-// directRetryEvery is how often the node tries again to listen on a direct port that another program holds.
 const directRetryEvery = 5 * time.Second
 
-// serveDirect serves the direct port. While its address is taken the node keeps trying, since the channel does not
-// need it: the device stays reachable through the relays.
+// While the address is taken the node keeps trying: the device stays reachable through the relays.
 func serveDirect(addr string, handler http.Handler) {
 	outage := outageLog{what: "direct port " + addr}
 	for {

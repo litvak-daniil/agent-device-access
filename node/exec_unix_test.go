@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// sixtyKiBCommand prints 61,440 bytes, more than one answer piece (link_test.go).
 const sixtyKiBCommand = "head -c 61440 /dev/zero | tr '\\000' a"
 
 func TestExecReturnsCombinedOutputAndExitCode(t *testing.T) {
@@ -38,7 +37,6 @@ func TestExecTimeoutKillsTheProcessGroup(t *testing.T) {
 	r := newRig(t)
 	marker := filepath.Join(t.TempDir(), "survived")
 	started := time.Now()
-	// The background child would write the marker after 2 s if the group kill missed it.
 	answer := r.exec("x3", map[string]any{"cmd": "(sleep 2; touch " + marker + ") & echo started; sleep 30", "timeout_s": 1})
 	if elapsed := time.Since(started); elapsed > 5*time.Second {
 		t.Fatalf("a 1 s timeout took %v", elapsed)
@@ -67,7 +65,7 @@ func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 func TestExecBackgroundChildDoesNotHoldTheAnswer(t *testing.T) {
 	r := newRig(t)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	t.Cleanup(func() { // the child outlives the order by design: end it, or it runs on after the test
+	t.Cleanup(func() {
 		if raw, err := os.ReadFile(pidFile); err == nil {
 			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
