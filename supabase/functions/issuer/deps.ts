@@ -238,7 +238,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     async audit(userId, action, detail) {
       await rpc("issuer_audit", { p_user_id: userId, p_action: action, p_detail: detail });
     },
-    // ---- the lab flow: migration *_issuer_lab_members.sql
+    // ---- the member flow: migration *_issuer_lab_members.sql
     async allDevices() {
       const rows = await rest("GET", "devices?select=name,node_key&order=name.asc") as DeviceRow[];
       return rows.map(deviceOf);

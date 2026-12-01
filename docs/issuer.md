@@ -1,4 +1,4 @@
-# A lab with an issuer: members sign in, passes come by rule
+# A group with an issuer: members sign in, passes come by rule
 
 Without an issuer the owner makes each user's key ([README](../README.md#owner), "Owner" 3), so the bundle is a
 secret to hand over. With an issuer, one Supabase project (free plan, nothing to run,
@@ -9,10 +9,10 @@ of each step: [`ARCHITECTURE.md`](../ARCHITECTURE.md), "Get a pass from the issu
 
 ## Member
 
-1. `device-access login <lab link>` (the owner gives the link): opens Google in the browser and keeps the session in
+1. `device-access login <sign-in link>` (the owner gives the link): opens Google in the browser and keeps the session in
    this machine's store. The link, `<project URL>#<publishable key>` (both public), is kept in
-   `$XDG_CONFIG_HOME/device-access/lab-link` (default `~/.config/device-access/lab-link`, on Windows
-   `%AppData%\device-access\lab-link`), so later commands need no variable; `login` without the link logs in again.
+   `$XDG_CONFIG_HOME/device-access/sign-in-link` (default `~/.config/device-access/sign-in-link`, on Windows
+   `%AppData%\device-access\sign-in-link`), so later commands need no variable; `login` without the link logs in again.
    `--provider github` signs in with GitHub where the owner turned it on; `--password --email <email>` with an email
    and password, the password read as one line of stdin (on a terminal it shows as you type: pipe it in). The Google
    or GitHub account's verified email must be the one the owner added.
@@ -46,11 +46,11 @@ of each step: [`ARCHITECTURE.md`](../ARCHITECTURE.md), "Get a pass from the issu
    and until when it stays valid, and exits 1: `device-access revoke <jti>` from any machine logged in as you revokes
    it later. In a store an earlier device-access kept, logout finds the default user's pass (and every pass a renewal
    replaced since), not a pass that version got under another name: it says so, and such a pass runs out at its exp.
-   The request keys stay, and a bundle kept with `use` is neither revoked nor deleted. The lab link stays;
-   delete `~/.config/device-access/lab-link` to forget the lab (back to the local mode).
+   The request keys stay, and a bundle kept with `use` is neither revoked nor deleted. The sign-in link stays;
+   delete `~/.config/device-access/sign-in-link` to forget the group (back to the local mode).
 
 `DEVICE_ACCESS_ISSUER` and `DEVICE_ACCESS_ISSUER_KEY`, when set, name the issuer instead of the kept link
-([`reference.md`](reference.md), "Configuration, all explicit"); `login <lab link>` then refuses a link of another
+([`reference.md`](reference.md), "Configuration, all explicit"); `login <sign-in link>` then refuses a link of another
 project.
 
 ## Owner, once per person
@@ -65,13 +65,13 @@ project.
 3. `device-access approve` lists the requests outside a rule; `device-access approve <id>` approves one.
 4. **A pass that grants `exec` is root on the device.** `--kinds info` gives a member read-only facts only.
 
-## Owner, once per lab
+## Owner, once per group
 
 1. Set up the project as [`supabase/README.md`](../supabase/README.md) says: the tables, Google sign-in, the
    function `issuer`, its three secrets. If the owner key came from a Mac that granted passes before, run
    `device-access import` there once, before the first member: it sends the Mac's revocations and its ledger of granted
    passes (never the owner key).
-2. On the owner's computer: `device-access login <lab link>` (the link is
+2. On the owner's computer: `device-access login <sign-in link>` (the link is
    `https://<ref>.supabase.co#<publishable key>`), then `device-access link` prints it for the members. `add`,
    `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer; `init` refuses, the owner key is not
    on this computer.

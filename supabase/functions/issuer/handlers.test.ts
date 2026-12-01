@@ -223,7 +223,7 @@ function fakeDb(clock: { nowMs: number }) {
     async audit(userId, action, detail) {
       state.audit.push({ userId, action, detail });
     },
-    // ---- the lab flow, as migration *_issuer_lab_members.sql has it
+    // ---- the member flow, as migration *_issuer_lab_members.sql has it
     async allDevices() {
       return [...state.devices].map(([name, nodeKey]) => ({ name, nodeKey })).sort((a, b) => a.name < b.name ? -1 : 1);
     },
@@ -1312,7 +1312,7 @@ test("no token or a token Auth does not take is a 401; an unknown route a 404; a
   assert.equal(w.state.audit.length, 0, "nothing is audited for a caller nobody knows");
 });
 
-// ---- the lab flow (design §3.11): members, every device, members who add devices, GET /me
+// ---- the member flow (design §3.11): members, every device, members who add devices, GET /me
 
 function memberBody(email: string, overrides: Record<string, unknown> = {}) {
   return { email, devices: ["*"], kinds: ["info", "exec"], max_days: 7, may_add_devices: true, ...overrides };
@@ -1320,7 +1320,7 @@ function memberBody(email: string, overrides: Record<string, unknown> = {}) {
 
 test("member-add creates the user and the rule; only the owner may; a second add updates and keeps the sub", async () => {
   const w = world();
-  const body = memberBody("Dora.Lee+lab@example.test");
+  const body = memberBody("Dora.Lee+team@example.test");
   assert.equal((await w.call("POST", "/member-add", body, "t-anna")).status, 403);
   assert.deepEqual(await w.call("POST", "/member-add", body, "t-owner-aal1"), { status: 403, body: { error: SECOND_FACTOR } });
   assert.deepEqual(w.created, [], "a refused call creates no user");
@@ -1329,19 +1329,19 @@ test("member-add creates the user and the rule; only the owner may; a second add
   assert.equal(added.status, 200);
   const userId = added.body.user_id;
   assert.deepEqual(added.body, {
-    email: "dora.lee+lab@example.test",
+    email: "dora.lee+team@example.test",
     user_id: userId,
     user_created: true,
     rule: "added",
-    sub: "dora-lee-lab",
+    sub: "dora-lee-team",
     devices: ["*"],
     kinds: ["info", "exec"],
     max_days: 7,
     may_add_devices: true,
   });
-  assert.deepEqual(w.created, ["dora.lee+lab@example.test"]);
+  assert.deepEqual(w.created, ["dora.lee+team@example.test"]);
   assert.deepEqual(w.state.rules.get(userId), {
-    sub: "dora-lee-lab",
+    sub: "dora-lee-team",
     devices: ["*"],
     kinds: ["info", "exec"],
     maxDays: 7,
@@ -1350,14 +1350,14 @@ test("member-add creates the user and the rule; only the owner may; a second add
   assert.deepEqual(w.state.audit.at(-1), {
     userId: OWNER.id,
     action: "member_add",
-    detail: { user_id: userId, outcome: "added", sub: "dora-lee-lab" },
+    detail: { user_id: userId, outcome: "added", sub: "dora-lee-team" },
   });
 
   const updated = await w.call("POST", "/member-add", { ...body, devices: ["jetson"], may_add_devices: false }, "t-owner");
   assert.equal(updated.body.rule, "updated");
   assert.equal(updated.body.user_created, false);
-  assert.equal(updated.body.sub, "dora-lee-lab", "the sub stays: the name devices see and renewals use");
-  assert.deepEqual(w.created, ["dora.lee+lab@example.test"], "an existing user is not created again");
+  assert.equal(updated.body.sub, "dora-lee-team", "the sub stays: the name devices see and renewals use");
+  assert.deepEqual(w.created, ["dora.lee+team@example.test"], "an existing user is not created again");
 
   // An existing user (anna, no rule yet) gets a rule; the subs stay unique.
   w.state.rules.set(BOB.id, { ...ANNA_RULE, sub: "anna" });
@@ -1641,7 +1641,7 @@ test("the real deps call Auth with the caller's token and PostgREST with the sec
   await assert.rejects(postgrestDb(ENV, async () => new Response("boom", { status: 500 })).rule(ANNA.id), /answered 500/);
 });
 
-test("the real deps read the user's factors, create a user through Auth's admin API, and call the lab flow's SQL", async () => {
+test("the real deps read the user's factors, create a user through Auth's admin API, and call the member flow's SQL", async () => {
   // GET /auth/v1/user answers the factors (supabase/auth internal/models/user.go Factors, omitempty): only a verified one
   // counts.
   const factors = (list: unknown) => async () => Response.json({ id: ANNA.id, email: ANNA.email, factors: list });

@@ -55,7 +55,7 @@ After:
 ### 3.2 Issuer mode, all explicit
 
 1. `DEVICE_ACCESS_ISSUER` = the project URL (`https://<ref>.supabase.co`). Set: every owner signing goes through the
-   issuer and the local owner key is never read. Unset: the lab link `login` kept (§3.11.1), else the local mode.
+   issuer and the local owner key is never read. Unset: the sign-in link `login` kept (§3.11.1), else the local mode.
 2. `DEVICE_ACCESS_ISSUER_KEY` = the project's publishable key (public; sent as `apikey`). Required in issuer mode.
 3. `DEVICE_ACCESS_ISSUER_TOKEN` = an access token to use instead of the stored session (tests, CI). Optional.
 4. The session from `login` is stored in the user's store, account `issuer-session` (access token, refresh token,
@@ -201,12 +201,12 @@ its `sender_key`, so a pair left half-written by a crash still follows the item 
 a pass from an approval), and a bundle kept with `use` (another key) never renews. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the new item; a pass its `request` stores later
 under the same name has the same key and renews with the item's request.
 
-### 3.11 The lab flow (decided 2026-12-01)
+### 3.11 The member flow (decided 2026-12-01)
 
-Goal: the owner hands the tool to his lab: a member signs in with Google and uses the lab's devices, adding new ones,
+Goal: the owner hands the tool to a group: a member signs in with Google and uses the group's devices, adding new ones,
 with no dashboard, no variable and no request before the first `exec`. Wire, devices and node are unchanged.
 
-1. **Lab link.** `<project URL>#<publishable key>`, both public. `login <lab link>` keeps it in `<config dir>/lab-link`;
+1. **Sign-in link.** `<project URL>#<publishable key>`, both public. `login <sign-in link>` keeps it in `<config dir>/sign-in-link`;
    `openIssuer` reads `DEVICE_ACCESS_ISSUER` first (it wins), then the kept link, else the local mode. `link` prints
    the link of the issuer in use; `status` says where it came from; `logout` keeps the link.
 2. **Sign-in.** `login` opens Google by default (`--provider github`, `--password` stay). Sign-up stays off: Auth links

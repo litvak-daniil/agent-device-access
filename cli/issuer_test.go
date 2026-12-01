@@ -182,7 +182,7 @@ type fakeIssuer struct {
 	sendVia  bool
 	otherVia string // when set with sendVia, the via of a user's granted pass instead: a value this CLI does not know
 
-	// The lab flow (design §3.11). admin: the caller is the owner (true unless a test plays a member); rule: the caller's
+	// The member flow (design §3.11). admin: the caller is the owner (true unless a test plays a member); rule: the caller's
 	// rule, which grants a user's POST /pass inside it and which GET /me answers (nil: no rule).
 	admin          bool
 	rule           *ruleAnswer
@@ -190,8 +190,8 @@ type fakeIssuer struct {
 	memberRequests []contractMember
 	liveOfMember   []string // the jtis POST /member-remove revokes
 	removed        []string // the devices POST /device-remove took off
-	// withoutLabRoutes: the function of v0.4.0, which answers 404 to the routes the lab flow added.
-	withoutLabRoutes bool
+	// withoutMemberRoutes: the function of v0.4.0, which answers 404 to the routes the member flow added.
+	withoutMemberRoutes bool
 }
 
 // newIssuerTest makes a machine of the test's own (a file store and the config in a temp dir, a fake gateway) in
@@ -261,7 +261,7 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnauthorized, map[string]any{"msg": "Invalid JWT"})
 		return
 	}
-	if f.withoutLabRoutes && slices.Contains([]string{"/me", "/members", "/member-add", "/member-remove", "/device-remove"}, route) {
+	if f.withoutMemberRoutes && slices.Contains([]string{"/me", "/members", "/member-add", "/member-remove", "/device-remove"}, route) {
 		reply(w, http.StatusNotFound, map[string]any{"error": "no route " + route + "; the routes are /owner-key /pass ..."})
 		return
 	}

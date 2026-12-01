@@ -111,10 +111,10 @@ func runLogout(e *env, args []string) error {
 	return logout(e.store, e.iss, e.out)
 }
 
-// runLogin reads `login [<lab link>] [--provider google|github]` (the browser) or `login [<lab link>] --password
-// [--email E]`. A lab link is kept for the later commands (issuerFromLink).
+// runLogin reads `login [<sign-in link>] [--provider google|github]` (the browser) or `login [<sign-in link>] --password
+// [--email E]`. A sign-in link is kept for the later commands (issuerFromLink).
 func runLogin(e *env, args []string) error {
-	iss := e.iss // a lab link given here names the issuer instead
+	iss := e.iss // a sign-in link given here names the issuer instead
 	link := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		link, args = args[0], args[1:]
@@ -239,7 +239,7 @@ func loadIdentity(store Store, name string) (identity, error) {
 			return identity{}, err
 		}
 		if !found {
-			return identity{}, fmt.Errorf("%w: set %s to the bundle the owner gave you, or run device-access use <bundle>; in a lab, run device-access login <lab link>", errNoUser, bundleEnv)
+			return identity{}, fmt.Errorf("%w: set %s to the bundle the owner gave you, or run device-access use <bundle>; as a member, run device-access login <sign-in link>", errNoUser, bundleEnv)
 		}
 		name = stored
 	}

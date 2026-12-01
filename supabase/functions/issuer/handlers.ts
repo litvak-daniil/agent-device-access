@@ -145,7 +145,7 @@ export type Db = {
     passes: Record<string, number>,
   ): Promise<ImportOutcome>;
   audit(userId: string, action: "refuse" | "publish" | "sign_invite", detail: Record<string, unknown>): Promise<void>;
-  // ---- the lab flow, migration *_issuer_lab_members.sql (design §3.11)
+  // ---- the member flow, migration *_issuer_lab_members.sql (design §3.11)
   /** Every registered device, by name. */
   allDevices(): Promise<Device[]>;
   /** The Auth user of the email (any case), or null. */

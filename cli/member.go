@@ -68,8 +68,8 @@ type meAnswer struct {
 	Registered []registeredDevice `json:"registered"`
 }
 
-// errNoMe: the issuer answered GET /me 404, a function deployed before the lab flow (design §3.11.8).
-var errNoMe = errors.New("the issuer has no GET /me: its function was deployed before the lab flow")
+// errNoMe: the issuer answered GET /me 404, a function deployed before the member flow (design §3.11.8).
+var errNoMe = errors.New("the issuer has no GET /me: its function was deployed before the member flow")
 
 func (c *issuer) me() (meAnswer, error) {
 	var answer meAnswer
@@ -206,7 +206,7 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 	if answer.UserCreated {
 		created = "a new user of the project, confirmed, without a password"
 	}
-	out.say("added %s as %s, %s: they sign in with Google under that email. Give them the lab link (device-access link) and two commands: device-access login <lab link>, then device-access exec <device> -- uname -a",
+	out.say("added %s as %s, %s: they sign in with Google under that email. Give them the sign-in link (device-access link) and two commands: device-access login <sign-in link>, then device-access exec <device> -- uname -a",
 		who, withoutControls(answer.Sub), created)
 	return nil
 }

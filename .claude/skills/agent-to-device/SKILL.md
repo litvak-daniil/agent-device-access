@@ -1,6 +1,6 @@
 ---
 name: agent-to-device
-description: Run commands on the owner's remote devices, Linux, macOS or Windows (a Jetson, a Raspberry Pi, a lab box, a Mac, a Windows PC), through agent-device-access - install the device-access binary, use the bundle in DEVICE_ACCESS_BUNDLE, check which devices are online, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or a bundle, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
+description: Run commands on the owner's remote devices, Linux, macOS or Windows (a Jetson, a Raspberry Pi, a home server, a Mac, a Windows PC), through agent-device-access - install the device-access binary, use the bundle in DEVICE_ACCESS_BUNDLE, check which devices are online, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or a bundle, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
 ---
 
 # agent-to-device: an agent's hand on the owner's devices

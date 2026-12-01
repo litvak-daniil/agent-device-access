@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// The lab flow (docs/issuer.md, design §3.11) through the command entry points, against the fake issuer and the file
+// The member flow (docs/issuer.md, design §3.11) through the command entry points, against the fake issuer and the file
 // store of newIssuerTest.
 
 // everyDevice is a member's rule as member add makes it by default: every device, info and exec, 7 days, may add.
@@ -18,14 +18,14 @@ func everyDevice() *ruleAnswer {
 	return &ruleAnswer{Sub: "anna", Devices: []string{"*"}, Kinds: []string{"info", "exec"}, MaxDays: 7, MayAddDevices: true}
 }
 
-// withoutIssuerVariables unsets DEVICE_ACCESS_ISSUER and its key: only a kept lab link can name the issuer.
+// withoutIssuerVariables unsets DEVICE_ACCESS_ISSUER and its key: only a kept sign-in link can name the issuer.
 func withoutIssuerVariables(t *testing.T) {
 	t.Setenv(issuerEnv, "")
 	t.Setenv(issuerKeyEnv, "")
 }
 
-func labLinkFilePath() string {
-	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "device-access", "lab-link")
+func signInLinkFilePath() string {
+	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "device-access", "sign-in-link")
 }
 
 // postPasses is how many POST /pass reached the issuer.
@@ -33,9 +33,9 @@ func postPasses(f *fakeIssuer) int {
 	return len(slices.DeleteFunc(issuerCalls(f), func(call string) bool { return call != "POST /functions/v1/issuer/pass" }))
 }
 
-// TestLoginWithALabLinkKeepsItAndLaterCommandsNeedNoVariable: `login <lab link>` keeps the link in the config dir;
+// TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable: `login <sign-in link>` keeps the link in the config dir;
 // status, link and exec then reach the issuer without DEVICE_ACCESS_ISSUER; logout keeps the link.
-func TestLoginWithALabLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
+func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 	f, store := newIssuerTest(t)
 	withoutIssuerVariables(t)
 	link := f.url + "#" + testAPIKey
@@ -43,14 +43,14 @@ func TestLoginWithALabLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
 	code, _, stderr := runMain("login", link)
 	<-done
-	if code != 0 || !strings.Contains(stderr, "kept the lab link in "+labLinkFilePath()) || !strings.Contains(stderr, "logged in as "+testEmail) {
-		t.Fatalf("login <lab link> exit %d: %s", code, stderr)
+	if code != 0 || !strings.Contains(stderr, "kept the sign-in link in "+signInLinkFilePath()) || !strings.Contains(stderr, "logged in as "+testEmail) {
+		t.Fatalf("login <sign-in link> exit %d: %s", code, stderr)
 	}
-	if raw, err := os.ReadFile(labLinkFilePath()); err != nil || string(raw) != link+"\n" {
+	if raw, err := os.ReadFile(signInLinkFilePath()); err != nil || string(raw) != link+"\n" {
 		t.Fatalf("the kept link %q %v", raw, err)
 	}
 	code, stdout, stderr := runMain("status")
-	want := "issuer " + f.url + " (from the lab link in " + labLinkFilePath() + ")\n" +
+	want := "issuer " + f.url + " (from the sign-in link in " + signInLinkFilePath() + ")\n" +
 		"member anna (" + testEmail + "): devices all; kinds info,exec; passes of up to 7 days; may add devices; the owner (ISSUER_ADMINS)\n" +
 		"no pass yet: the first info or exec gets one by your rule\n"
 	if code != 0 || stdout != want {
@@ -60,7 +60,7 @@ func TestLoginWithALabLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 		t.Fatalf("link exit %d: %q", code, stdout)
 	}
 	code, _, stderr = runMain("logout")
-	if code != 0 || !strings.Contains(stderr, "the lab link stays (the lab link in "+labLinkFilePath()+")") {
+	if code != 0 || !strings.Contains(stderr, "the sign-in link stays (the sign-in link in "+signInLinkFilePath()+")") {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	if _, found, _ := store.Read(issuerSessionAccount); found {
@@ -71,13 +71,13 @@ func TestLoginWithALabLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 	}
 }
 
-// TestTheEnvironmentWinsOverAKeptLabLink: DEVICE_ACCESS_ISSUER names the issuer when set, status says so, and login
+// TestTheEnvironmentWinsOverAKeptSignInLink: DEVICE_ACCESS_ISSUER names the issuer when set, status says so, and login
 // refuses a link of another project; a damaged link file stops every command, naming it.
-func TestTheEnvironmentWinsOverAKeptLabLink(t *testing.T) {
+func TestTheEnvironmentWinsOverAKeptSignInLink(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	other := downIssuerURL(t)
-	if _, err := keepLabLink(other, "sb_publishable_other"); err != nil {
+	if _, err := keepSignInLink(other, "sb_publishable_other"); err != nil {
 		t.Fatal(err)
 	}
 	if code, stdout, _ := runMain("status"); code != 0 || !strings.HasPrefix(stdout, "issuer "+f.url+" (from DEVICE_ACCESS_ISSUER)\n") {
@@ -87,23 +87,23 @@ func TestTheEnvironmentWinsOverAKeptLabLink(t *testing.T) {
 		t.Fatalf("link exit %d: %q", code, stdout)
 	}
 	code, _, stderr := runMain("login", other+"#sb_publishable_other")
-	if code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER is "+f.url+", which wins over the lab link's "+other) {
-		t.Fatalf("login <another lab's link> exit %d: %s", code, stderr)
+	if code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER is "+f.url+", which wins over the sign-in link's "+other) {
+		t.Fatalf("login <another sign-in link> exit %d: %s", code, stderr)
 	}
 	withoutIssuerVariables(t)
 	if code, stdout, _ := runMain("link"); code != 0 || stdout != other+"#sb_publishable_other\n" {
 		t.Fatalf("link from the kept link exit %d: %q", code, stdout)
 	}
-	if err := os.WriteFile(labLinkFilePath(), []byte("https://ref.supabase.test/path#key\n"), 0o600); err != nil {
+	if err := os.WriteFile(signInLinkFilePath(), []byte("https://ref.supabase.test/path#key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("status"); code != 1 || !strings.Contains(stderr, labLinkFilePath()+": the lab link's URL") {
+	if code, _, stderr := runMain("status"); code != 1 || !strings.Contains(stderr, signInLinkFilePath()+": the sign-in link's URL") {
 		t.Fatalf("a damaged link exit %d: %s", code, stderr)
 	}
-	if err := os.Remove(labLinkFilePath()); err != nil {
+	if err := os.Remove(signInLinkFilePath()); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("link"); code != 1 || !strings.Contains(stderr, "link works only in the issuer mode: run device-access login <lab link>") {
+	if code, _, stderr := runMain("link"); code != 1 || !strings.Contains(stderr, "link works only in the issuer mode: run device-access login <sign-in link>") {
 		t.Fatalf("link without an issuer exit %d: %s", code, stderr)
 	}
 }
@@ -194,7 +194,7 @@ func TestARuleThatDoesNotCoverTheDeviceStopsAndAsksNothing(t *testing.T) {
 		want string
 	}{
 		{f.rule, []string{"exec", "pi-2", "--", "true"}, "device-access: no pass of yours names pi-2, and your rule covers only jetson-1: ask for it with device-access request pi-2 --kinds info,exec (it waits for the owner's approval)"},
-		{nil, []string{"exec", "pi-2", "--", "true"}, "has no rule in this lab: ask the owner to run device-access member add " + testEmail},
+		{nil, []string{"exec", "pi-2", "--", "true"}, "has no rule in this group: ask the owner to run device-access member add " + testEmail},
 		{everyDevice(), []string{"info", "nas"}, "device-access: the issuer has no device nas (it holds jetson-1,pi-2): check the name with device-access devices"},
 	} {
 		f.with(func() { f.rule = c.rule })
@@ -395,13 +395,13 @@ func TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits(t *testing.T) {
 	}
 }
 
-// TestTheNewCLIAgainstAFunctionWithoutTheLabFlow: against the function of v0.4.0 (no /me, no member routes) what
+// TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow: against the function of v0.4.0 (no /me, no member routes) what
 // existed works: exec with a pass that names the device asks nothing new, status still answers, devices lists this
 // machine's pins as before and says why; the new commands fail naming the 404.
-func TestTheNewCLIAgainstAFunctionWithoutTheLabFlow(t *testing.T) {
+func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
-	f.with(func() { f.withoutLabRoutes = true })
+	f.with(func() { f.withoutMemberRoutes = true })
 	device := newFakeDevice(t, f, "jetson-1")
 	id := requestGranted(t, f, store, time.Hour, "jetson-1", "--kinds", "info,exec")
 	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || stderr != "" {

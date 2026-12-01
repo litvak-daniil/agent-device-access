@@ -130,7 +130,7 @@ func passByRule(store Store, iss *issuer, name, agent, device string, out *outpu
 	byHand := fmt.Sprintf("device-access request %s --kinds info,exec (it waits for the owner's approval)", device)
 	who := withoutControls(me.Email)
 	if me.Rule == nil {
-		return identity{}, fmt.Errorf("no pass of yours names %s, and %s has no rule in this lab: ask the owner to run device-access member add %s, or ask for this device with %s", device, who, who, byHand)
+		return identity{}, fmt.Errorf("no pass of yours names %s, and %s has no rule in this group: ask the owner to run device-access member add %s, or ask for this device with %s", device, who, who, byHand)
 	}
 	rule := *me.Rule
 	var registered []string

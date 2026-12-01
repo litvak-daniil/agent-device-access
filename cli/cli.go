@@ -17,8 +17,8 @@ const execFailed = 255
 
 const usage = `usage: device-access <command> ...
 
-A lab member starts with: login <lab link>, then exec <device> -- <command>.
-The owner starts with: add <device>, then member add <email> (a lab) or pass <user> --devices <device>.
+A member starts with: login <sign-in link>, then exec <device> -- <command>.
+The owner starts with: add <device>, then member add <email> (a group) or pass <user> --devices <device>.
 More: https://github.com/litvak-daniil/agent-device-access
 
 owner (on the owner's computer: macOS, Linux or Windows):
@@ -49,7 +49,7 @@ owner (on the owner's computer: macOS, Linux or Windows):
                                         passes up to 7 days, and they may add devices
   member list                           issuer mode: the members and their rules
   member remove <email>                 issuer mode: delete the member's rule and revoke their live passes
-  link                                  issuer mode: print the lab link to give the members
+  link                                  issuer mode: print the sign-in link to give the members
 user (a person or an agent, on macOS, Linux or Windows):
   use <bundle>|-                        keep a bundle in this machine's store as the default user; - reads stdin
   status [--sender NAME]                the issuer and my membership, who I am, what my pass allows, which
@@ -67,12 +67,12 @@ user (a person or an agent, on macOS, Linux or Windows):
   rollback <device> [--wait 5m] [--sender NAME]
                                         put back the install the device ran before its last update (a second
                                         rollback returns to the newer one)
-  login [<lab link>] [--provider google|github]
+  login [<sign-in link>] [--provider google|github]
                                         log in through the browser (OAuth PKCE, redirect to 127.0.0.1:53682);
-                                        a lab link (device-access link prints it) is kept in the config dir
+                                        a sign-in link (device-access link prints it) is kept in the config dir
                                         for the later commands; with a second factor it asks the
                                         authenticator's code; the session is kept in this machine's store
-  login [<lab link>] --password [--email E]
+  login [<sign-in link>] --password [--email E]
                                         log in with an email and password: the email from --email or one line
                                         of stdin, then the password as one line of stdin (on a terminal it
                                         shows as typed: pipe it in to hide it), then the code as above
@@ -81,15 +81,15 @@ user (a person or an agent, on macOS, Linux or Windows):
                                         commands need a login with its code
   logout                                revoke the passes this machine got from the issuer, then delete them
                                         and that session from the store (Supabase Auth ends the session only
-                                        when its tokens expire); a kept lab link stays
+                                        when its tokens expire); a kept sign-in link stays
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: ask for a pass for this machine's own key (one per
                                         agent name, so the same name again replaces the kept pass); a pass
                                         comes back and becomes the default user, or the request waits for the
                                         owner's approval: its id on stdout, exit 1; then run it again. info
                                         and exec send the same request again once half the pass's life is gone
-issuer mode, a lab (without these and without a kept lab link: the local mode, the owner key on this machine):
-  DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co, which wins over a kept lab
+issuer mode, a group (without these and without a kept sign-in link: the local mode, the owner key on this machine):
+  DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co, which wins over a kept sign-in
                                         link; the issuer holds the owner key: init refuses, and add, enroll,
                                         remove, pass and revoke go through it
   DEVICE_ACCESS_ISSUER_KEY              the project's publishable key, sent as apikey; required with it

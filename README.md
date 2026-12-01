@@ -4,7 +4,9 @@ Run a command on a remote computer, as a person or an AI agent: `device-access e
 Linux, macOS or Windows on either side. No port to open and no server of ours: the device itself checks the sender's
 **pass**, a permission the owner signed (which devices, which kinds of order, until when).
 
-1. The owner sent you a **lab link** (where a lab's members sign in): [Lab member](#lab-member).
+**New here? [How it works in 2 minutes](docs/how-it-works.md)**: who is who, one command end to end, what is stored where.
+
+1. The owner sent you a **sign-in link** (where the owner's members sign in): [Member](#member).
 2. The devices are yours: [Owner](#owner).
 3. You are an AI agent (Claude Code, Codex) with a **bundle** (a pass and its key in one string, a secret like an API
    key): [Agent](#agent).
@@ -44,12 +46,12 @@ Below it is called `device-access`: run it as `./device-access` (`.\device-acces
 move it into a folder on your PATH. Every release: [Releases](https://github.com/litvak-daniil/agent-device-access/releases).
 What the sha256 check proves, and how to build the same bytes yourself: [`docs/release.md`](docs/release.md).
 
-## Lab member
+## Member
 
-The owner added your email and sent you the lab link.
+The owner added your email and sent you the sign-in link.
 
 1. Get `device-access` for your computer ([Download](#download)).
-2. `device-access login <lab link>` opens Google in your browser: sign in with the email the owner added. Once per
+2. `device-access login <sign-in link>` opens Google in your browser: sign in with the email the owner added. Once per
    computer: the link is kept.
 3. `device-access exec jetson-1 -- uname -a` runs `uname -a` on the device `jetson-1`, prints its output and exits
    with its exit code. The first time, it gets you a pass by the rule the owner set for you; the pass renews itself.
@@ -69,9 +71,9 @@ keeps it.
    device in a terminal, as a user who may `sudo` (on Windows, in PowerShell run as Administrator): it downloads
    `device-access`, checks its sha256 and installs the **node**, the background service that runs the orders. `add`
    waits until the device has joined and ends with `jetson-1 is ready`.
-2. A lab, people who sign in with Google: once, set up an **issuer**, your own Supabase project that hands out passes
+2. A group of people who sign in with Google: once, set up an **issuer**, your own Supabase project that hands out passes
    by a rule per person ([`docs/issuer.md`](docs/issuer.md)). Then, per person,
-   `device-access member add anna@example.com`, and send them the lab link that `device-access link` prints.
+   `device-access member add anna@example.com`, and send them the sign-in link that `device-access link` prints.
 3. One user or agent, without an issuer: `device-access pass claude --devices jetson-1 --days 1` prints a bundle.
    Whoever holds it runs `DEVICE_ACCESS_BUNDLE=<bundle> device-access exec jetson-1 -- uname -a`.
 4. Taking access back: `device-access revoke <jti>` (`pass` prints the jti, `status` shows it; devices refuse the
@@ -110,7 +112,7 @@ signs the answer. It needs only outbound TCP 443.
 
 1. [`docs/reference.md`](docs/reference.md): the quick start the tests run, every command, examples with their
    output, where everything lives, the known limits, what it has run on.
-2. [`docs/issuer.md`](docs/issuer.md): a lab with an issuer (members, the lab link, passes by rule, approval,
+2. [`docs/issuer.md`](docs/issuer.md): a group with an issuer (members, the sign-in link, passes by rule, approval,
    renewal); [`supabase/README.md`](supabase/README.md): setting the issuer up.
 3. [`docs/release.md`](docs/release.md): the release build, and how to check a binary.
 4. [`ARCHITECTURE.md`](ARCHITECTURE.md): each path step by step with the code that does it;

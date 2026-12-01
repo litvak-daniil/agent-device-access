@@ -65,7 +65,7 @@ type ownerMode interface {
 }
 
 // openOwner is the one place that chooses the owner's mode: e.iss is openIssuer's client, nil in the local mode (no
-// DEVICE_ACCESS_ISSUER and no kept lab link).
+// DEVICE_ACCESS_ISSUER and no kept sign-in link).
 func openOwner(e *env) *owner {
 	o := &owner{store: e.store, known: e.known, board: e.board, out: e.out, iss: e.iss}
 	if e.iss == nil {

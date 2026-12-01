@@ -95,7 +95,7 @@ func TestContract(t *testing.T) {
 			message      wire.OrderMessage
 			journaled    int
 		}{
-			{"S2", "host not in token", snd.message(snd.token(tokenOptions{hosts: []wire.HostEntry{{Name: "lab-pi-2", Key: node.nodeKey}}}), "echo", nil), 1},
+			{"S2", "host not in token", snd.message(snd.token(tokenOptions{hosts: []wire.HostEntry{{Name: "pi-2", Key: node.nodeKey}}}), "echo", nil), 1},
 			{"S2b", "host not in token", snd.message(snd.token(tokenOptions{hosts: []wire.HostEntry{{Name: nodeName, Key: other}}}), "echo", nil), 1},
 			{"S2k", "kind not in token", snd.message(snd.token(tokenOptions{kinds: []string{"echo"}}), "sleep", map[string]any{"seconds": 1}), 1},
 			{"S4", "token expired", snd.message(snd.token(tokenOptions{ttl: -10 * time.Second}), "echo", nil), 0},

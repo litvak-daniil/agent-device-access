@@ -16,8 +16,8 @@ a link names a file or a declaration that is not there. Contract sections are qu
 2. **User** (a person, Claude, Codex): its own Ed25519 seed and the pass that names its public key, together the
    bundle (`DEVICE_ACCESS_BUNDLE`, or the store item `sender:<name>`). A pass from the issuer also has its request in
    `renewal:<name>` and its key in `request-key[:<agent>]`, and every pass the issuer granted to this machine is listed
-   in `issuer-passes` until it expires, for `logout`; the login session is `issuer-session`, and the lab link
-   that names the issuer is the file `<config dir>/lab-link`.
+   in `issuer-passes` until it expires, for `logout`; the login session is `issuer-session`, and the sign-in link
+   that names the issuer is the file `<config dir>/sign-in-link`.
 3. **Device**: the node, a service of Linux (systemd), macOS (launchd) or Windows. `node.env` holds its name, the
    owner's public key, the gateways, the relays and the allowed kinds; the state directory holds its own key
    (`node-key.txt`), the answers given (`answers.jsonl`), the journal and the newest owner record. Where each is on
@@ -38,8 +38,8 @@ Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are der
 role and its function, `run<Command>` in cli/owner.go, cli/user.go or cli/device.go (`member` in cli/member.go). The
 device's commands (`run`, `join`, `check`, `uninstall`, `version`) run without opening anything else. Every other
 command first opens the store ([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the
-known devices and the issuer ([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the lab link `login`
-kept, [`cli.storedLabLink`](cli/lab.go), else nil, the local mode), so that a bad configuration is the error; then
+known devices and the issuer ([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the sign-in link `login`
+kept, [`cli.storedSignInLink`](cli/signin_link.go), else nil, the local mode), so that a bad configuration is the error; then
 its function runs with them ([`cli.openEnv`](cli/cli.go)). [`cli.openOwner`](cli/owner.go) is the one place that
 picks where the owner key lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the
 interface `ownerMode`.
@@ -127,10 +127,10 @@ interface `ownerMode`.
 
 ## Get a pass from the issuer
 
-1. **`login <lab link>`.** The link (`<project URL>#<publishable key>`) is kept as `<config dir>/lab-link`, unless
+1. **`login <sign-in link>`.** The link (`<project URL>#<publishable key>`) is kept as `<config dir>/sign-in-link`, unless
    `DEVICE_ACCESS_ISSUER` names another project. Google (the default) or GitHub through the browser (OAuth PKCE, the
    answer to `127.0.0.1:53682`), or email and password; when the account has a TOTP factor, its code; the session is
-   kept as `issuer-session`. [`cli.runLogin`](cli/user.go), [`cli.issuerFromLink`](cli/lab.go),
+   kept as `issuer-session`. [`cli.runLogin`](cli/user.go), [`cli.issuerFromLink`](cli/signin_link.go),
    [`cli.login`](cli/login.go), [`cli.loginPassword`](cli/login.go), [`issuer.secondFactor`](cli/mfa.go),
    [`cli.keepLogin`](cli/login.go).
 2. **`exec jetson-1 -- uname -a` with no pass naming jetson-1.** For a logged-in user without a pass, or whose pass
@@ -307,7 +307,7 @@ enforces it.
    (`no gateway took the owner record (...); ... run device-access revoke <jti> again`); the node stops when its
    configuration is missing or an answer cannot be written ([`node.loadConfig`](node/config.go),
    [`Node.commit`](node/node.go)). Nothing is skipped silently: a dropped event is logged with its reason.
-2. **Configuration is explicit.** Every setting is an environment variable, a flag or the lab link file `login` keeps,
+2. **Configuration is explicit.** Every setting is an environment variable, a flag or the sign-in link file `login` keeps,
    listed in [`docs/reference.md`](docs/reference.md), "Configuration, all explicit"; the node's are all required; whether the
    owner key is local or in the issuer is decided once, in [`cli.openOwner`](cli/owner.go).
 3. **Nothing in the middle is trusted.** Gateways and relays carry bytes. The device checks the owner's signature

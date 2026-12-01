@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	nodeName = "lab-pi-1"
+	nodeName = "pi-1"
 	// The suite runs the node's board loops on short intervals; join writes the production ones (300 s, 3600 s),
 	// which node/node_test.go TestEnvTextAndUnitText pins and the flow test on the VM runs.
 	ownerRecordEveryS = 1

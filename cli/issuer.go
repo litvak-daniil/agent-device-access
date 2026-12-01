@@ -17,8 +17,8 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The issuer mode, all explicit (docs/design/supabase-issuer.md §3.2): with DEVICE_ACCESS_ISSUER set, or else a lab
-// link kept by login (cli/lab.go), every owner signing goes through the issuer and the local owner key is never read;
+// The issuer mode, all explicit (docs/design/supabase-issuer.md §3.2): with DEVICE_ACCESS_ISSUER set, or else a sign-in
+// link kept by login (cli/signin_link.go), every owner signing goes through the issuer and the local owner key is never read;
 // with neither, the CLI is in the local mode and DEVICE_ACCESS_ISSUER_KEY is not read.
 const (
 	issuerEnv      = "DEVICE_ACCESS_ISSUER"       // the project URL, https://<ref>.supabase.co
@@ -41,7 +41,7 @@ type issuer struct {
 	base    string // the project URL without a trailing "/"
 	apiKey  string
 	source  string // where base and apiKey came from, for status and link
-	fromEnv bool   // from DEVICE_ACCESS_ISSUER and DEVICE_ACCESS_ISSUER_KEY, which win over a kept lab link
+	fromEnv bool   // from DEVICE_ACCESS_ISSUER and DEVICE_ACCESS_ISSUER_KEY, which win over a kept sign-in link
 	token   string // DEVICE_ACCESS_ISSUER_TOKEN; "" means the stored session
 	store   Store
 	http    *http.Client
@@ -53,16 +53,16 @@ func newIssuer(base, key, source string, fromEnv bool, store Store) *issuer {
 		http: wire.NoRedirectHTTP(issuerTimeout)}
 }
 
-// openIssuer is the issuer of DEVICE_ACCESS_ISSUER (which then needs DEVICE_ACCESS_ISSUER_KEY), else of the lab link
+// openIssuer is the issuer of DEVICE_ACCESS_ISSUER (which then needs DEVICE_ACCESS_ISSUER_KEY), else of the sign-in link
 // login kept, else nil: the local mode.
 func openIssuer(store Store) (*issuer, error) {
 	base := strings.TrimRight(os.Getenv(issuerEnv), "/")
 	if base == "" {
-		linkBase, linkKey, path, found, err := storedLabLink()
+		linkBase, linkKey, path, found, err := storedSignInLink()
 		if err != nil || !found {
 			return nil, err
 		}
-		return newIssuer(linkBase, linkKey, "the lab link in "+path, false, store), nil
+		return newIssuer(linkBase, linkKey, "the sign-in link in "+path, false, store), nil
 	}
 	if err := checkIssuerURL(base, issuerEnv); err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func isLoopback(host string) bool {
 
 // needIssuer is the error of a command that exists only in the issuer mode.
 func needIssuer(command string) error {
-	return fmt.Errorf("%s works only in the issuer mode: run device-access login <lab link> (the owner's device-access link prints it), or set %s to the project URL and %s to its publishable key",
+	return fmt.Errorf("%s works only in the issuer mode: run device-access login <sign-in link> (the owner's device-access link prints it), or set %s to the project URL and %s to its publishable key",
 		command, issuerEnv, issuerKeyEnv)
 }
 

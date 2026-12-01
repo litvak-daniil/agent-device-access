@@ -25,8 +25,8 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    `device-smoke.yml` updates and rolls back on each runner (S6, S7), and updates to a broken candidate on Linux and
    macOS (S8).
 
-3. Docs: the README starts with direct downloads for every OS from the latest release and three short paths (lab
-   member, owner, agent) and a short "Update a device"; the tested quick start and the examples moved to
+3. Docs: the README starts with direct downloads for every OS from the latest release and three short paths (member,
+   owner, agent) and a short "Update a device"; the tested quick start and the examples moved to
    docs/reference.md; CONTRACT.md, SKILL.md and docs/release.md no longer say Linux only.
 
 ## 0.7.0 (2026-12-01)
@@ -61,11 +61,11 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 
 ## 0.5.0 (2026-12-01)
 
-The lab flow (docs/issuer.md, design §3.11). The wire, the devices and the node are unchanged. Deploy order: the
+The member flow (docs/issuer.md, design §3.11). The wire, the devices and the node are unchanged. Deploy order: the
 migration `20261201120000_issuer_lab_members.sql`, then the function, then `supabase config push` with Google's client
 (supabase/README.md, "Updating a project of v0.4.0").
 
-1. The lab link: `login <lab link>` keeps `<project URL>#<publishable key>` in `<config dir>/lab-link`, and later
+1. The sign-in link: `login <sign-in link>` keeps `<project URL>#<publishable key>` in `<config dir>/sign-in-link`, and later
    commands need no variable; `DEVICE_ACCESS_ISSUER` and its key, when set, win. `link` prints the link; `status`
    says which issuer is in use and where it came from; `logout` keeps the link.
 2. `login` opens Google by default (`--provider github` and `--password` stay); `config.toml` turns Google on and
@@ -90,7 +90,7 @@ migration `20261201120000_issuer_lab_members.sql`, then the function, then `supa
 8. `request` that waits for the owner's approval exits 1 (it exited 0), the request id still on stdout.
 9. `info` and `exec` say on stderr that a device looks offline (its record older than 70 minutes) before they send the
    order and wait.
-10. Docs: README's Quick start installs on macOS and Linux and keeps a bundle with `use -`; the lab's three commands;
+10. Docs: README's Quick start installs on macOS and Linux and keeps a bundle with `use -`; the the member's three commands;
     the examples say which mode they show.
 11. Code only, no change of behaviour: the CLI's commands are one table, `commands` in `cli/cli.go` (name, role,
     function `run<Command>`), in place of three lists of names and a `switch` per role; `import` and `approve` check

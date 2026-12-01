@@ -41,14 +41,14 @@ func recordIssued(store Store, id identity) error {
 	return writeJSON(store, issuerPassesAccount, held)
 }
 
-// logout ends this machine's part in the lab (docs/issuer.md, "Logout"). Under the renewal lock it revokes every live
+// logout ends this machine's part in the group (docs/issuer.md, "Logout"). Under the renewal lock it revokes every live
 // pass this machine got from the issuer (heldPasses) with POST /revoke, as a user revokes their own, so that their
 // places under the cap of live passes per user are free at once; then it deletes those passes' items (deletePasses) and
 // the session login kept. A pass the issuer did not revoke (it is down, it erred, the users' share of the owner record
 // is full, or it had revoked that pass before and the list is over the users' share) is deleted here all the same, and
 // logout ends with an error naming its jti and until when it stays valid; a failed delete is added to that error, not
 // put in its place. The request keys stay: they hold no pass, and a request that waits for the owner's approval still
-// gets its pass for the same key. Supabase Auth keeps the session valid until its tokens expire; a kept lab link
+// gets its pass for the same key. Supabase Auth keeps the session valid until its tokens expire; a kept sign-in link
 // stays, so that login works again without it.
 func logout(store Store, iss *issuer, out *output) error {
 	unlock, err := lockRenewal(runOutLockPatience)
@@ -90,7 +90,7 @@ func logout(store Store, iss *issuer, out *output) error {
 	}
 	out.say("deleted the issuer session from %s (Supabase Auth ends it only when its tokens expire)", store.Where())
 	if iss != nil && !iss.fromEnv {
-		out.say("the lab link stays (%s): device-access login logs in again; delete that file to forget the lab", iss.source)
+		out.say("the sign-in link stays (%s): device-access login logs in again; delete that file to forget the group", iss.source)
 	}
 	return notRevoked
 }

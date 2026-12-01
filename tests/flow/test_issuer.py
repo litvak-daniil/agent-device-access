@@ -200,8 +200,8 @@ def issuer_setup() -> IssuerSetup:
 
 
 def is_loopback_http(url: str) -> bool:
-    """http:// on the loopback, a local Supabase (`supabase start`): the CLI takes it as cli/lab.go checkIssuerURL
-    does."""
+    """http:// on the loopback, a local Supabase (`supabase start`): the CLI takes it as checkIssuerURL in
+    cli/signin_link.go does."""
     parts = urllib.parse.urlsplit(url)
     return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
 

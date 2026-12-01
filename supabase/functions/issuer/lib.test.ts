@@ -212,7 +212,7 @@ test("readConfig names the first missing or malformed setting", () => {
 test("subBaseFromEmail: the email's local part as a rule's sub, lowercase letters, digits and single -", async () => {
   const { subBaseFromEmail, SUB_BASE_MAX } = await import("./lib.ts");
   assert.equal(subBaseFromEmail("Anna@example.com"), "anna");
-  assert.equal(subBaseFromEmail("dora.lee+lab@example.com"), "dora-lee-lab");
+  assert.equal(subBaseFromEmail("dora.lee+team@example.com"), "dora-lee-team");
   assert.equal(subBaseFromEmail("--x__y--@example.com"), "x-y");
   assert.equal(subBaseFromEmail("@@example.com".slice(1)), "member", "nothing left of the local part");
   assert.equal(subBaseFromEmail("é@example.com"), "member");

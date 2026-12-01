@@ -1,7 +1,7 @@
 # The pass issuer on Supabase
 
 One Supabase project holds the owner key and issues passes by the owner's rules
-([`docs/design/supabase-issuer.md`](../docs/design/supabase-issuer.md)); how a lab uses it:
+([`docs/design/supabase-issuer.md`](../docs/design/supabase-issuer.md)); how a group uses it:
 [`docs/issuer.md`](../docs/issuer.md). What is here:
 
 1. [`migrations/`](migrations), applied in name order: [`20261128215654_issuer.sql`](migrations/20261128215654_issuer.sql)
@@ -28,7 +28,7 @@ shows what it changes and asks before writing. The Mac's state is imported befor
 
 1. Create the project: <https://supabase.com/dashboard>, New project, free plan. Turn on a second factor for the
    Supabase account: whoever controls the project can sign any pass. In Project Settings, API Keys, check that a
-   publishable key and a secret key named `default` exist (the function reads the secret one; the lab link carries the
+   publishable key and a secret key named `default` exist (the function reads the secret one; the sign-in link carries the
    publishable one).
 2. Link the repository to it: `supabase login`, then `supabase link --project-ref <ref>` (the ref is in the project
    URL, `https://<ref>.supabase.co`).
@@ -62,7 +62,7 @@ shows what it changes and asks before writing. The Mac's state is imported befor
 6. Deploy the function: `supabase functions deploy issuer`.
 7. Create the owner: Authentication, Users, Add user, Create new user, with his email, a password and Auto Confirm User.
    Copy his id (a uuid) for step 8's `ISSUER_ADMINS`. He signs in with Google under that email, or with
-   `login --password`. A second factor is optional ([`docs/issuer.md`](../docs/issuer.md), "Owner, once per lab" 3):
+   `login --password`. A second factor is optional ([`docs/issuer.md`](../docs/issuer.md), "Owner, once per group" 3):
    once he enrolls one, the issuer takes his commands only from a session that used it. If he enrolls one, do it before
    anyone else could learn his password: while a user has no verified factor, Auth lets any session of his enroll one,
    which would lock him out of his own commands until the factor is deleted in the dashboard (Authentication, Users);
@@ -79,7 +79,7 @@ shows what it changes and asks before writing. The Mac's state is imported befor
    `"$(security find-generic-password -s device-access -a owner-key -w)"`. `--yes` is needed because the pipe takes
    stdin, so the CLI cannot ask. Check with `supabase secrets list` (names and digests only).
 9. Moving an owner key that already signed records (the real Jetson), before the first member: on the owner's Mac,
-   logged in (`device-access login <lab link>`, the link being `https://<ref>.supabase.co#<publishable key>`),
+   logged in (`device-access login <sign-in link>`, the link being `https://<ref>.supabase.co#<publishable key>`),
    `device-access import`. It sends the Mac's `revocations` (the last owner record: `rev_seq`, `timestamp_us`, the
    revoked passes) and its `passes` (every pass the Mac granted), never the owner key. The issuer then lists the
    Mac's revoked passes, continues above the Mac's last timestamp, and keeps the Mac's granted passes as imported
@@ -116,7 +116,7 @@ before and after), signed invite, device added or removed, member added or remov
 (Table Editor); the function logs one line per call (Edge Functions, issuer, Logs) with the caller's id and `aal`,
 without secrets, tokens, passes or emails.
 
-### Updating a project of v0.4.0 to the lab flow
+### Updating a project of v0.4.0 to the member flow
 
 In this order; between the steps everything that worked keeps working:
 
