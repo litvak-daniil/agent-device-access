@@ -1,7 +1,7 @@
-"""The pass issuer on Supabase, live (docs/design/supabase-issuer.md): the owner logs in with a second factor and adds a
-device through the issuer, users make their own keys and get passes by the owner's rule or his approval, a user revokes
-his own pass and the device refuses it, the owner imports the Mac's ledger and revokes a pass of it, and the issuer's
-audit holds every step and no secret.
+"""The pass issuer on Supabase, live (docs/design/supabase-issuer.md): the owner's commands work without a second factor
+and need it once he enrolled one, the owner adds a device through the issuer, users make their own keys and get passes
+by the owner's rule or his approval, a user revokes his own pass and the device refuses it, the owner imports the Mac's
+ledger and revokes a pass of it, and the issuer's audit holds every step and no secret.
 
 Stand: the Supabase test project set up by supabase/README.md (the migrations, the function `issuer` with a test
 OWNER_SEED, ISSUER_ADMINS naming the admin below, PKARR_GATEWAYS the public gateways of wire/public.go, TOTP on as
@@ -39,12 +39,15 @@ Declared before the first run (2026-11-28); I6 and I7 extended before run 3 (202
       the public key of A's store item request-key, A's user id, the rule's sub and K; neither that row nor its grant
       row (via rule) has a field named like a seed or holds A's seed; then 10 of 10 `exec device-access-test --
       echo ok-<i>` exit 0 and print ok-<i>.
-  I3  A's `request --kinds info,exec --days 5` (over max_days) exits 0 with a pending request id; the owner's `approve`
+  I3  A's `request --kinds info,exec --days 5` (over max_days) exits 1 (from 2026-12-01; 0 before) with a pending
+      request id on stdout; the owner's `approve`
       lists it with A's email; `approve <id>` exits 0; the same request again exits 0 with a pass whose exp is now +
       5 days (120 s either way) and whose grant row says via approval of that id; the approval is then used up: the
-      same request a third time gets no pass (a new pending id), A holds only the passes of I2 and I3, one grant row
-      names the id, the request is `used`, and the owner's `approve <id>` again is refused 404 "no pending request".
-  I4  B (no rule): `request device-access-test` exits 0 with a pending request id; the owner's `approve <id>` exits 1
+      same request a third time gets no pass (exit 1, a new pending id), A holds only the passes of I2 and I3, one
+      grant row names the id, the request is `used`, and the owner's `approve <id>` again is refused 404 "no pending
+      request".
+  I4  B (no rule): `request device-access-test` exits 1 (from 2026-12-01; 0 before) with a pending request id on
+      stdout; the owner's `approve <id>` exits 1
       with the issuer's 409 "the requester has no rule"; the request stays pending and B holds no pass.
   I5  The owner's `pass ci-agent --devices device-access-test --kinds info --days 1` exits 0 with a jti; A's `revoke
       <that jti>` exits 1 with the issuer's 404 "<jti> is not a pass of yours"; the pass is not revoked and no revoke
@@ -58,17 +61,21 @@ Declared before the first run (2026-11-28); I6 and I7 extended before run 3 (202
   I7  The audit rows of this run (ids above the largest before it, users admin, A and B) hold grant (I2 via rule, I3
       via approval, ci-agent via owner), pending (I3, I4), approve (I3), revoke and publish (I6; I9 with by_owner
       true), import (I9: applied false, rev_seq 0, timestamp_us 1, revoked_stored 0, passes_stored 1), sign_invite and
-      device (I1) and refuse (I8 403 second factor on /requests, I3's second approval 404, I4 409, I5 404, I9 A's
-      404); no row has a field named like a seed, a token or a pass (except passes_stored, issuer_import's count), a
-      signed blob (a pass or an access token), or the text of any secret the test holds (a TOTP code aside: the
-      issuer never receives one, and six digits match inside timestamps by chance).
+      device (I1) and refuse (I8 403 second factor on /requests after the factor, I3's second approval 404, I4 409, I5
+      404, I9 A's 404); no row has a field named like a seed, a token or a pass (except passes_stored,
+      issuer_import's count), a signed blob (a pass or an access token), or the text of any secret the test holds (a
+      TOTP code aside: the issuer never receives one, and six digits match inside timestamps by chance).
 
-Declared before run 3 (2026-11-29); I8 extended before run 5 (2026-11-29):
-  I8  The admin's aal1 session (the test's password grant) as DEVICE_ACCESS_ISSUER_TOKEN: `approve` exits 1 with the
-      issuer's 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in again"; the
+Declared before run 3 (2026-11-29); I8 extended before run 5 (2026-11-29); its two approves with an aal1 session
+changed on 2026-12-01 with the factor rule of design §3.11 (optional, enforced once enrolled), before any run of it:
+  I8  The admin's aal1 session (the test's password grant, the admin without any factor) as
+      DEVICE_ACCESS_ISSUER_TOKEN: `approve` exits 0 (until 2026-12-01 it was refused 403); the
       owner's `login --password --email <admin>`, the password on stdin, exits 0 and stores an aal1 session (no
       factor yet); `mfa enroll` exits 0: it printed an otpauth URI of SHA1, 6 digits and 30 s naming the secret it
-      printed next, and took the RFC 6238 code of that secret; `login --password --email <admin>` again, with the
+      printed next, and took the RFC 6238 code of that secret; a new aal1 session of the admin (the test's password
+      grant again: Auth ended the first one at the verification) as DEVICE_ACCESS_ISSUER_TOKEN: `approve` exits 1 with
+      the issuer's 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
+      `login --password --email <admin>` again, with the
       password and the code of a later 30 s step on stdin, exits 0 and stores a session whose access token's payload
       has aal "aal2" and sub the admin's id; (run 5 on) that stored session is made to look expired (its expires_at
       in the owner's file store rewritten to an hour ago) and the owner's `approve`, sent through a loopback relay
@@ -612,7 +619,7 @@ def prepare(
     cleanup.callback(project.delete_factors, admin.user_id)
     last = project.select("audit", "select=id&order=id.desc&limit=1")
     audit_after: int = last[0]["id"] if last else 0
-    i8_owner_login(t, scrub, setup, admin)
+    i8_owner_login(t, scrub, setup, project, admin)
     tag = secrets.token_hex(4)
     a = new_user(project, scrub, cleanup, workdir, "a", tag)
     b = new_user(project, scrub, cleanup, workdir, "b", tag)
@@ -656,31 +663,37 @@ def remove_rule(project: Project, user_id: str) -> None:
         raise RuntimeError(f"the rules row of {user_id} is still there after its delete")
 
 
-def i8_owner_login(t: Transcript, scrub: Scrubber, setup: IssuerSetup, admin: Session) -> None:
-    """The refusal of the aal1 session comes first: once a factor is verified, Auth ends the user's aal1 sessions
-    (internal/api/mfa.go verifyTOTPFactor, InvalidateSessionsWithAALLessThan)."""
-    aal1_token = {"DEVICE_ACCESS_ISSUER_TOKEN": admin.access_token}
-    aal1 = t.device_access("approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env=aal1_token)
-    refused = aal1.returncode == 1 and f"the issuer answered 403 to GET /requests: {SECOND_FACTOR}" in aal1.stderr
+def i8_owner_login(t: Transcript, scrub: Scrubber, setup: IssuerSetup, project: Project, admin: Session) -> None:
+    """The admin's aal1 session works while he has no factor. Once his factor is verified, Auth ends his aal1 sessions
+    (internal/api/mfa.go verifyTOTPFactor, InvalidateSessionsWithAALLessThan), so the refusal takes a new one."""
+    no_factor = t.device_access(
+        "approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": admin.access_token}
+    )
     first = owner_login(t, setup, f"{setup.admin_password}\n")
     first_session = stored_session(t, scrub) if first.returncode == 0 else "-"
     enrolled = enroll_factor(t, scrub)
+    with_factor = project.password_grant(setup.admin_email, setup.admin_password, "admin with a factor")
+    aal1 = t.device_access(
+        "approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": with_factor.access_token}
+    )
+    refused = aal1.returncode == 1 and f"the issuer answered 403 to GET /requests: {SECOND_FACTOR}" in aal1.stderr
     code_time = typing_step(enrolled.step) * TOTP_STEP_S
     code = scrub.hide_code("code typed into the second login", totp(enrolled.key, code_time))
     second = owner_login(t, setup, f"{setup.admin_password}\n{code}\n")
     second_session = stored_session(t, scrub) if second.returncode == 0 else "-"
     refresh = refresh_expired_session(t, scrub, setup)
-    ok = refused and first.returncode == 0 and first_session == f"aal1 of {admin.user_id}"
-    ok = ok and enrolled.done.returncode == 0 and enrolled.uri_names_the_secret
+    ok = no_factor.returncode == 0 and first.returncode == 0 and first_session == f"aal1 of {admin.user_id}"
+    ok = ok and enrolled.done.returncode == 0 and enrolled.uri_names_the_secret and refused
     ok = ok and second.returncode == 0 and second_session == f"aal2 of {admin.user_id}"
     ok = ok and refresh.listed.returncode == 0 and refresh.refreshes == [RelayedCall("POST", REFRESH_PATH, 200)]
     ok = ok and refresh.session == f"aal2 of {admin.user_id}" and refresh.renewed
     t.record(
         "I8",
         ok,
-        f"approve with the aal1 session exit {aal1.returncode}, refused 403 second factor: {refused}; login exit "
-        f"{first.returncode}, stored session {first_session}; mfa enroll exit {enrolled.done.returncode}, otpauth URI "
-        f"of SHA1, 6 digits, 30 s naming the printed secret: {enrolled.uri_names_the_secret}; login with a code of a "
+        f"approve with the aal1 session and no factor exit {no_factor.returncode}; login exit {first.returncode}, "
+        f"stored session {first_session}; mfa enroll exit {enrolled.done.returncode}, otpauth URI of SHA1, 6 digits, "
+        f"30 s naming the printed secret: {enrolled.uri_names_the_secret}; approve with a new aal1 session exit "
+        f"{aal1.returncode}, refused 403 second factor: {refused}; login with a code of a "
         f"later step exit {second.returncode}, stored session {second_session}; approve with the stored session "
         f"made to look expired exit {refresh.listed.returncode}, refresh grants relayed {refresh.refreshes}, stored "
         f"session {refresh.session}, another access token and expires_at in the future: {refresh.renewed}",
@@ -963,7 +976,7 @@ def i3_approval(run: IssuerRun) -> None:
     asked = run.as_user(a, *ask)
     request_id = asked.stdout.strip()
     run.request_ids["I3"] = request_id
-    pending = asked.returncode == 0 and is_request_id(request_id) and "waiting for the owner's approval" in asked.stderr
+    pending = asked.returncode == 1 and is_request_id(request_id) and "waiting for the owner's approval" in asked.stderr
     listed = run.owner("approve")
     shown = f"{request_id}  {a.email}  devices {DEVICE}  kinds exec,info  days {OVER_RULE_DAYS}  agent -  since "
     in_list = listed.returncode == 0 and any(line.startswith(shown) for line in listed.stdout.splitlines())
@@ -977,7 +990,7 @@ def i3_approval(run: IssuerRun) -> None:
     exp_ok = len(rows) == 1 and abs(rows[0]["exp"] - (sent_at + OVER_RULE_DAYS * DAY_S)) <= EXP_SLACK_S
     third = run.as_user(a, *ask)
     new_id = third.stdout.strip()
-    no_second_pass = third.returncode == 0 and is_request_id(new_id) and new_id != request_id
+    no_second_pass = third.returncode == 1 and is_request_id(new_id) and new_id != request_id
     re_approved = run.owner("approve", request_id)
     not_pending = f"the issuer answered 404 to POST /approve: no pending request {request_id}"
     refused = re_approved.returncode == 1 and not_pending in re_approved.stderr
@@ -1013,7 +1026,7 @@ def i4_no_rule(run: IssuerRun) -> None:
     refused = approved.returncode == 1 and f"the issuer answered 409 to POST /approve: {NO_RULE}" in approved.stderr
     status = run.project.select("requests", f"select=status&id=eq.{request_id}")
     b_passes = run.pass_rows(f"user_id=eq.{b.user_id}")
-    ok = asked.returncode == 0 and is_request_id(request_id) and refused
+    ok = asked.returncode == 1 and is_request_id(request_id) and refused
     ok = ok and status == [{"status": "pending"}] and b_passes == []
     run.t.record(
         "I4",

@@ -42,7 +42,7 @@ var (
 	loginPort = 53682
 	// openBrowser shows the URL in the user's browser; tests put a browser of their own here.
 	openBrowser    = openInBrowser
-	loginProviders = map[string]bool{"github": true, "google": true}
+	loginProviders = map[string]bool{"google": true, "github": true}
 )
 
 // login opens the provider's login in the browser, waits for the redirect on 127.0.0.1, exchanges the code with this
@@ -288,11 +288,15 @@ func openInBrowser(target string) error {
 	return nil
 }
 
-// logout deletes the session login kept on this machine; it does not end the session at Supabase Auth.
-func logout(store Store, out *output) error {
+// logout deletes the session login kept on this machine; it does not end the session at Supabase Auth, where its
+// tokens stay valid until they expire. A kept lab link stays, so that login works again without it.
+func logout(store Store, iss *issuer, out *output) error {
 	if err := store.Delete(issuerSessionAccount); err != nil {
 		return err
 	}
-	out.say("deleted the issuer session from %s", store.Where())
+	out.say("deleted the issuer session from %s (Supabase Auth ends it only when its tokens expire)", store.Where())
+	if iss != nil && !iss.fromEnv {
+		out.say("the lab link stays (%s): device-access login logs in again; delete that file to forget the lab", iss.source)
+	}
 	return nil
 }

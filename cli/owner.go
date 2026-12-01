@@ -41,6 +41,7 @@ type owner struct {
 	board *board
 	out   *output
 	mode  ownerMode
+	iss   *issuer // nil in the local mode; member, link and devices read the issuer through it
 }
 
 // ownerMode is what the owner's commands do differently where the owner key lives: on this machine (localMode,
@@ -62,12 +63,14 @@ type ownerMode interface {
 	importLedger() error
 	// approve is the command approve: the issuer mode only.
 	approve(id string) error
+	// removeDevice takes the device off the list passes are signed for; pinned: this machine's known_devices has it.
+	removeDevice(device string, pinned bool) error
 }
 
-// openOwner is the one place that chooses the owner's mode: iss is openIssuer's client, nil when DEVICE_ACCESS_ISSUER
-// is unset.
+// openOwner is the one place that chooses the owner's mode: iss is openIssuer's client, nil in the local mode (no
+// DEVICE_ACCESS_ISSUER and no kept lab link).
 func openOwner(store Store, known knownDevices, b *board, out *output, iss *issuer) *owner {
-	o := &owner{store: store, known: known, board: b, out: out}
+	o := &owner{store: store, known: known, board: b, out: out, iss: iss}
 	if iss == nil {
 		o.mode = &localMode{store: store, known: known, board: b, out: out}
 	} else {
@@ -98,7 +101,23 @@ func runOwner(o *owner, command string, args []string) error {
 		}
 		return o.revoke(jti)
 	case "devices":
+		if len(args) != 0 {
+			return errUsage
+		}
 		return o.devices()
+	case "remove":
+		device, rest, err := positional(args, flag.NewFlagSet("remove", flag.ContinueOnError))
+		if err != nil || len(rest) > 0 {
+			return errUsage
+		}
+		return o.remove(device)
+	case "member":
+		return runMember(o.iss, args, o.out)
+	case "link":
+		if len(args) != 0 {
+			return errUsage
+		}
+		return printLink(o.iss, o.out)
 	case "import":
 		if len(args) != 0 {
 			return errUsage
@@ -241,8 +260,12 @@ func (o *owner) add(opts addOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s joined and is pinned (node key %s), but %w", opts.device, record.DeviceKey, err)
 	}
-	o.out.say("%s is ready: node key %s, node %s, relays %s; give it to a user with: device-access pass <user> --devices %s",
-		opts.device, record.DeviceKey, device.NodeVersion, strings.Join(device.Relays, ","), opts.device)
+	next := "give it to a user with: device-access pass <user> --devices " + opts.device
+	if o.iss != nil {
+		next = "a member whose rule covers every device reaches it now: device-access exec " + opts.device + " -- uname -a"
+	}
+	o.out.say("%s is ready: node key %s, node %s, relays %s; %s",
+		opts.device, record.DeviceKey, device.NodeVersion, strings.Join(device.Relays, ","), next)
 	return nil
 }
 
@@ -445,8 +468,47 @@ func (o *owner) revoke(jti string) error {
 	return o.mode.revoke(jti)
 }
 
-// devices lists the enrolled devices with their board records.
+// remove takes a device off the list passes are signed for: the issuer's in the issuer mode, and this machine's
+// known_devices. The device itself keeps running, and a pass granted before keeps working on it until it expires.
+func (o *owner) remove(device string) error {
+	if !wire.NamePattern.MatchString(device) {
+		return fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", device)
+	}
+	pins, err := o.known.pinned()
+	if err != nil {
+		return err
+	}
+	_, pinned := pins[device]
+	if err := o.mode.removeDevice(device, pinned); err != nil {
+		return err
+	}
+	from := "the issuer's list"
+	if o.iss == nil {
+		from = o.known.path
+	}
+	if pinned {
+		if err := o.known.unpin(device); err != nil {
+			return fmt.Errorf("%s is off %s, but %w", device, from, err)
+		}
+		if o.iss != nil {
+			from += " and " + o.known.path
+		}
+	}
+	o.out.say("removed %s from %s: no new pass names it. A pass granted before still names it and works on it until it expires (device-access revoke <jti> ends one sooner); the device keeps running until sudo device-access uninstall runs on it",
+		device, from)
+	return nil
+}
+
+// devices lists the devices with their board records: in the issuer mode the ones the caller's rule covers as the
+// issuer holds them (GET /me; every one for the owner), in the local mode the ones enrolled on this machine.
 func (o *owner) devices() error {
+	if o.iss != nil {
+		return o.issuerDevices()
+	}
+	return o.localDevices()
+}
+
+func (o *owner) localDevices() error {
 	pins, err := o.known.pinned()
 	if err != nil {
 		return err
@@ -456,6 +518,25 @@ func (o *owner) devices() error {
 	}
 	for _, name := range sortedKeys(pins) {
 		o.out.print(fmt.Sprintf("%s  node key %s  %s", name, pins[name], deviceState(o.board, pins[name])))
+	}
+	return nil
+}
+
+func (o *owner) issuerDevices() error {
+	me, err := o.iss.me()
+	if errors.Is(err, errNoMe) {
+		o.out.say("device-access: %v; these are the devices enrolled on this machine", err)
+		return o.localDevices()
+	}
+	if err != nil {
+		return err
+	}
+	if len(me.Registered) == 0 {
+		o.out.print(fmt.Sprintf("no device in the issuer %s that your rule covers", o.iss.base))
+	}
+	for _, device := range me.Registered {
+		name, key := withoutControls(device.Name), withoutControls(device.NodeKey)
+		o.out.print(fmt.Sprintf("%s  node key %s  %s", name, key, deviceState(o.board, device.NodeKey)))
 	}
 	return nil
 }

@@ -86,6 +86,19 @@ type (
 		Revoked     map[string]int64 `json:"revoked"`
 		Passes      map[string]int64 `json:"passes"`
 	}
+	contractMember struct {
+		Email         string   `json:"email"`
+		Devices       []string `json:"devices"`
+		Kinds         []string `json:"kinds"`
+		MaxDays       int      `json:"max_days"`
+		MayAddDevices bool     `json:"may_add_devices"`
+	}
+	contractEmail struct {
+		Email string `json:"email"`
+	}
+	contractName struct {
+		Name string `json:"name"`
+	}
 )
 
 // testEscape is an OSC 52 sequence, which would write to the terminal's clipboard.
@@ -166,6 +179,17 @@ type fakeIssuer struct {
 	// after that field does; false, the default, answers as one deployed before it.
 	sendVia  bool
 	otherVia string // when set with sendVia, the via of a user's granted pass instead: a value this CLI does not know
+
+	// The lab flow (design §3.11). admin: the caller is the owner (true unless a test plays a member); rule: the caller's
+	// rule, which grants a user's POST /pass inside it and which GET /me answers (nil: no rule).
+	admin          bool
+	rule           *ruleAnswer
+	members        map[string]contractMember // by email, POST /member-add
+	memberRequests []contractMember
+	liveOfMember   []string // the jtis POST /member-remove revokes
+	removed        []string // the devices POST /device-remove took off
+	// withoutLabRoutes: the function of v0.4.0, which answers 404 to the routes the lab flow added.
+	withoutLabRoutes bool
 }
 
 // newIssuerTest makes a machine of the test's own (a file store and the config in a temp dir, a fake gateway) in
@@ -185,7 +209,7 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	f := &fakeIssuer{
 		t: t, owner: owner, gateway: gateway, pendingReqs: map[string]contractPass{}, approved: map[string]contractPass{},
 		devices: map[string]string{}, joined: map[string]string{}, revokeStatus: http.StatusOK,
-		aal: "aal1", totpCode: testTOTPCode, challenges: map[string]string{},
+		aal: "aal1", totpCode: testTOTPCode, challenges: map[string]string{}, admin: true, members: map[string]contractMember{},
 	}
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
@@ -235,6 +259,10 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnauthorized, map[string]any{"msg": "Invalid JWT"})
 		return
 	}
+	if f.withoutLabRoutes && slices.Contains([]string{"/me", "/members", "/member-add", "/member-remove", "/device-remove"}, route) {
+		reply(w, http.StatusNotFound, map[string]any{"error": "no route " + route + "; the routes are /owner-key /pass ..."})
+		return
+	}
 	switch r.Method + " " + route {
 	case "GET /owner-key":
 		reply(w, http.StatusOK, map[string]any{"owner_key": wire.B64(f.owner.Public().(ed25519.PublicKey))})
@@ -270,7 +298,26 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, f.revokeStatus, answer)
 		}
 	case "POST /sign-invite":
+		if f.adderRefused(w, route) {
+			return
+		}
 		f.signInvite(w, r)
+	case "GET /me":
+		f.me(w)
+	case "GET /members", "POST /member-add", "POST /member-remove":
+		f.member(w, r, route)
+	case "POST /device-remove":
+		var body contractName
+		if f.adderRefused(w, route) || !decode(f.t, w, r, &body) {
+			return
+		}
+		if _, ok := f.devices[body.Name]; !ok {
+			reply(w, http.StatusNotFound, map[string]any{"error": "no device " + body.Name + " is registered"})
+			return
+		}
+		delete(f.devices, body.Name)
+		f.removed = append(f.removed, body.Name)
+		reply(w, http.StatusOK, map[string]any{"removed": body.Name})
 	case "POST /import":
 		var body contractImport
 		if decode(f.t, w, r, &body) {
@@ -280,7 +327,7 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case "POST /devices":
 		var body contractDevice
-		if decode(f.t, w, r, &body) {
+		if !f.adderRefused(w, route) && decode(f.t, w, r, &body) {
 			if f.devicesStatus != 0 {
 				reply(w, f.devicesStatus, map[string]any{"error": "database is down"})
 				return
@@ -451,11 +498,14 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.passStatus, map[string]any{"message": "the function is not available"})
 		return
 	}
+	if isAllDevices(body.Devices) { // every device registered now, by name
+		body.Devices = sortedKeys(f.devices)
+	}
 	var sub, via string
 	switch {
 	case body.Sub != nil && f.tamper != "escapes":
 		sub, via = *body.Sub, "owner"
-	case body.Sub == nil && f.grantAtOnce:
+	case body.Sub == nil && (f.grantAtOnce || f.insideRule(body)):
 		sub, via = f.userSub(body), "rule"
 	case body.Sub == nil && f.useApproval(body):
 		sub, via = f.userSub(body), "approval"
@@ -506,6 +556,96 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reply(w, http.StatusOK, answer)
+}
+
+// insideRule: the caller's rule covers every device and kind of the request, for at most its days.
+func (f *fakeIssuer) insideRule(body contractPass) bool {
+	if f.rule == nil || body.Days > f.rule.MaxDays {
+		return false
+	}
+	for _, device := range body.Devices {
+		if !f.rule.covers(device) {
+			return false
+		}
+	}
+	for _, kind := range body.Kinds {
+		if !slices.Contains(f.rule.Kinds, kind) {
+			return false
+		}
+	}
+	return true
+}
+
+// adderRefused answers 403 to a caller who is neither the owner nor a member who may add devices (requireAdder).
+func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
+	if f.admin || (f.rule != nil && f.rule.MayAddDevices) {
+		return false
+	}
+	reply(w, http.StatusForbidden, map[string]any{"error": route + " is for the owner and for the members who may add devices"})
+	return true
+}
+
+// me is GET /me: the caller's rule and the registered devices it covers (every one for the owner).
+func (f *fakeIssuer) me(w http.ResponseWriter) {
+	registered := []map[string]string{}
+	for _, name := range sortedKeys(f.devices) {
+		if f.admin || (f.rule != nil && f.rule.covers(name)) {
+			registered = append(registered, map[string]string{"name": name, "node_key": f.devices[name]})
+		}
+	}
+	reply(w, http.StatusOK, map[string]any{"email": testEmail, "admin": f.admin, "rule": f.rule, "registered": registered})
+}
+
+// member is GET /members, POST /member-add and POST /member-remove, for the owner only.
+func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string) {
+	if !f.admin {
+		reply(w, http.StatusForbidden, map[string]any{"error": route + " is for the owner (ISSUER_ADMINS) only"})
+		return
+	}
+	switch route {
+	case "/members":
+		rows := []map[string]any{}
+		emails := make([]string, 0, len(f.members))
+		for email := range f.members {
+			emails = append(emails, email)
+		}
+		sort.Strings(emails)
+		for _, email := range emails {
+			m := f.members[email]
+			rows = append(rows, map[string]any{"email": email, "sub": strings.Split(email, "@")[0], "devices": m.Devices,
+				"kinds": m.Kinds, "max_days": m.MaxDays, "may_add_devices": m.MayAddDevices})
+		}
+		reply(w, http.StatusOK, map[string]any{"members": rows})
+	case "/member-add":
+		var body contractMember
+		if !decode(f.t, w, r, &body) {
+			return
+		}
+		f.memberRequests = append(f.memberRequests, body)
+		_, existed := f.members[body.Email]
+		f.members[body.Email] = body
+		outcome := "added"
+		if existed {
+			outcome = "updated"
+		}
+		reply(w, http.StatusOK, map[string]any{"email": body.Email, "user_id": fakeUUID(7), "user_created": !existed, "rule": outcome,
+			"sub": strings.Split(body.Email, "@")[0], "devices": body.Devices, "kinds": body.Kinds, "max_days": body.MaxDays,
+			"may_add_devices": body.MayAddDevices})
+	case "/member-remove":
+		var body contractEmail
+		if !decode(f.t, w, r, &body) {
+			return
+		}
+		_, existed := f.members[body.Email]
+		delete(f.members, body.Email)
+		answer := map[string]any{"email": body.Email, "rule_deleted": existed, "revoked": f.liveOfMember}
+		if len(f.liveOfMember) > 0 {
+			answer["rev_seq"], answer["timestamp_us"] = 4, 1795187811500247
+			answer["results"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""}}
+			answer["read_back"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "timestamp_us": 1795187811500247}}
+		}
+		reply(w, http.StatusOK, answer)
+	}
 }
 
 // userSub is the name in a user's pass: the rule's sub, "anna" unless renamedSub, and "_<agent>" when one is named.
@@ -594,13 +734,18 @@ func (f *fakeIssuer) signInvite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeIssuer) publish(key ed25519.PrivateKey, entries []string) {
+	f.publishAt(key, entries, time.Now())
+}
+
+// publishAt puts a record on the fake gateway with the timestamp at: a record published then.
+func (f *fakeIssuer) publishAt(key ed25519.PrivateKey, entries []string, at time.Time) {
 	pub := key.Public().(ed25519.PublicKey)
 	v, err := pkarr.BuildRecord(pub, entries)
 	if err != nil {
 		f.t.Error(err)
 		return
 	}
-	packet, err := pkarr.Sign(key, uint64(time.Now().UnixMicro()), v)
+	packet, err := pkarr.Sign(key, uint64(at.UnixMicro()), v)
 	if err != nil {
 		f.t.Error(err)
 		return
@@ -804,7 +949,7 @@ func TestARequestOutsideTheRuleWaitsForApprovalThenGetsThePassForTheSameKey(t *t
 	f.with(func() { f.devices["jetson-1"], f.devices["pi-2"] = nodeA, nodeB })
 	args := []string{"request", "jetson-1,pi-2", "--kinds", "info,exec", "--days", "3", "--agent", "claude"}
 	code, stdout, stderr := runMain(args...)
-	if code != 0 || stdout != "req-1\n" || !strings.Contains(stderr, "waiting for the owner's approval: ask the owner to run device-access approve req-1, then run this request again") {
+	if code != 1 || stdout != "req-1\n" || !strings.Contains(stderr, "device-access: waiting for the owner's approval: ask the owner to run device-access approve req-1, then run this request again") {
 		t.Fatalf("request exit %d: %q %s", code, stdout, stderr)
 	}
 	seed, found, err := store.Read(requestKeyAccount("claude"))
@@ -1022,7 +1167,7 @@ func TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes(t *testing.T) {
 	f.with(func() { f.tamper, f.devices["jetson-1"] = "escapes", randomKey() })
 	shown := "]52;c;aGVsbG8="
 	code, stdout, stderr := runMain("request", "jetson-1")
-	if code != 0 || stdout != "req-1"+shown+"\n" || !strings.Contains(stderr, "device-access approve req-1"+shown+", then") || strings.ContainsAny(stdout+stderr, "\x1b\x07") {
+	if code != 1 || stdout != "req-1"+shown+"\n" || !strings.Contains(stderr, "device-access approve req-1"+shown+", then") || strings.ContainsAny(stdout+stderr, "\x1b\x07") {
 		t.Fatalf("a pending request: exit %d %q %q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runMain("approve")

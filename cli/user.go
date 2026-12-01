@@ -49,13 +49,13 @@ func runUser(store Store, b *board, iss *issuer, command string, args []string, 
 		if err := flags.Parse(args); err != nil {
 			return 0, errUsage
 		}
-		return 0, status(store, b, *sender, out)
+		return 0, status(store, b, iss, *sender, out)
 	case "info":
 		return runInfo(store, b, iss, args, out)
 	case "exec":
 		return runExec(store, b, iss, args, out)
 	case "login":
-		return 0, runLogin(iss, args, out)
+		return 0, runLogin(iss, store, args, out)
 	case "mfa":
 		if len(args) != 1 || args[0] != "enroll" {
 			return 0, errUsage
@@ -68,7 +68,7 @@ func runUser(store Store, b *board, iss *issuer, command string, args []string, 
 		if len(args) != 0 {
 			return 0, errUsage
 		}
-		return 0, logout(store, out)
+		return 0, logout(store, iss, out)
 	case "request":
 		return 0, runRequest(iss, store, args, out)
 	}
@@ -115,11 +115,16 @@ func runExec(store Store, b *board, iss *issuer, args []string, out *output) (in
 	return *answer.ExitCode, nil
 }
 
-// runLogin reads `login [--provider github|google]` (the browser) or `login --password [--email E]`.
-func runLogin(iss *issuer, args []string, out *output) error {
+// runLogin reads `login [<lab link>] [--provider google|github]` (the browser) or `login [<lab link>] --password
+// [--email E]`. A lab link is kept for the later commands (issuerFromLink).
+func runLogin(iss *issuer, store Store, args []string, out *output) error {
+	link := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		link, args = args[0], args[1:]
+	}
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	provider := flags.String("provider", "github", "")
+	provider := flags.String("provider", "google", "")
 	password := flags.Bool("password", false, "")
 	email := flags.String("email", "", "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
@@ -129,6 +134,12 @@ func runLogin(iss *issuer, args []string, out *output) error {
 	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if (*password && given["provider"]) || (!*password && given["email"]) {
 		return errors.New("give --provider for the browser's login, or --password with --email, not both")
+	}
+	if link != "" {
+		var err error
+		if iss, err = issuerFromLink(link, iss, store, out); err != nil {
+			return err
+		}
 	}
 	if iss == nil {
 		return needIssuer("login")
@@ -212,6 +223,9 @@ func identityFrom(name, seed, pass, source string) (identity, error) {
 	return identity{name: name, key: key, pass: pass, token: token, transport: transport, source: source}, nil
 }
 
+// errNoUser: no bundle, no --sender and no default user: nothing was kept on this machine yet.
+var errNoUser = errors.New("no user")
+
 // loadIdentity: DEVICE_ACCESS_BUNDLE when it is set; else the store's item sender:<name>, where the name is --sender
 // (or DEVICE_ACCESS_SENDER) or the user `use` stored last.
 func loadIdentity(store Store, name string) (identity, error) {
@@ -228,7 +242,7 @@ func loadIdentity(store Store, name string) (identity, error) {
 			return identity{}, err
 		}
 		if !found {
-			return identity{}, fmt.Errorf("no user: set %s to the bundle the owner gave you, or run device-access use <bundle>", bundleEnv)
+			return identity{}, fmt.Errorf("%w: set %s to the bundle the owner gave you, or run device-access use <bundle>; in a lab, run device-access login <lab link>", errNoUser, bundleEnv)
 		}
 		name = stored
 	}
@@ -277,9 +291,18 @@ func storePass(store Store, id identity) error {
 	return store.Write(senderAccount(id.name), wire.B64(id.key.Seed())+":"+id.pass)
 }
 
-// status says who I am, what my pass allows, and whether each device in it is online.
-func status(store Store, b *board, name string, out *output) error {
+// status says which issuer is in use and from where, the membership there, who I am, what my pass allows, and whether
+// each device in it is online.
+func status(store Store, b *board, iss *issuer, name string, out *output) error {
+	if iss != nil {
+		out.print(fmt.Sprintf("issuer %s (from %s)", iss.base, iss.source))
+		out.print(memberLine(iss))
+	}
 	id, err := loadIdentity(store, name)
+	if errors.Is(err, errNoUser) && iss != nil {
+		out.print("no pass yet: the first info or exec gets one by your rule")
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -333,14 +356,11 @@ func deviceState(b *board, nodeKey string) string {
 	return fmt.Sprintf("%s (record published %v ago, node %s)", state, age, record.NodeVersion)
 }
 
-// ask sends one order to one device: the pass, renewed first when it is due (renewIfDue), the device's key from it,
-// its record from the board, then the channel.
+// ask sends one order to one device: the pass (userFor: renewed when due, or a new one by the rule), the device's key
+// from it, its record from the board, then the channel. A record older than onlineWithin is said on stderr before the
+// wait, and the order still goes: the record may be late while the device is up.
 func ask(store Store, b *board, iss *issuer, name, device, kind string, args map[string]any, patience time.Duration, out *output) (wire.Answer, error) {
-	id, err := loadIdentity(store, name)
-	if err != nil {
-		return wire.Answer{}, err
-	}
-	id, err = renewIfDue(store, iss, id, out)
+	id, err := userFor(store, iss, name, device, out)
 	if err != nil {
 		return wire.Answer{}, err
 	}
@@ -367,6 +387,9 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 	record, err := records.ParseDevice(key, *packet)
 	if err != nil {
 		return wire.Answer{}, fmt.Errorf("the device record of %s: %w", device, err)
+	}
+	if age := time.Since(time.UnixMicro(int64(record.Timestamp))).Round(time.Minute); age > onlineWithin {
+		out.say("device-access: %s looks offline: its record was published %v ago (a running node publishes it hourly); sending the order anyway, waiting up to %v", device, age, patience)
 	}
 	message, orderID, err := orderMessage(id, device, kind, args)
 	if err != nil {

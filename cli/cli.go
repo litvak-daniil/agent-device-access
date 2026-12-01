@@ -26,38 +26,57 @@ owner (on his Mac):
                                         --sha256 or of <URL>.sha256, then the two short lines to type
                                         instead; wait until it joined
   enroll <device>                       pin a device whose add stopped waiting before it joined
+  remove <device>                       take a device off the list passes are signed for (the issuer's, and
+                                        this machine's); it keeps running until uninstall runs on it, and a
+                                        pass granted before keeps working on it until it expires
   pass <user> --devices a,b [--kinds info,exec] [--days 7]
                                         print the user's bundle, a secret like an API key
   revoke <jti>                          revoke a pass and publish the owner record
-  devices                               the enrolled devices and their board records
+  devices                               the devices and their board records: the enrolled ones, or in issuer
+                                        mode the ones your rule covers as the issuer holds them
   approve [<id>]                        issuer mode: list the requests that wait for approval, or approve one
   import                                issuer mode, once, on the Mac that held the owner key: send its passes
                                         and revocations (never the owner key) to the issuer, so that the issuer
                                         publishes above its owner record and can revoke its passes
+  member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]
+                                        issuer mode: make the person a member: their user (Google sign-in under
+                                        that email) and their rule; by default every device, info and exec,
+                                        passes up to 7 days, and they may add devices
+  member list                           issuer mode: the members and their rules
+  member remove <email>                 issuer mode: delete the member's rule and revoke their live passes
+  link                                  issuer mode: print the lab link to give the members
 user (a Claude, a Codex, a person):
   use <bundle>|-                        keep a bundle in this machine's store as the default user; - reads stdin
-  status [--sender NAME]                who I am, what my pass allows, which devices are online
+  status [--sender NAME]                the issuer and my membership, who I am, what my pass allows, which
+                                        devices are online
   info <device> [--sender NAME]         the device's system facts
   exec <device> [--timeout-s 60] [--sender NAME] -- <command>
-                                        run a shell command on the device as root
-  login [--provider github|google]      issuer mode: log in through the browser (OAuth PKCE, redirect to
-                                        127.0.0.1:53682); with a second factor it asks the authenticator's
-                                        code; the session is kept in this machine's store
-  login --password [--email E]          issuer mode: log in with the email and password the owner created: the
-                                        email from --email or one line of stdin, then the password as one line
-                                        of stdin (on a terminal it shows as typed: pipe it in to hide it), then
-                                        the code as above
+                                        run a shell command on the device as root; logged in to an issuer, a
+                                        member with no pass naming the device gets one by the rule first
+  login [<lab link>] [--provider google|github]
+                                        log in through the browser (OAuth PKCE, redirect to 127.0.0.1:53682);
+                                        a lab link (device-access link prints it) is kept in the config dir
+                                        for the later commands; with a second factor it asks the
+                                        authenticator's code; the session is kept in this machine's store
+  login [<lab link>] --password [--email E]
+                                        log in with an email and password: the email from --email or one line
+                                        of stdin, then the password as one line of stdin (on a terminal it
+                                        shows as typed: pipe it in to hide it), then the code as above
   mfa enroll                            issuer mode: add a TOTP second factor: prints its otpauth URI and secret
-                                        for an authenticator app, asks one code; the owner's commands need it
-  logout                                delete that session from the store
-  request <device>,.. [--kinds info] [--days 1] [--agent NAME]
+                                        for an authenticator app, asks one code; from then on the owner's
+                                        commands need a login with its code
+  logout                                delete that session from the store (Supabase Auth ends it only when
+                                        its tokens expire); a kept lab link stays
+  request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: ask for a pass for this machine's own key (one per
-                                        agent name); a pass comes back and becomes the default user, or the
-                                        request waits until the owner approves it: then run it again. info
+                                        agent name, so the same name again replaces the kept pass); a pass
+                                        comes back and becomes the default user, or the request waits for the
+                                        owner's approval: its id on stdout, exit 1; then run it again. info
                                         and exec send the same request again once half the pass's life is gone
-issuer mode (DEVICE_ACCESS_ISSUER unset is the local mode, the owner key on this machine):
-  DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co; the issuer holds the owner
-                                        key: init refuses, and add, enroll, pass and revoke go through it
+issuer mode (neither of these nor a kept lab link is the local mode, the owner key on this machine):
+  DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co, which wins over a kept lab
+                                        link; the issuer holds the owner key: init refuses, and add, enroll,
+                                        remove, pass and revoke go through it
   DEVICE_ACCESS_ISSUER_KEY              the project's publishable key, sent as apikey; required with it
   DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token used instead of the session of login (CI)
 device (Linux with systemd, as root):
@@ -73,7 +92,7 @@ device (Linux with systemd, as root):
 // The commands of each role, as usage names them. dispatch routes by these lists, and the role's function has a case
 // for each name; cli/dispatch_test.go checks both against usage.
 var (
-	ownerCommands  = []string{"init", "add", "enroll", "pass", "revoke", "devices", "approve", "import"}
+	ownerCommands  = []string{"init", "add", "enroll", "remove", "pass", "revoke", "devices", "approve", "import", "member", "link"}
 	userCommands   = []string{"use", "status", "info", "exec", "login", "mfa", "logout", "request"}
 	deviceCommands = []string{"join", "check", "run", "uninstall", "version"}
 )

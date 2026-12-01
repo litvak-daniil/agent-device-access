@@ -202,6 +202,26 @@ func (k knownDevices) pin(device, key string) error {
 	return file.Sync()
 }
 
+// unpin drops the device's line, writing the file as the store writes its items.
+func (k knownDevices) unpin(device string) error {
+	raw, err := os.ReadFile(k.path)
+	if err != nil {
+		return err
+	}
+	var kept []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		name, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.TrimSpace(line) != "" && name != device {
+			kept = append(kept, line)
+		}
+	}
+	text := strings.Join(kept, "\n")
+	if text != "" {
+		text += "\n"
+	}
+	return atomicfile.Write(k.path, []byte(text), 0o600)
+}
+
 func sortedKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
 	for key := range m {

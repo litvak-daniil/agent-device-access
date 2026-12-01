@@ -12,6 +12,13 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 export const AGENT_PATTERN = /^[A-Za-z0-9-]{1,23}$/;
 export const MAX_DAYS = 30; // the longest pass, for a rule and for the owner (design §6)
 export const MAX_DEVICES = 64; // the most devices one pass names
+// A rule's devices {*} cover every device of the owner, present and future; a request for ["*"] names every device
+// registered at that moment (design §3.11).
+export const ALL_DEVICES = "*";
+// A new member's sub is the email's local part cut to this, so that "-<n>" still fits a rule's 40 characters.
+export const SUB_BASE_MAX = 34;
+export const MAX_EMAIL_CHARS = 254;
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DAY_S = 24 * 60 * 60;
 export const INVITE_MAX_S = 7 * DAY_S; // sign-invite: exp within 7 days (design §3.3.6)
 export const MAX_RECORD_BYTES = 1000; // pkarr.MaxPacketBytes
@@ -211,6 +218,22 @@ export function makeInvite(fields: {
 /** The sub a user's pass names: the rule's sub, or <rule.sub>_<agent>. */
 export function subFor(ruleSub: string, agent: string | null): string {
   return agent === null ? ruleSub : `${ruleSub}_${agent}`;
+}
+
+/** devices is exactly ["*"]: every device (ALL_DEVICES). */
+export function isAllDevices(devices: readonly string[]): boolean {
+  return devices.length === 1 && devices[0] === ALL_DEVICES;
+}
+
+/**
+ * The sub a new member's rule starts from: the email's local part in lowercase, every run of characters other than
+ * a-z and 0-9 made one "-", no "-" at either end, at most SUB_BASE_MAX characters; "member" when nothing is left.
+ * issuer_member_add makes it unique with "-2", "-3", ...
+ */
+export function subBaseFromEmail(email: string): string {
+  const local = email.slice(0, email.lastIndexOf("@")).toLowerCase();
+  const base = local.replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, SUB_BASE_MAX).replace(/-+$/, "");
+  return base === "" ? "member" : base;
 }
 
 // ---- checks of wire; each returns why a value is refused, or null

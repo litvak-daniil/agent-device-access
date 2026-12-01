@@ -12,8 +12,9 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The second factor (docs/design/supabase-issuer.md §3.8.4): a TOTP factor of the project's Supabase Auth. The owner's
-// routes of the issuer need an access token whose claim aal is aal2; a user's own routes take aal1.
+// The second factor (docs/design/supabase-issuer.md §3.8.4, §3.11): a TOTP factor of the project's Supabase Auth,
+// optional. Once a user has a verified one, the issuer's owner routes (and a member's adding of devices) need an access
+// token whose claim aal is aal2; without one they take aal1. A user's own routes take aal1.
 //
 // Every path, body and answer field below is read from the sources, as login.go's are:
 //   - supabase/auth at 0725a1d (https://github.com/supabase/auth/tree/0725a1d90cd9fbbb2a26f3baf18afd400a436f66):
@@ -171,7 +172,7 @@ func (c *issuer) secondFactor(session issuerSession, p *prompt) (issuerSession, 
 		return session, "", err
 	}
 	if !found {
-		p.out.say("this account has no second factor, so the session is %s: enough for your own passes; the owner's commands need device-access mfa enroll", aal1)
+		p.out.say("this account has no second factor, so the session is %s: enough for every command; device-access mfa enroll adds one, and from then on the owner's commands need a login with its code", aal1)
 		return session, aal1, nil
 	}
 	code, err := p.line(fmt.Sprintf("type the code your authenticator app shows for %q:", printable(factor.FriendlyName)))

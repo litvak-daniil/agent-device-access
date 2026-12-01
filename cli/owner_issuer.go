@@ -120,3 +120,18 @@ func wholeSeconds(exps map[string]float64) map[string]int64 {
 }
 
 func (m *issuerMode) approve(id string) error { return approve(m.issuer, id, m.out) }
+
+// removeDevice has the issuer take the device off its list (POST /device-remove): the owner any device, a member who may
+// add devices one he added.
+func (m *issuerMode) removeDevice(device string, _ bool) error {
+	var answer struct {
+		Removed string `json:"removed"`
+	}
+	if _, err := m.issuer.call(http.MethodPost, "/device-remove", map[string]string{"name": device}, &answer); err != nil {
+		return err
+	}
+	if answer.Removed != device {
+		return fmt.Errorf("the issuer answered POST /device-remove for %q, not for %s", withoutControls(answer.Removed), device)
+	}
+	return nil
+}

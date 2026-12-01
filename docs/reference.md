@@ -50,7 +50,8 @@ from this tree).
 2. The owner's Mac: the owner key, the open invites, the ledger of passes and the revocations in the login Keychain
    (service `device-access`), the enrolled devices in `~/.config/device-access/known_devices`.
 3. A user: its bundle in `DEVICE_ACCESS_BUNDLE`, or kept by `device-access use` (the Keychain on macOS, a 0600 file
-   in `$XDG_CONFIG_HOME/device-access/secrets/` elsewhere).
+   in `$XDG_CONFIG_HOME/device-access/secrets/` elsewhere). A member of a lab: the session `login` kept and the passes
+   by rule in the same store, the lab link in `$XDG_CONFIG_HOME/device-access/lab-link`.
 
 Nothing in the middle is trusted: the device checks the owner's signature on the pass and the user's on the order,
 the user checks the device's signature on the answer, the board records are signed, the channel's contents are
@@ -58,22 +59,36 @@ encrypted to their recipient (CONTRACT.md, "Parties and keys").
 
 ## Commands
 
-Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
-[--relays ..] [--wait 10m]` (makes the owner key when there is none; the download URL defaults to
-`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-linux-<arch>`;
-without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only); `enroll <device>` (finish an `add`
-that stopped waiting);
-`pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices`.
-User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
-passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. Device: `join <code>|<invite>|- [--gateways ..]` (a
-code's record is read through the gateways compiled into the binary, or `--gateways`; `add` prints the flag when the
-owner's gateways are others), `check`, `run`, `uninstall [--purge]`, `version`. The issuer's commands (`login`,
-`mfa enroll`, `logout`, `request`, `approve`, `import`) are in [`issuer.md`](issuer.md).
+`device-access` with no command prints them all. Exit codes: 0 done, 1 an error or not done yet (`request` waiting for
+approval, `add` whose device has not joined), 2 a usage error; `exec` exits with the device's exit code, or 255.
+
+1. Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
+   [--relays ..] [--wait 10m]` (makes the owner key when there is none, local mode; the download URL defaults to
+   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-linux-<arch>`;
+   without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only; with an issuer a member who may add
+   devices runs it too); `enroll <device>` (finish an `add` that stopped waiting); `remove <device>` (off the issuer's
+   list and this machine's `known_devices`; the device keeps running until `sudo device-access uninstall` on it, and a
+   pass granted before keeps working on it until it expires); `pass <user> --devices a,b [--kinds info,exec]
+   [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices` (the enrolled ones, or with an issuer the
+   ones your rule covers as the issuer holds them).
+2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]`,
+   `member list`, `member remove <email>`, `link` (prints the lab link), `approve [<id>]`, `import`.
+3. User: `use <bundle>|-` (`-` reads the pasted bundle from stdin: no process list, no shell history); `status`;
+   `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept passes, `--sender <name>` or
+   `DEVICE_ACCESS_SENDER` picks one. With an issuer: `login [<lab link>] [--provider google|github]` or
+   `login [<lab link>] --password --email <email>` (the password as one line of stdin); `logout` (deletes the session
+   here only: at Supabase Auth it stays valid until its tokens expire); `mfa enroll`; `request <device>,..|'*'
+   [--kinds info] [--days 1] [--agent NAME]` (defaults `--kinds info --days 1`; the same agent name again replaces the
+   kept pass of that name). How a lab uses them: [`issuer.md`](issuer.md).
+4. Device: `join <code>|<invite>|- [--gateways ..]` (a code's record is read through the gateways compiled into the
+   binary, or `--gateways`; `add` prints the flag when the owner's gateways are others), `check`, `run`,
+   `uninstall [--purge]`, `version`.
 
 `exec` prints the output and exits with the device's exit code; 255 means device-access itself failed, or the device
-refused or cut the order (the reason is on stderr). `status` says who you are, when your pass expires, when a pass
-from `request` renews itself, its devices and kinds, and whether each device is online (its record on the board is
-younger than 70 minutes; a node writes it at start and every hour).
+refused or cut the order (the reason is on stderr). A device whose record is older than 70 minutes is said on stderr
+before the order goes. `status` says, with an issuer, which one and where it came from and your membership; then who
+you are, when your pass expires, when a pass from the issuer renews itself, its devices and kinds, and whether each
+device is online (its record on the board is younger than 70 minutes; a node writes it at start and every hour).
 
 ## Cloud mode and agents
 
@@ -99,10 +114,12 @@ can be revoked alone.
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.
 5. On the device: `/etc/device-access/node.env`, written by `join` (CONTRACT.md, "Install on a device").
-6. `DEVICE_ACCESS_ISSUER`: the issuer project's URL. Set, every owner signing goes through the issuer and the local
-   owner key is never read; unset, everything stays local. `DEVICE_ACCESS_ISSUER_KEY` (the project's publishable
-   key) is then required. `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to use instead of the session `login` keeps
-   (tests, CI).
+6. The issuer: `DEVICE_ACCESS_ISSUER`, the project's URL, with `DEVICE_ACCESS_ISSUER_KEY` (its publishable key,
+   required with it); when unset, the lab link `login <lab link>` kept in `$XDG_CONFIG_HOME/device-access/lab-link`
+   (`<project URL>#<publishable key>`); with neither, everything stays local. With an issuer, every owner signing goes
+   through it and the local owner key is never read. The variables win over the link; `status` says which is in use.
+   To forget a lab, delete the `lab-link` file (`logout` keeps it). `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to
+   use instead of the session `login` keeps (tests, CI).
 
 ## Known limits
 
@@ -183,6 +200,10 @@ published, "Layout" 4):
    (`-m live`).
 5. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
    CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
-6. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
-   from the GitHub release's binary on a device (no recorded run: the VM tests serve the binary built from this tree
-   from a file server of their own, `DownloadServer` in `tests/flow/vm.py`).
+6. On 2026-12-01, release v0.4.0, the README's Quick start from the release binaries on the Lima VM: the one line
+   `add` printed downloaded the v0.4.0 node and checked its sha256; `add` said ready after 87 s; a revoked pass was
+   refused within 4 min; in the local mode and through an issuer project (add as the owner, a pass by rule with its
+   renewal, a pass by approval, a revoke through the issuer refused after 2 min).
+7. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy. The lab flow of
+   the next release (members, the lab link, passes by rule without `request`) has run only against the fakes of
+   `cli/` and `supabase/functions/issuer/*.test.ts`, not against a Supabase project.

@@ -108,7 +108,7 @@ func requestApproved(t *testing.T, f *fakeIssuer, store fileStore, ago time.Dura
 	f.with(func() { f.grantAtOnce = false })
 	request := append([]string{"request"}, args...)
 	code, requestID, stderr := runMain(request...)
-	if code != 0 || !strings.HasPrefix(requestID, "req-") {
+	if code != 1 || !strings.HasPrefix(requestID, "req-") {
 		t.Fatalf("request %v exit %d: %q %s", args, code, requestID, stderr)
 	}
 	if code, _, stderr := runMain("approve", strings.TrimSpace(requestID)); code != 0 {
@@ -191,6 +191,12 @@ type fakeDevice struct {
 
 func newFakeDevice(t *testing.T, f *fakeIssuer, name string) *fakeDevice {
 	t.Helper()
+	return newFakeDeviceAt(t, f, name, time.Now())
+}
+
+// newFakeDeviceAt is newFakeDevice whose device record was published at: an old one makes the device look offline.
+func newFakeDeviceAt(t *testing.T, f *fakeIssuer, name string, at time.Time) *fakeDevice {
+	t.Helper()
 	relay := fakes.NewRelay()
 	t.Cleanup(relay.Stop)
 	_, nodeKey, _ := ed25519.GenerateKey(rand.Reader)
@@ -213,7 +219,7 @@ func newFakeDevice(t *testing.T, f *fakeIssuer, name string) *fakeDevice {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.Close)
-	f.publish(nodeKey, records.DeviceEntries(transport, []string{relay.URL()}, "v-test"))
+	f.publishAt(nodeKey, records.DeviceEntries(transport, []string{relay.URL()}, "v-test"), at)
 	f.with(func() { f.devices[name] = d.key() })
 	return d
 }
@@ -704,7 +710,8 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 	if code, stdout, _ := runMain("status"); code != 0 || strings.Contains(stdout, "renew") {
 		t.Fatalf("status of a bundle kept over a requested pass: exit %d %q", code, stdout)
 	}
-	if got := issuerCalls(f); !slices.Equal(got, calls) {
+	// status asks GET /me for its membership line; nothing else reached the issuer.
+	if got := slices.DeleteFunc(issuerCalls(f), func(call string) bool { return call == "GET /functions/v1/issuer/me" }); !slices.Equal(got, calls) {
 		t.Fatalf("a bundle was renewed: %v", got[len(calls):])
 	}
 }

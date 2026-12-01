@@ -55,7 +55,7 @@ After:
 ### 3.2 Issuer mode, all explicit
 
 1. `DEVICE_ACCESS_ISSUER` = the project URL (`https://<ref>.supabase.co`). Set: every owner signing goes through the
-   issuer and the local owner key is never read. Unset: today's local mode, unchanged.
+   issuer and the local owner key is never read. Unset: the lab link `login` kept (§3.11.1), else the local mode.
 2. `DEVICE_ACCESS_ISSUER_KEY` = the project's publishable key (public; sent as `apikey`). Required in issuer mode.
 3. `DEVICE_ACCESS_ISSUER_TOKEN` = an access token to use instead of the stored session (tests, CI). Optional.
 4. The session from `login` is stored in the user's store, account `issuer-session` (access token, refresh token,
@@ -85,6 +85,9 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 7. `POST /devices` (admin) `{"name", "key"}` → `{"ok": true}` (upsert).
 8. `POST /import` (admin, once, for an existing owner key) `{"rev_seq", "timestamp_us", "revoked": {"<jti>": exp}}`
    → sets the owner record state when it is newer and stores the revoked jtis.
+9. Added by §3.11: `GET /me` (any user), `GET /members`, `POST /member-add`, `POST /member-remove` (admin),
+   `POST /device-remove` (admin or a member who may add devices); `/sign-invite` and `/devices` also take a member who
+   may add devices; `/pass` takes `"devices": ["*"]`.
 
 ### 3.4 Function secrets (required; a missing one is a 500 "issuer misconfigured: <NAME> is not set")
 
@@ -95,7 +98,8 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 ### 3.5 Data (Postgres; RLS on and no policies: only the function, with the service key, reads or writes)
 
 1. `devices(name pk, node_key, updated_at)`.
-2. `rules(user_id pk → auth.users, sub unique ^[A-Za-z0-9-]{1,40}$, devices[], kinds[], max_days 1..30, note)`.
+2. `rules(user_id pk → auth.users, sub unique ^[A-Za-z0-9-]{1,40}$, devices[] (names, or `{*}` since §3.11), kinds[],
+   max_days 1..30, note, may_add_devices (§3.11))`; `devices` also has `added_by` (§3.11).
 3. `requests(id, user_id, sender_key, devices[], kinds[], days, agent, status pending|approved|used, created_at,
    decided_at, decided_by)`; at most one pending request per user.
 4. `passes(jti pk, user_id, sub, sender_key, hosts jsonb, kinds[], exp, issued_at, revoked_at, revoked_by)`.
@@ -143,7 +147,7 @@ and URL: byte vectors in `supabase/functions/issuer/testdata/vectors.json`, made
    with the text of 2, the state stays stored and nothing more is published. Nothing newer: 502 "no gateway took the
    owner record" or "published but not read back" when no gateway serves the new timestamp (the state is stored;
    revoke again republishes).
-4. The owner's routes need a second factor (finding 3). `/requests`, `/approve`, `/sign-invite`, `/devices`, `/import`,
+4. The owner's routes need a second factor (finding 3; since §3.11 only once the owner has a verified one). `/requests`, `/approve`, `/sign-invite`, `/devices`, `/import`,
    `/pass` with `sub`, and `/revoke` of a pass that is not the caller's require the access token's claim `aal` =
    `aal2`; otherwise 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in
    again". A user's own routes stay at `aal1`. The CLI: `mfa enroll` (TOTP: prints the otpauth URI and secret for an
@@ -195,6 +199,55 @@ its `sender_key`, so a pair left half-written by a crash still follows the item 
 a pass from an approval), and a bundle kept with `use` (another key) never renews. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the new item; a pass its `request` stores later
 under the same name has the same key and renews with the item's request.
 
+### 3.11 The lab flow (decided 2026-12-01)
+
+Goal: the owner hands the tool to his lab: a member signs in with Google and uses the lab's devices, adding new ones,
+with no dashboard, no variable and no request before the first `exec`. Wire, devices and node are unchanged.
+
+1. **Lab link.** `<project URL>#<publishable key>`, both public. `login <lab link>` keeps it in `<config dir>/lab-link`;
+   `openIssuer` reads `DEVICE_ACCESS_ISSUER` first (it wins), then the kept link, else the local mode. `link` prints
+   the link of the issuer in use; `status` says where it came from; `logout` keeps the link.
+2. **Sign-in.** `login` opens Google by default (`--provider github`, `--password` stay). Sign-up stays off: Auth links
+   a Google identity to the existing user of its verified email and checks `DisableSignup` only when it would create a
+   user (supabase/auth `internal/api/external.go`, quoted in docs/issuer.md).
+3. **Members.** The `rules` table is the list of members. `POST /member-add` `{"email", "devices", "kinds",
+   "max_days", "may_add_devices"}` (owner) finds the Auth user of the email (`issuer_user_id`, security definer on
+   `auth.users`) or creates one with Auth's admin API (`POST /auth/v1/admin/users {email, email_confirm: true}`, the
+   secret key as apikey), then `issuer_member_add` writes the rule: a new rule's `sub` is the email's local part in
+   `[a-z0-9-]`, at most 34 characters, made unique with `-2`, `-3`, ...; an existing rule keeps its `sub`. 200 `{"email",
+   "user_id", "user_created", "rule": "added"|"updated", "sub", "devices", "kinds", "max_days", "may_add_devices"}`.
+   A named device must be registered (404). `GET /members` → `{"members": [{"email", "sub", "devices", "kinds",
+   "max_days", "may_add_devices"}]}`. `POST /member-remove` `{"email"}` → `issuer_member_remove` deletes the rule and
+   revokes every live pass of the user in one transaction (under the owner record's row lock and the user's grant
+   lock, the owner's limit of 24 listed), and the function publishes that record as a revoke does (one-writer check
+   first, read-back after): 200 `{"email", "rule_deleted", "revoked": [jti], "rev_seq"?, "timestamp_us"?, "results"?,
+   "read_back"?}`, 502 with the same body when stored but not published. No live pass: nothing is published.
+4. **Every device.** A rule's devices `{*}` covers every device of the owner, present and future. A request for
+   `["*"]` names the devices registered at that moment, sorted by name; none is 404, more than 64 (the most one pass
+   names, `MAX_DEVICES`) is 400 "name the devices you need". The stored pending request names them, so an approval
+   never covers a device the owner did not see.
+5. **Members add devices.** `/sign-invite`, `/devices` and `/device-remove` take the owner or a member whose rule says
+   `may_add_devices` (`requireAdder`). A member signs invites for new names only (409 for a registered one) and
+   registers a new device only (`issuer_add_device`, `added_by` = the member; another key under a held name is 409):
+   only the owner re-pins a device. `POST /device-remove` `{"name"}` → `{"removed"}`: the owner any device, a member
+   one he added (403 otherwise); nothing is revoked. Every call has its audit row with the caller's id.
+6. **The second factor is optional and enforced once enrolled.** `GET /auth/v1/user` answers the caller's factors;
+   one with status `verified` makes the owner's routes (and a member's adding of devices) need `aal` = `aal2`, the
+   §3.8.4 refusal and its text; without one, `aal1` is accepted. A user's own routes take `aal1` as before.
+7. **The pass comes by itself.** `GET /me` → `{"email", "admin", "rule": null | {"sub", "devices", "kinds",
+   "max_days", "may_add_devices"}, "registered": [{"name", "node_key"}]}`, `registered` being the devices the rule
+   covers now (every one for an admin). When `info` or `exec` names a device and a logged-in user has no pass, or a
+   pass from the issuer (with its renewal item) that does not name it, the CLI reads `/me`; a rule that covers the
+   device gives `POST /pass` for `*` (a rule of every device) or the covered registered devices, the rule's kinds, one
+   day (every `max_days` is at least 1), kept with its renewal item under the renewal lock, as `request` keeps a pass.
+   A rule that does not cover it, or no rule, stops the command with what to run; nothing is requested, so nothing
+   waits. A bundle is never replaced.
+8. **Compatibility.** Migration `20261201120000_issuer_lab_members.sql` first, then the function: the v0.4.0 function
+   reads the new schema unchanged (it names its columns; a rule `{*}` grants it nothing). The v0.4.0 CLI decodes
+   answers with `json.Unmarshal`, which ignores the fields it does not know, and sends bodies the new function takes
+   unchanged. The new CLI against the v0.4.0 function: everything it had works; `GET /me` is a 404, which the pass by
+   rule and `status` name, and `request` on a 202 now exits 1 (the request id still on stdout).
+
 ## 4. Alternatives considered
 
 1. OpenBao or Vault: needs a server to run; rejected by the owner: no server to run is the point.
@@ -219,5 +272,6 @@ under the same name has the same key and renews with the item's request.
 `request --days 1 --kinds info`; rule `max_days` at most 30; one pending request per user (a different request replaces it,
 so an approval never covers parameters the owner did not see); agent names 1-23 letters, digits or `-` and a rule's
 `sub` 1-40 without `_`, so `<sub>_<agent>` is a wire name that splits one way; the login port 53682; `login`
-defaults to GitHub. Public sign-up is off: the owner creates each user, and GitHub or Google sign-in works for a
-created user whose verified email matches (Supabase Auth has no switch for "email sign-up off, OAuth sign-up on").
+defaults to Google (GitHub before §3.11). Public sign-up is off: the owner creates each user (`member add`), and Google
+or GitHub sign-in works for a created user whose verified email matches (Supabase Auth has no switch for "email sign-up
+off, OAuth sign-up on"). `member add` defaults: every device, `info,exec`, 7 days, may add devices.

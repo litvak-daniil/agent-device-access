@@ -2,6 +2,39 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+The lab flow (docs/issuer.md, design §3.11). The wire, the devices and the node are unchanged. Deploy order: the
+migration `20261201120000_issuer_lab_members.sql`, then the function, then `supabase config push` with Google's client
+(supabase/README.md, "Updating a project of v0.4.0").
+
+1. The lab link: `login <lab link>` keeps `<project URL>#<publishable key>` in `<config dir>/lab-link`, and later
+   commands need no variable; `DEVICE_ACCESS_ISSUER` and its key, when set, win. `link` prints the link; `status`
+   says which issuer is in use and where it came from; `logout` keeps the link.
+2. `login` opens Google by default (`--provider github` and `--password` stay); `config.toml` turns Google on. Sign-up
+   stays off: a member's Google sign-in links to the user the owner added.
+3. Members, from the owner's terminal: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7]
+   [--no-add]` creates the project's user when there is none and writes the rule (by default every device, present
+   and future, `info,exec`, 7 days, may add devices); `member list`; `member remove <email>` deletes the rule and
+   revokes the member's live passes in one owner record. The `rules` table gains `may_add_devices` and the devices
+   `{*}`.
+4. The pass comes by itself: when `info` or `exec` names a device and a logged-in user has no pass, or a pass from the
+   issuer that does not name it, the CLI gets one by the rule (every device it covers, its kinds, one day) and renews
+   it as before. A rule that does not cover the device stops the command with what to run and asks nothing. A bundle
+   is never replaced. New route `GET /me`; `/pass` takes `"devices": ["*"]`, the devices registered then (at most 64).
+5. A member who may add devices runs `add`: `/sign-invite` and `/devices` take him, for new names only. New command
+   `remove <device>` (route `/device-remove`): off the issuer's list (the owner any device, a member one he added)
+   and this machine's `known_devices`, in the local mode too; it revokes nothing.
+6. The second factor is optional and enforced once enrolled: the owner's routes accept a session without it while the
+   owner has no verified factor. SECURITY.md says what a stolen owner session can do then.
+7. `devices` with an issuer lists the issuer's devices your rule covers (every one for the owner), not only those
+   enrolled from this machine.
+8. `request` that waits for the owner's approval exits 1 (it exited 0), the request id still on stdout.
+9. `info` and `exec` say on stderr that a device looks offline (its record older than 70 minutes) before they send the
+   order and wait.
+10. Docs: README's Quick start installs on macOS and Linux and keeps a bundle with `use -`; the lab's three commands;
+    the examples say which mode they show.
+
 ## 0.4.0 (2026-12-01)
 
 1. The public repository no longer carries the design notes (`design/`) or the probe pages (`docs/probes/`); README,

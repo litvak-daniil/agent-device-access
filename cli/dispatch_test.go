@@ -88,7 +88,8 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 	newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
 	checkDispatch(t, []dispatchCase{
-		{[]string{"login", "now"}, 2, usageStart},
+		{[]string{"login", "now"}, 1, `device-access: "now" is not a lab link <project URL>#<publishable key>`},
+		{[]string{"login", "https://ref.supabase.test#key", "now"}, 2, usageStart},
 		{[]string{"login", "--nope"}, 2, usageStart},
 		{[]string{"login", "--provider", "google", "--password"}, 1, "device-access: give --provider for the browser's login, or --password with --email, not both"},
 		{[]string{"login", "--email", testEmail}, 1, "not both"},

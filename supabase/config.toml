@@ -11,9 +11,11 @@ enabled = true
 # The CLI's login (design §3.2.5) is the only client: Auth redirects back to its fixed local port.
 site_url = "http://127.0.0.1:53682/callback"
 additional_redirect_urls = ["http://127.0.0.1:53682/callback"]
-# No public sign-up, by email or by OAuth: the owner creates every user (dashboard: Authentication, Add user). Supabase
-# Auth has no switch for "email sign-up off, OAuth sign-up on": this one blocks new users on every path but the admin
-# API, and an existing user still signs in with GitHub or Google once their verified email matches (identity linking).
+# No public sign-up, by email or by OAuth: the owner creates every user (`device-access member add <email>`, through
+# the admin API). Supabase Auth has no switch for "email sign-up off, OAuth sign-up on": this one blocks new users on
+# every path but the admin API, and an existing user still signs in with Google or GitHub once the provider's verified
+# email matches (identity linking: supabase/auth internal/api/external.go checks DisableSignup only when it would
+# create an account, not when it links one; docs/issuer.md quotes it).
 enable_signup = false
 enable_anonymous_sign_ins = false
 enable_manual_linking = false
@@ -23,22 +25,25 @@ enable_manual_linking = false
 # turn off that sign-in ("When false, users can't sign up or sign in with email", the CLI schema).
 enabled = true
 
+[auth.external.google]
+# On: `device-access login` opens Google by default (design §3.11). The owner's Google OAuth client (a "Web
+# application" client, supabase/README.md step 4) gives both values; they are read from the shell at `supabase config
+# push` (`supabase config validate` lists them as a check waiting on the env).
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
+
 [auth.external.github]
-# On: `device-access login` defaults to GitHub (design §3.8.6). The owner's GitHub OAuth app gives both values; they are
-# read from the shell at `supabase config push` (`supabase config validate` lists them as a check waiting on the env).
+# On: `device-access login --provider github`. The owner's GitHub OAuth app gives both values, read the same way. A
+# project without a GitHub app sets enabled = false before `config push`.
 enabled = true
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
 
-[auth.external.google]
-# Present and off: the same steps as GitHub with a Google OAuth client, then enabled = true and config push.
-enabled = false
-client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
-secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
-
 [auth.mfa.totp]
-# The owner's commands need a second factor (design §3.8.4): `device-access mfa enroll` adds a TOTP factor and `login`
-# asks for its code, so the session is aal2. Written out so `config push` keeps TOTP on.
+# The second factor is optional (design §3.11): `device-access mfa enroll` adds a TOTP factor, and from then on the
+# issuer asks the owner's commands for a session that used it (`login` asks for its code, so the session is aal2).
+# Written out so `config push` keeps TOTP on.
 enroll_enabled = true
 verify_enabled = true
 

@@ -7,7 +7,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { AGENT_PATTERN, IMPORT_EXP_AHEAD_S, MAX_LIVE_PASSES_PER_USER, MAX_REVOKED_IN_RECORD } from "./lib.ts";
+import {
+  AGENT_PATTERN,
+  ALL_DEVICES,
+  IMPORT_EXP_AHEAD_S,
+  MAX_LIVE_PASSES_PER_USER,
+  MAX_REVOKED_IN_RECORD,
+  SUB_BASE_MAX,
+} from "./lib.ts";
 
 function migration(name: string): string {
   return readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8");
@@ -16,6 +23,7 @@ function migration(name: string): string {
 const ISSUER_SQL = migration("20261128215654_issuer.sql");
 const REVIEW_FIXES_SQL = migration("20261128225818_issuer_review_fixes.sql");
 const LIVE_PASS_CAP_SQL = migration("20261130120000_issuer_live_pass_cap.sql");
+const LAB_MEMBERS_SQL = migration("20261201120000_issuer_lab_members.sql");
 
 /** The text after `<name> constant integer :=` in every function that declares the constant. */
 function sqlConstants(sql: string, name: string): string[] {
@@ -60,4 +68,17 @@ test("issuer_grant caps a user's live passes at the owner's reserve, so the owne
   assert.equal(sqlNumber(values[0]), MAX_LIVE_PASSES_PER_USER);
   const usersListed = sqlNumber(sqlConstants(REVIEW_FIXES_SQL, "c_max_listed_by_users")[0]);
   assert.equal(MAX_LIVE_PASSES_PER_USER, MAX_REVOKED_IN_RECORD - usersListed);
+});
+
+test("issuer_member_remove lists as many revoked passes as one owner record holds", () => {
+  const values = sqlConstants(LAB_MEMBERS_SQL, "c_max_listed");
+  assert.equal(values.length, 1, "c_max_listed is declared in issuer_member_remove");
+  assert.equal(sqlNumber(values[0]), MAX_REVOKED_IN_RECORD);
+});
+
+test("a rule's devices {*} is the ALL_DEVICES of lib.ts, and a sub base leaves room for the suffix the SQL adds", () => {
+  assert.match(LAB_MEMBERS_SQL, new RegExp(`devices = '\\{\\${ALL_DEVICES}\\}'::text\\[\\]`));
+  // issuer_member_add appends "-<n>" to the base; the rules table takes a sub of at most 40 characters.
+  assert.match(ISSUER_SQL, /sub text not null unique check \(sub ~ '\^\[A-Za-z0-9-\]\{1,40\}\$'\)/);
+  assert.ok(SUB_BASE_MAX + "-9999".length <= 40);
 });

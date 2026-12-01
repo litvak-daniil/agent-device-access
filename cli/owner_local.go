@@ -217,3 +217,11 @@ func (m *localMode) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, 
 func (m *localMode) importLedger() error { return needIssuer("import") }
 
 func (m *localMode) approve(string) error { return needIssuer("approve") }
+
+// removeDevice has nothing to do beyond the unpin owner.remove makes, but the device must be pinned here.
+func (m *localMode) removeDevice(device string, pinned bool) error {
+	if !pinned {
+		return fmt.Errorf("no device %s in %s: device-access devices lists them", device, m.known.path)
+	}
+	return nil
+}

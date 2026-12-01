@@ -15,14 +15,16 @@ a link names a file or a declaration that is not there. Contract sections are qu
    ledger and the revocations.
 2. **User** (a person, Claude, Codex): its own Ed25519 seed and the pass that names its public key, together the
    bundle (`DEVICE_ACCESS_BUNDLE`, or the store item `sender:<name>`). A pass from the issuer also has its request in
-   `renewal:<name>` and its key in `request-key[:<agent>]`; the login session is `issuer-session`.
+   `renewal:<name>` and its key in `request-key[:<agent>]`; the login session is `issuer-session`, and the lab link
+   that names the issuer is the file `<config dir>/lab-link`.
 3. **Device**: the node. `/etc/device-access/node.env` holds its name, the owner's public key, the gateways, the
    relays and the allowed kinds; `/var/lib/device-access` holds its own key (`node-key.txt`), the answers given
    (`answers.jsonl`), the journal and the newest owner record.
 4. **Board**: two public Pkarr gateways in front of the Mainline DHT; signed records only. **Channel**: three public
    Nostr relays; signed events with encrypted content. Both are trusted for nothing (CONTRACT "Parties and keys" 4).
-5. **Issuer** (optional): one Supabase project; the owner seed as the function's secret `OWNER_SEED`, a rule per user,
-   the ledger of passes, the pending requests, the revocations and the audit (`supabase/migrations`).
+5. **Issuer** (optional): one Supabase project; the owner seed as the function's secret `OWNER_SEED`, a rule per
+   member (the `rules` table is the list of members), the registered devices, the ledger of passes, the pending
+   requests, the revocations and the audit (`supabase/migrations`).
 
 Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are derived from it
 ([`keys.Derive`](keys/keys.go); CONTRACT "Parties and keys" 5).
@@ -33,8 +35,8 @@ Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are der
 `exec`). [`cli.dispatch`](cli/cli.go) sends the device's commands (`run`, `join`, `check`, `uninstall`, `version`)
 to [`cli.runDevice`](cli/device.go) without opening anything else. Every other command first opens the store
 ([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the known devices and the issuer
-([`cli.openIssuer`](cli/issuer.go), nil when `DEVICE_ACCESS_ISSUER` is unset), so that a bad configuration is the
-error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users' to [`cli.runUser`](cli/user.go).
+([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the lab link `login` kept,
+[`cli.storedLabLink`](cli/lab.go), else nil, the local mode), so that a bad configuration is the error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users' to [`cli.runUser`](cli/user.go).
 [`cli.openOwner`](cli/owner.go) is the one place that picks where the owner key lives: `localMode`
 (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the interface `ownerMode`.
 
@@ -46,8 +48,10 @@ error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users
    CONTRACT "Install on a device".
 2. **The invite.** A one-time invite key is made and its public half kept as `invite:<device>` for 24 hours; the
    invite (name, owner key, invite seed, gateways, relays, kinds, expiry) is signed by the mode: the owner key here,
-   or the issuer's `POST /sign-invite`. [`owner.invite`](cli/owner.go), [`issuer.signInvite`](cli/issuer.go);
-   CONTRACT "Payloads" 5.
+   or the issuer's `POST /sign-invite`, which takes the owner or a member whose rule may add devices, and from a member
+   only a name it does not hold. [`owner.invite`](cli/owner.go), [`issuer.signInvite`](cli/issuer.go),
+   [`handlers.requireAdder`](supabase/functions/issuer/handlers.ts),
+   [`handlers.signInviteRoute`](supabase/functions/issuer/handlers.ts); CONTRACT "Payloads" 5.
 3. **The short code.** 60 random bits; the invite is sealed under a key derived from the code and published as a
    board record under another key derived from it. `add` prints the one line (with the sha256) and the two short
    lines, then waits. [`owner.publishCode`](cli/code.go), [`Code.Seal`](shortcode/shortcode.go),
@@ -63,11 +67,14 @@ error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users
 6. **Back on the Mac.** `add` polls the enrollment records every 5 s and reads the code's record back every 15 s:
    records for two devices, or a code record it did not write, stop it (someone else used the invite or the code).
    It pins `<name> <node key>` (a different key pinned before fails), registers the device with the issuer in issuer
-   mode, deletes the invite and empties the code's record, then waits for the device record and says "is ready".
-   [`owner.waitForEnrollment`](cli/owner.go), [`owner.enrollment`](cli/owner.go), [`owner.watchCode`](cli/code.go),
-   [`owner.pinAndUseUp`](cli/owner.go), [`issuerMode.registerDevice`](cli/owner_issuer.go),
+   mode (`POST /devices`: the owner registers or re-pins, a member only a new name), deletes the invite and empties the
+   code's record, then waits for the device record and says "is ready". [`owner.waitForEnrollment`](cli/owner.go),
+   [`owner.enrollment`](cli/owner.go), [`owner.watchCode`](cli/code.go), [`owner.pinAndUseUp`](cli/owner.go),
+   [`issuerMode.registerDevice`](cli/owner_issuer.go), [`handlers.devicesRoute`](supabase/functions/issuer/handlers.ts),
    [`owner.waitForDeviceRecord`](cli/owner.go). `enroll` finishes an `add` that stopped waiting
-   ([`owner.enroll`](cli/owner.go)).
+   ([`owner.enroll`](cli/owner.go)); `remove` takes a device off the issuer's list (the owner any, a member one he
+   added) and this machine's pins, revoking nothing ([`owner.remove`](cli/owner.go),
+   [`knownDevices.unpin`](cli/board.go), [`handlers.deviceRemoveRoute`](supabase/functions/issuer/handlers.ts)).
 7. **The node runs.** It reads `node.env` (every variable required), loads its state and settles an order cut by a
    restart, then pings the gateways, fetches the owner record, publishes its device record (Nostr key, X25519 key,
    relays) hourly, opens the relays and serves the direct port. [`node.Run`](node/run.go),
@@ -84,38 +91,62 @@ error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users
    checks. [`localMode.signPass`](cli/owner_local.go), [`wire.Sign`](wire/blob.go); CONTRACT "Payloads" 1, D1.
 3. **The bundle.** Name, seed and pass as b64 JSON on stdout, the warning and the revoke command on stderr.
    [`cli.bundleText`](cli/user.go); CONTRACT "Parties and keys" 2. In issuer mode step 2 is the issuer's
-   `POST /pass` naming the `sub`, which only an owner with a second factor may do
-   ([`issuerMode.signPass`](cli/owner_issuer.go)).
+   `POST /pass` naming the `sub`, which only the owner may do, from a session that used his second factor when he has a
+   verified one ([`issuerMode.signPass`](cli/owner_issuer.go), [`handlers.requireOwner`](supabase/functions/issuer/handlers.ts)).
+
+## Add a member
+
+1. **`member add anna@example.com`** on the owner's machine sends `POST /member-add` with the rule (by default every
+   device `*`, `info,exec`, 7 days, may add devices). [`cli.runMember`](cli/member.go).
+2. **The issuer** takes only the owner ([`handlers.requireOwner`](supabase/functions/issuer/handlers.ts): an
+   `ISSUER_ADMINS` user, from a session that used his second factor when he has a verified one). It finds the Auth user
+   of the email or creates one through Auth's admin API (confirmed, no password), then writes the rule, a new one with
+   the email's local part as a unique `sub` (`issuer_member_add`). The member's Google sign-in under that email links
+   to the user while sign-up is off ([`docs/issuer.md`](docs/issuer.md)).
+   [`handlers.memberAddRoute`](supabase/functions/issuer/handlers.ts), [`lib.subBaseFromEmail`](supabase/functions/issuer/lib.ts).
+3. **`member remove`** deletes the rule and revokes the member's live passes in one owner record, published as a
+   revoke is. [`handlers.memberRemoveRoute`](supabase/functions/issuer/handlers.ts).
 
 ## Get a pass from the issuer
 
-1. **`login`.** GitHub or Google through the browser (OAuth PKCE, the answer to `127.0.0.1:53682`), or email and
-   password; when the account has a TOTP factor, its code; the session is kept as `issuer-session`.
+1. **`login <lab link>`.** The link (`<project URL>#<publishable key>`) is kept as `<config dir>/lab-link`, unless
+   `DEVICE_ACCESS_ISSUER` names another project. Google (the default) or GitHub through the browser (OAuth PKCE, the
+   answer to `127.0.0.1:53682`), or email and password; when the account has a TOTP factor, its code; the session is
+   kept as `issuer-session`. [`cli.runLogin`](cli/user.go), [`cli.issuerFromLink`](cli/lab.go),
    [`cli.login`](cli/login.go), [`cli.loginPassword`](cli/login.go), [`issuer.secondFactor`](cli/mfa.go),
    [`cli.keepLogin`](cli/login.go).
-2. **`request jetson-1 --kinds info,exec --days 1 [--agent claude]`.** This machine's key for that agent name is made
-   once and kept, so an approved request and a renewal get a pass for the same key. Only its public key is sent, in
-   `POST /pass`, under the renewal lock. [`cli.request`](cli/request.go), [`cli.requestKey`](cli/request.go),
-   [`issuer.requestPass`](cli/issuer.go); design §3.3.
-3. **The issuer decides.** The access token must be a user of the project. Every device named must be registered (404
-   otherwise). An owner naming `sub` gets the pass `via: "owner"`; a request inside the user's rule (devices, kinds, at
-   most `max_days`) gets it `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; a request matching an approval
-   the owner gave (same key, devices, kinds, agent) gets it `via: "approval"`; any other is stored as pending and
-   answered 202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused (an
-   owner's pass is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
+2. **`exec jetson-1 -- uname -a` with no pass naming jetson-1.** For a logged-in user without a pass, or whose pass
+   from the issuer (one with its renewal item) does not name the device, `GET /me` gives the rule and the registered
+   devices it covers; a rule that does not cover the device stops the command with what to run. Otherwise this
+   machine's key asks `POST /pass` for every device the rule covers (`*` for a rule of every device), its kinds, one
+   day, under the renewal lock, looking again under it. A bundle is never replaced. [`cli.userFor`](cli/request.go),
+   [`cli.passByRule`](cli/request.go), [`issuer.me`](cli/member.go),
+   [`handlers.meRoute`](supabase/functions/issuer/handlers.ts).
+3. **`request jetson-1 --kinds info,exec --days 1 [--agent claude]`**, for what the rule does not cover. This
+   machine's key for that agent name is made once and kept, so an approved request and a renewal get a pass for the
+   same key. Only its public key is sent, in `POST /pass`, under the renewal lock. [`cli.request`](cli/request.go),
+   [`cli.requestKey`](cli/request.go), [`issuer.requestPass`](cli/issuer.go); design §3.3.
+4. **The issuer decides.** The access token must be a user of the project. A request for `*` names every registered
+   device (at most 64); every device named must be registered (404 otherwise). An owner naming `sub` gets the pass
+   `via: "owner"`; a request inside the user's rule (devices, or every device for a rule of `*`; kinds; at most
+   `max_days`) gets it `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; a request matching an approval the
+   owner gave (same key, devices, kinds, agent) gets it `via: "approval"`; any other is stored as pending and answered
+   202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused (an owner's pass
+   is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
    [`handlers.passRoute`](supabase/functions/issuer/handlers.ts),
+   [`handlers.allHosts`](supabase/functions/issuer/handlers.ts),
    [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
    [`handlers.insideRule`](supabase/functions/issuer/handlers.ts),
    [`handlers.approves`](supabase/functions/issuer/handlers.ts),
    [`handlers.grant`](supabase/functions/issuer/handlers.ts).
-4. **Approval.** On 202 the CLI prints the request id; the owner lists and approves with `approve`, and the user sends
-   the same `request` again. [`cli.approve`](cli/request.go),
+5. **Approval.** On 202 `request` prints the request id and exits 1; the owner lists and approves with `approve`, and
+   the user sends the same `request` again. [`cli.approve`](cli/request.go),
    [`handlers.approveRoute`](supabase/functions/issuer/handlers.ts).
-5. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. The item
+6. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. The item
    `renewal:<name>` is written first (its renewal off unless `via` is `rule` or absent), then the pass as
    `sender:<name>`, the default user. [`cli.issuedIdentity`](cli/issuer.go), [`cli.grantedRenewal`](cli/renewal.go),
    [`cli.keep`](cli/user.go); CONTRACT "Senders" 2.
-6. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
+7. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
    due, unless a renewal failed less than an hour ago and the pass is still valid. The command takes
    `renewal.lock` (5 s; longer when the pass has run out), looks again, sends the same request on the same key, and
    stores the new pass; the old one stays valid until its expiry. A 202 turns renewal off; a failure leaves a valid
@@ -132,11 +163,13 @@ error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users
    [`cli.runInfo`](cli/user.go), [`cli.ask`](cli/user.go).
 2. **Load the pass.** `DEVICE_ACCESS_BUNDLE` when set, else the store item of `--sender`, `DEVICE_ACCESS_SENDER` or
    the default user. The pass's `sub` must be the user's name and its `sender_key` the seed's public key, or nothing
-   is sent. [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go); CONTRACT "Senders" 2.
-3. **Renew if due**, as above. [`cli.renewIfDue`](cli/renewal.go).
+   is sent. [`cli.userFor`](cli/request.go), [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go);
+   CONTRACT "Senders" 2.
+3. **A pass by rule, or renew if due**, as above. [`cli.passByRule`](cli/request.go), [`cli.renewIfDue`](cli/renewal.go).
 4. **Find the device.** Its node key comes from the pass's `hosts` (a device not named there is an error). The
    newest device record whose signature checks is read from every gateway; one older than a timestamp seen before
-   is refused as a rollback (`board-timestamps.json`). It gives the device's Nostr key, X25519 key and relays.
+   is refused as a rollback (`board-timestamps.json`). It gives the device's Nostr key, X25519 key and relays; a record
+   older than 70 minutes is said on stderr ("looks offline") and the order still goes.
    [`board.newest`](cli/board.go), [`board.raiseFloor`](cli/board.go), [`Client.GetNewest`](pkarr/client.go),
    [`records.ParseDevice`](records/records.go); CONTRACT "Senders" 1, "Board" 3, 5.1.
 5. **The order.** A random 32-hex order id, the kind, the arguments, `issued_at` and the user's X25519 key for the
@@ -204,10 +237,12 @@ error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users
    [`owner.revoke`](cli/owner.go), [`localMode.revoke`](cli/owner_local.go),
    [`localMode.checkNoNewerOwnerRecord`](cli/owner_local.go), [`records.ParseOwner`](records/records.go);
    CONTRACT "Board" 5.2, "Senders" 5.
-2. **Issuer mode.** The same command sends `POST /revoke`: the owner (with a second factor) revokes any pass, a user
-   their own. The issuer reads the board, refuses with 409 when a newer owner record is there, stores the next state
-   (users fill it to 16 revoked passes, the owner to 24), publishes and reads back.
-   [`issuerMode.revoke`](cli/owner_issuer.go), [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts).
+2. **Issuer mode.** The same command sends `POST /revoke`: the owner revokes any pass, a user their own. The issuer
+   reads the board, refuses with 409 when a newer owner record is there, stores the next state (users fill it to 16
+   revoked passes, the owner to 24), publishes and reads back. `member remove` publishes the same way.
+   [`issuerMode.revoke`](cli/owner_issuer.go), [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts),
+   [`handlers.checkBoard`](supabase/functions/issuer/handlers.ts),
+   [`handlers.publishState`](supabase/functions/issuer/handlers.ts).
 3. **The device learns.** Every 5 minutes (`OWNER_RECORD_EVERY_S`) and at start the node reads the owner record from
    every gateway and takes it only when the owner key signed it and it is newer than the one held; it is written to
    `owner-record.txt` before use, and re-published unchanged every hour so that it stays on the DHT. From then on check
@@ -243,8 +278,8 @@ enforces it.
    (`no gateway took the owner record (...); ... run device-access revoke <jti> again`); the node stops when its
    configuration is missing or an answer cannot be written ([`node.loadConfig`](node/config.go),
    [`Node.commit`](node/node.go)). Nothing is skipped silently: a dropped event is logged with its reason.
-2. **Configuration is explicit.** Every setting is an environment variable or a flag listed in
-   [`docs/reference.md`](docs/reference.md), "Configuration, all explicit"; the node's are all required; whether the
+2. **Configuration is explicit.** Every setting is an environment variable, a flag or the lab link file `login` keeps,
+   listed in [`docs/reference.md`](docs/reference.md), "Configuration, all explicit"; the node's are all required; whether the
    owner key is local or in the issuer is decided once, in [`cli.openOwner`](cli/owner.go).
 3. **Nothing in the middle is trusted.** Gateways and relays carry bytes. The device checks the owner's signature
    on the pass and the owner record and the user's on the order; the user checks the device's on the answer; board

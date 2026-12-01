@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -18,9 +17,9 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The issuer mode, all explicit (docs/design/supabase-issuer.md §3.2): with DEVICE_ACCESS_ISSUER set every owner
-// signing goes through the issuer and the local owner key is never read; unset, the CLI is in today's local mode and
-// the other two variables are not read.
+// The issuer mode, all explicit (docs/design/supabase-issuer.md §3.2): with DEVICE_ACCESS_ISSUER set, or else a lab
+// link kept by login (cli/lab.go), every owner signing goes through the issuer and the local owner key is never read;
+// with neither, the CLI is in the local mode and DEVICE_ACCESS_ISSUER_KEY is not read.
 const (
 	issuerEnv      = "DEVICE_ACCESS_ISSUER"       // the project URL, https://<ref>.supabase.co
 	issuerKeyEnv   = "DEVICE_ACCESS_ISSUER_KEY"   // the project's publishable key, sent as apikey; required with the URL
@@ -39,30 +38,40 @@ const (
 
 // issuer is the client of the issuer function (§3.3) and of the project's Supabase Auth.
 type issuer struct {
-	base   string // DEVICE_ACCESS_ISSUER without a trailing "/"
-	apiKey string
-	token  string // DEVICE_ACCESS_ISSUER_TOKEN; "" means the stored session
-	store  Store
-	http   *http.Client
-	owner  ed25519.PublicKey // GET /owner-key, fetched once per run
+	base    string // the project URL without a trailing "/"
+	apiKey  string
+	source  string // where base and apiKey came from, for status and link
+	fromEnv bool   // from DEVICE_ACCESS_ISSUER and DEVICE_ACCESS_ISSUER_KEY, which win over a kept lab link
+	token   string // DEVICE_ACCESS_ISSUER_TOKEN; "" means the stored session
+	store   Store
+	http    *http.Client
+	owner   ed25519.PublicKey // GET /owner-key, fetched once per run
 }
 
-// openIssuer returns nil in local mode (DEVICE_ACCESS_ISSUER unset), and fails when the issuer mode lacks its key.
+func newIssuer(base, key, source string, fromEnv bool, store Store) *issuer {
+	return &issuer{base: base, apiKey: key, source: source, fromEnv: fromEnv, token: os.Getenv(issuerTokenEnv), store: store,
+		http: wire.NoRedirectHTTP(issuerTimeout)}
+}
+
+// openIssuer is the issuer of DEVICE_ACCESS_ISSUER (which then needs DEVICE_ACCESS_ISSUER_KEY), else of the lab link
+// login kept, else nil: the local mode.
 func openIssuer(store Store) (*issuer, error) {
 	base := strings.TrimRight(os.Getenv(issuerEnv), "/")
 	if base == "" {
-		return nil, nil
+		linkBase, linkKey, path, found, err := storedLabLink()
+		if err != nil || !found {
+			return nil, err
+		}
+		return newIssuer(linkBase, linkKey, "the lab link in "+path, false, store), nil
 	}
-	u, err := url.Parse(base)
-	secure := err == nil && (u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname())))
-	if !secure || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("%s %q is not the project URL https://<ref>.supabase.co (no path; http:// only on the loopback, for a local Supabase)", issuerEnv, base)
+	if err := checkIssuerURL(base, issuerEnv); err != nil {
+		return nil, err
 	}
 	key := os.Getenv(issuerKeyEnv)
 	if key == "" {
 		return nil, fmt.Errorf("%s is set, but %s is not: set it to the project's publishable key", issuerEnv, issuerKeyEnv)
 	}
-	return &issuer{base: base, apiKey: key, token: os.Getenv(issuerTokenEnv), store: store, http: wire.NoRedirectHTTP(issuerTimeout)}, nil
+	return newIssuer(base, key, issuerEnv, true, store), nil
 }
 
 func isLoopback(host string) bool {
@@ -72,7 +81,18 @@ func isLoopback(host string) bool {
 
 // needIssuer is the error of a command that exists only in the issuer mode.
 func needIssuer(command string) error {
-	return fmt.Errorf("%s works only in the issuer mode: set %s to the project URL and %s to its publishable key", command, issuerEnv, issuerKeyEnv)
+	return fmt.Errorf("%s works only in the issuer mode: run device-access login <lab link> (the owner's device-access link prints it), or set %s to the project URL and %s to its publishable key",
+		command, issuerEnv, issuerKeyEnv)
+}
+
+// loggedIn: an access token is at hand, DEVICE_ACCESS_ISSUER_TOKEN or the session login kept (maybe expired: the call
+// refreshes it).
+func (c *issuer) loggedIn() (bool, error) {
+	if c.token != "" {
+		return true, nil
+	}
+	session, err := readJSON[issuerSession](c.store, issuerSessionAccount)
+	return session.AccessToken != "", err
 }
 
 // issuerSession is what login keeps in the store account issuer-session.

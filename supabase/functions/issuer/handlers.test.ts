@@ -27,9 +27,13 @@ import {
 
 const vectors = JSON.parse(readFileSync(new URL("./testdata/vectors.json", import.meta.url), "utf8"));
 
-const OWNER = { id: "00000000-0000-4000-8000-00000000000a", email: "owner@example.test" };
-const ANNA = { id: "00000000-0000-4000-8000-0000000000a1", email: "anna@example.test" };
-const BOB = { id: "00000000-0000-4000-8000-0000000000b0", email: "bob@example.test" };
+// The users as Auth answers them; the owner has a verified second factor, unless OWNER_NO_FACTOR.
+const OWNER: User = { id: "00000000-0000-4000-8000-00000000000a", email: "owner@example.test", verifiedFactor: true };
+const OWNER_NO_FACTOR: User = { ...OWNER, verifiedFactor: false };
+const ANNA: User = { id: "00000000-0000-4000-8000-0000000000a1", email: "anna@example.test", verifiedFactor: false };
+const BOB: User = { id: "00000000-0000-4000-8000-0000000000b0", email: "bob@example.test", verifiedFactor: false };
+const CAROL: User = { id: "00000000-0000-4000-8000-0000000000c0", email: "carol@example.test", verifiedFactor: false };
+const CAROL_FACTOR: User = { ...CAROL, verifiedFactor: true };
 const GATEWAYS = ["https://gw-one.test", "https://gw-two.test/"];
 const JETSON_KEY = "amV0c29uLTEtbm9kZS1rZXktMzItYnl0ZXMtLS0tLS0";
 const PI_KEY = "cGktMi1ub2RlLWtleS0zMi1ieXRlcy0tLS0tLS0tLS0";
@@ -41,17 +45,21 @@ const MAX_LISTED_BY_USERS = 16;
 
 // ---- access tokens: JWTs as Auth makes them (claims sub and aal), each one Auth takes for its user
 
-function accessToken(user: User, aal: string): string {
+function accessToken(user: User, aal: string, session = "s1"): string {
   const part = (value: unknown) => b64(utf8(JSON.stringify(value)));
-  return `${part({ alg: "ES256", typ: "JWT" })}.${part({ sub: user.id, aal, role: "authenticated" })}.c2lnbmF0dXJl`;
+  return `${part({ alg: "ES256", typ: "JWT" })}.${part({ sub: user.id, aal, role: "authenticated", session_id: session })}.c2lnbmF0dXJl`;
 }
 
-// A caller by name: the owner with a second factor ("t-owner") or without ("t-owner-aal1"), and two users.
+// A caller by name: the owner with a verified factor in a session that used it ("t-owner") or not ("t-owner-aal1"),
+// the owner without any factor ("t-owner-nofactor"), and users.
 const SESSIONS: Record<string, { user: User; token: string }> = {
   "t-owner": { user: OWNER, token: accessToken(OWNER, "aal2") },
   "t-owner-aal1": { user: OWNER, token: accessToken(OWNER, "aal1") },
+  "t-owner-nofactor": { user: OWNER_NO_FACTOR, token: accessToken(OWNER_NO_FACTOR, "aal1", "s2") },
   "t-anna": { user: ANNA, token: accessToken(ANNA, "aal1") },
   "t-bob": { user: BOB, token: accessToken(BOB, "aal1") },
+  "t-carol": { user: CAROL, token: accessToken(CAROL, "aal1") },
+  "t-carol-factor-aal1": { user: CAROL_FACTOR, token: accessToken(CAROL_FACTOR, "aal1", "s2") },
 };
 const SECOND_FACTOR = "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
 const USERS_FULL = "the revocation list has no room left for users; ask the owner to revoke";
@@ -74,6 +82,7 @@ function fakeDb(clock: { nowMs: number }) {
   const state = {
     rules: new Map<string, Rule>(),
     devices: new Map<string, string>([["jetson", JETSON_KEY], ["pi-2", PI_KEY]]),
+    addedBy: new Map<string, string>(), // devices.added_by: set by issuer_add_device, a member's device
     requests: [] as RequestRow[],
     passes: new Map<string, PassRow>(),
     imported: new Map<string, number>(), // imported_revocations: jti -> exp
@@ -82,8 +91,13 @@ function fakeDb(clock: { nowMs: number }) {
     audit: [] as Array<{ userId: string; action: string; detail: Record<string, unknown> }>,
     ids: 0,
   };
-  const emails = new Map([OWNER, ANNA, BOB].map((user) => [user.id, user.email]));
+  // auth.users: id -> email; Auth's admin API adds to it (world's auth.createUser).
+  const emails = new Map([OWNER, ANNA, BOB, CAROL].map((user) => [user.id, user.email]));
   const cutoff = () => Math.floor(clock.nowMs / 1000) - DAY_S;
+  const nowS = () => Math.floor(clock.nowMs / 1000);
+  const live = (userId: string) =>
+    [...state.passes].filter(([, pass]) => pass.userId === userId && !pass.revoked && pass.exp > nowS()).map(([jti]) => jti)
+      .sort();
   /** The jtis revoke_and_next lists: revoked (or this one) and unexpired, from the three tables. */
   function listed(jti: string | null): Set<string> {
     const out = new Set<string>();
@@ -209,8 +223,77 @@ function fakeDb(clock: { nowMs: number }) {
     async audit(userId, action, detail) {
       state.audit.push({ userId, action, detail });
     },
+    // ---- the lab flow, as migration *_issuer_lab_members.sql has it
+    async allDevices() {
+      return [...state.devices].map(([name, nodeKey]) => ({ name, nodeKey })).sort((a, b) => a.name < b.name ? -1 : 1);
+    },
+    async userIdByEmail(email) {
+      const ids = [...emails].filter(([, known]) => known?.toLowerCase() === email.toLowerCase()).map(([id]) => id);
+      return ids[0] ?? null;
+    },
+    async addMember(member) {
+      const rule = state.rules.get(member.userId);
+      const fields = { devices: member.devices, kinds: member.kinds, maxDays: member.maxDays, mayAddDevices: member.mayAddDevices };
+      let sub = rule?.sub ?? member.subBase;
+      if (rule === undefined) {
+        const taken = new Set([...state.rules.values()].map((other) => other.sub));
+        for (let n = 2; taken.has(sub); n++) sub = `${member.subBase}-${n}`;
+      }
+      state.rules.set(member.userId, { sub, ...fields });
+      const outcome = rule === undefined ? "added" : "updated";
+      state.audit.push({ userId: member.by, action: "member_add", detail: { user_id: member.userId, outcome, sub } });
+      return { outcome, sub };
+    },
+    async members() {
+      return [...state.rules].map(([userId, rule]) => ({ email: emails.get(userId) ?? null, ...rule }))
+        .sort((a, b) => a.sub < b.sub ? -1 : 1);
+    },
+    async livePasses(userId) {
+      return live(userId);
+    },
+    async removeMember(by, userId) {
+      const revoked = live(userId);
+      const jtis = listed(null);
+      for (const jti of revoked) jtis.add(jti);
+      if (revoked.length > 0 && jtis.size > MAX_REVOKED_IN_RECORD) {
+        return { outcome: "too_many", count: jtis.size, limit: MAX_REVOKED_IN_RECORD };
+      }
+      const ruleDeleted = state.rules.delete(userId);
+      if (revoked.length === 0) {
+        state.audit.push({ userId: by, action: "member_remove", detail: { user_id: userId, rule_deleted: ruleDeleted } });
+        return { outcome: "removed", ruleDeleted };
+      }
+      for (const jti of revoked) (state.passes.get(jti) as PassRow).revoked = true;
+      state.owner = { revSeq: state.owner.revSeq + 1, timestampUs: Math.max(clock.nowMs * 1000, state.owner.timestampUs + 1) };
+      state.audit.push({ userId: by, action: "member_remove", detail: { user_id: userId, rule_deleted: ruleDeleted, revoked } });
+      return { outcome: "revoked", ruleDeleted, revoked, ...state.owner, jtis: [...jtis].sort() };
+    },
+    async addDevice(by, name, nodeKey) {
+      const held = state.devices.get(name);
+      if (held !== undefined && held !== nodeKey) return "taken";
+      if (held === undefined) {
+        state.devices.set(name, nodeKey);
+        state.addedBy.set(name, by);
+      }
+      state.audit.push({ userId: by, action: "device", detail: { name, by_owner: false } });
+      return "stored";
+    },
+    async removeDevice(by, name, byOwner) {
+      if (!state.devices.has(name)) return "unknown";
+      if (!byOwner && state.addedBy.get(name) !== by) return "not_yours";
+      state.devices.delete(name);
+      state.addedBy.delete(name);
+      state.audit.push({ userId: by, action: "device_remove", detail: { name, by_owner: byOwner } });
+      return "removed";
+    },
   };
-  return { db, state };
+  /** Auth's admin API: a new confirmed user without a password (POST /auth/v1/admin/users). */
+  function createUser(email: string): string {
+    const id = `00000000-0000-4000-a000-${String(emails.size).padStart(12, "0")}`;
+    emails.set(id, email);
+    return id;
+  }
+  return { db, state, emails, createUser };
 }
 
 // ---- the world: deps with fakes, and a caller
@@ -254,7 +337,8 @@ function world(
   options: { env?: Record<string, string | undefined>; gateway?: (call: GatewayCall, board: Gateway) => Response | Promise<Response> } = {},
 ) {
   const clock = { nowMs: NOW_MS };
-  const { db, state } = fakeDb(clock);
+  const { db, state, emails, createUser } = fakeDb(clock);
+  const created: string[] = []; // the emails Auth's admin API was asked to create
   const board = fakeBoard();
   const puts: Array<{ url: string; method: string; body: Uint8Array }> = [];
   const gets: string[] = [];
@@ -265,7 +349,13 @@ function world(
   const deps: Deps = {
     env: options.env ?? ENV,
     db,
-    auth: { user: async (token) => accepted.get(token) ?? null },
+    auth: {
+      user: async (token) => accepted.get(token) ?? null,
+      createUser: async (email) => {
+        created.push(email);
+        return createUser(email);
+      },
+    },
     fetch: async (url, init) => {
       const method = init.method ?? "GET";
       const body = init.body === undefined || init.body === null ? null : init.body as Uint8Array;
@@ -292,10 +382,10 @@ function world(
     );
     return { status: response.status, body: await response.json() };
   }
-  return { state, clock, board, puts, gets, logs, accepted, call };
+  return { state, clock, board, puts, gets, logs, accepted, emails, created, call };
 }
 
-const ANNA_RULE: Rule = { sub: "anna", devices: ["jetson"], kinds: ["info", "exec"], maxDays: 3 };
+const ANNA_RULE: Rule = { sub: "anna", devices: ["jetson"], kinds: ["info", "exec"], maxDays: 3, mayAddDevices: false };
 
 function passBody(overrides: Record<string, unknown> = {}) {
   return { sender_key: SENDER_KEY, devices: ["jetson"], kinds: ["info"], days: 1, ...overrides };
@@ -915,9 +1005,9 @@ test("two concurrent revokes: both 200, the board serves the later record and it
   }
 });
 
-// ---- review finding 3: the owner's routes need a second factor (design §3.8.4)
+// ---- the second factor: optional, and enforced once enrolled (design §3.8.4 as changed by §3.11)
 
-test("the owner without a second factor (aal1) gets 403 on every owner route; with it (aal2) each is allowed", async () => {
+test("the owner with a verified factor gets 403 at aal1 on every owner route; at aal2, or without any factor, each is allowed", async () => {
   async function ownerCalls(w: ReturnType<typeof world>, token: string) {
     w.state.rules.set(ANNA.id, ANNA_RULE);
     const annaPass = await w.call("POST", "/pass", passBody());
@@ -948,6 +1038,25 @@ test("the owner without a second factor (aal1) gets 403 on every owner route; wi
 
   const aal2 = world();
   for (const [route, answer] of await ownerCalls(aal2, "t-owner")) assert.equal(answer.status, 200, route);
+
+  // No verified factor at all: the owner's aal1 session is enough, and the owner counts as the owner (24 in the record).
+  const noFactor = world();
+  for (const [route, answer] of await ownerCalls(noFactor, "t-owner-nofactor")) assert.equal(answer.status, 200, route);
+  assert.deepEqual(
+    noFactor.state.audit.filter((row) => row.action === "revoke").map((row) => row.detail.by_owner),
+    [true],
+  );
+});
+
+test("a member who may add devices and has a verified factor is refused at aal1, as the owner is", async () => {
+  const w = world();
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol", mayAddDevices: true });
+  const devices = { name: "nas", key: b64(new Uint8Array(32).fill(3)) };
+  assert.deepEqual(await w.call("POST", "/devices", devices, "t-carol-factor-aal1"), {
+    status: 403,
+    body: { error: SECOND_FACTOR },
+  });
+  assert.equal((await w.call("POST", "/devices", devices, "t-carol")).status, 200, "no factor: aal1 is enough");
 });
 
 test("a user's own routes work at aal1, for a user and for the owner; a token without aal is aal1", async () => {
@@ -961,7 +1070,7 @@ test("a user's own routes work at aal1, for a user and for the owner; a token wi
     assert.equal((await w.call("POST", "/revoke", { jti: granted.body.jti }, token)).status, 200, token);
   }
   const noAal = `${b64(utf8("{}"))}.${b64(utf8(JSON.stringify({ sub: OWNER.id })))}.c2ln`;
-  w.accepted.set(noAal, OWNER);
+  w.accepted.set(noAal, OWNER); // the owner has a verified factor: a token without aal is not aal2
   assert.deepEqual(await w.call("GET", "/requests", undefined, noAal), { status: 403, body: { error: SECOND_FACTOR } });
 });
 
@@ -1174,6 +1283,246 @@ test("no token or a token Auth does not take is a 401; an unknown route a 404; a
   assert.equal(w.state.audit.length, 0, "nothing is audited for a caller nobody knows");
 });
 
+// ---- the lab flow (design §3.11): members, every device, members who add devices, GET /me
+
+function memberBody(email: string, overrides: Record<string, unknown> = {}) {
+  return { email, devices: ["*"], kinds: ["info", "exec"], max_days: 7, may_add_devices: true, ...overrides };
+}
+
+test("member-add creates the user and the rule; only the owner may; a second add updates and keeps the sub", async () => {
+  const w = world();
+  const body = memberBody("Dora.Lee+lab@example.test");
+  assert.equal((await w.call("POST", "/member-add", body, "t-anna")).status, 403);
+  assert.deepEqual(await w.call("POST", "/member-add", body, "t-owner-aal1"), { status: 403, body: { error: SECOND_FACTOR } });
+  assert.deepEqual(w.created, [], "a refused call creates no user");
+
+  const added = await w.call("POST", "/member-add", body, "t-owner");
+  assert.equal(added.status, 200);
+  const userId = added.body.user_id;
+  assert.deepEqual(added.body, {
+    email: "dora.lee+lab@example.test",
+    user_id: userId,
+    user_created: true,
+    rule: "added",
+    sub: "dora-lee-lab",
+    devices: ["*"],
+    kinds: ["info", "exec"],
+    max_days: 7,
+    may_add_devices: true,
+  });
+  assert.deepEqual(w.created, ["dora.lee+lab@example.test"]);
+  assert.deepEqual(w.state.rules.get(userId), {
+    sub: "dora-lee-lab",
+    devices: ["*"],
+    kinds: ["info", "exec"],
+    maxDays: 7,
+    mayAddDevices: true,
+  });
+  assert.deepEqual(w.state.audit.at(-1), {
+    userId: OWNER.id,
+    action: "member_add",
+    detail: { user_id: userId, outcome: "added", sub: "dora-lee-lab" },
+  });
+
+  const updated = await w.call("POST", "/member-add", { ...body, devices: ["jetson"], may_add_devices: false }, "t-owner");
+  assert.equal(updated.body.rule, "updated");
+  assert.equal(updated.body.user_created, false);
+  assert.equal(updated.body.sub, "dora-lee-lab", "the sub stays: the name devices see and renewals use");
+  assert.deepEqual(w.created, ["dora.lee+lab@example.test"], "an existing user is not created again");
+
+  // An existing user (anna, no rule yet) gets a rule; the subs stay unique.
+  w.state.rules.set(BOB.id, { ...ANNA_RULE, sub: "anna" });
+  const anna = await w.call("POST", "/member-add", memberBody("anna@example.test"), "t-owner");
+  assert.deepEqual([anna.body.user_id, anna.body.user_created, anna.body.sub], [ANNA.id, false, "anna-2"]);
+
+  const unknown = await w.call("POST", "/member-add", memberBody("eve@example.test", { devices: ["jetson", "nas"] }), "t-owner");
+  assert.equal(unknown.status, 404);
+  assert.match(unknown.body.error, /unknown device nas/);
+  for (const bad of [
+    memberBody("not-an-email"),
+    memberBody("eve@example.test", { devices: ["*", "jetson"] }),
+    memberBody("eve@example.test", { devices: [] }),
+    memberBody("eve@example.test", { max_days: 31 }),
+    memberBody("eve@example.test", { kinds: ["root"] }),
+    memberBody("eve@example.test", { may_add_devices: "yes" }),
+    { email: "eve@example.test" },
+  ]) {
+    assert.equal((await w.call("POST", "/member-add", bad, "t-owner")).status, 400, JSON.stringify(bad));
+  }
+  assert.ok(!w.created.includes("eve@example.test"), "bad input creates no user");
+});
+
+test("members lists the rules; member-remove deletes the rule and revokes the member's live passes in one record", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  w.state.rules.set(BOB.id, { ...ANNA_RULE, sub: "bob" });
+  const annas = [(await w.call("POST", "/pass", passBody())).body.jti, (await w.call("POST", "/pass", passBody())).body.jti];
+  const bobs = (await w.call("POST", "/pass", passBody(), "t-bob")).body.jti;
+
+  assert.equal((await w.call("GET", "/members", undefined, "t-anna")).status, 403);
+  assert.deepEqual((await w.call("GET", "/members", undefined, "t-owner")).body, {
+    members: [
+      { email: ANNA.email, sub: "anna", devices: ["jetson"], kinds: ["info", "exec"], max_days: 3, may_add_devices: false },
+      { email: BOB.email, sub: "bob", devices: ["jetson"], kinds: ["info", "exec"], max_days: 3, may_add_devices: false },
+    ],
+  });
+
+  assert.equal((await w.call("POST", "/member-remove", { email: ANNA.email }, "t-anna")).status, 403);
+  assert.equal(w.puts.length, 0);
+  const removed = await w.call("POST", "/member-remove", { email: "ANNA@example.test" }, "t-owner");
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(removed.body.rule_deleted, true);
+  assert.deepEqual(removed.body.revoked, [...annas].sort());
+  assert.equal(removed.body.rev_seq, 1);
+  assert.deepEqual(w.puts[0].body.slice(72), buildRecord(unb64(vectors.owner_key)!, ownerEntries(1, [...annas].sort())));
+  for (const jti of annas) assert.equal(w.state.passes.get(jti)?.revoked, true);
+  assert.equal(w.state.passes.get(bobs)?.revoked, false, "another member's pass stays");
+  assert.ok(!w.state.rules.has(ANNA.id));
+  assert.equal((await w.call("POST", "/pass", passBody())).status, 202, "no rule: a request waits for approval");
+  assert.ok(w.state.audit.some((row) => row.action === "publish" && row.userId === OWNER.id));
+
+  // No live pass: the rule goes, the owner record does not change.
+  const puts = w.puts.length;
+  w.state.passes.get(bobs)!.revoked = true;
+  assert.deepEqual(await w.call("POST", "/member-remove", { email: BOB.email }, "t-owner"), {
+    status: 200,
+    body: { email: BOB.email, rule_deleted: true, revoked: [] },
+  });
+  assert.equal(w.puts.length, puts);
+  assert.equal((await w.call("POST", "/member-remove", { email: "nobody@example.test" }, "t-owner")).status, 404);
+});
+
+test("a member who may add devices signs an invite and registers a new device; without the flag, or a stranger, may not", async () => {
+  const w = world();
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol", devices: ["*"], mayAddDevices: true });
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  const key = b64(new Uint8Array(32).fill(3));
+  const invite = inviteBody({ name: "pi-7" });
+  for (const token of ["t-anna", "t-bob"]) {
+    assert.equal((await w.call("POST", "/sign-invite", invite, token)).status, 403, token);
+    const refused = await w.call("POST", "/devices", { name: "pi-7", key }, token);
+    assert.deepEqual(refused, {
+      status: 403,
+      body: { error: "/devices is for the owner and for the members who may add devices" },
+    }, token);
+  }
+  assert.ok(!w.state.devices.has("pi-7"));
+
+  assert.equal((await w.call("POST", "/sign-invite", invite, "t-carol")).status, 200);
+  assert.deepEqual(await w.call("POST", "/devices", { name: "pi-7", key }, "t-carol"), { status: 200, body: { ok: true } });
+  assert.equal(w.state.devices.get("pi-7"), key);
+  assert.deepEqual(
+    w.state.audit.filter((row) => ["sign_invite", "device"].includes(row.action)).map((row) => [row.action, row.userId, row.detail.by_owner]),
+    [["sign_invite", CAROL.id, false], ["device", CAROL.id, false]],
+  );
+  // The same device again is fine (an enroll after a failed add); another key under a name the issuer holds is not,
+  // nor an invite for that name: only the owner re-pins a device.
+  assert.equal((await w.call("POST", "/devices", { name: "pi-7", key }, "t-carol")).status, 200);
+  const repin = await w.call("POST", "/devices", { name: "jetson", key }, "t-carol");
+  assert.equal(repin.status, 409);
+  assert.match(repin.body.error, /jetson is registered with another node key: only the owner re-pins a device/);
+  assert.equal(w.state.devices.get("jetson"), JETSON_KEY);
+  assert.equal((await w.call("POST", "/sign-invite", inviteBody({ name: "jetson" }), "t-carol")).status, 409);
+  assert.equal((await w.call("POST", "/devices", { name: "jetson", key }, "t-owner")).status, 200, "the owner re-pins");
+
+  // The pass by rule (every device) names the device carol added.
+  const granted = await w.call("POST", "/pass", passBody({ devices: ["*"] }), "t-carol");
+  assert.deepEqual((await openPass(granted.body.pass)).hosts.map((host: { name: string }) => host.name), ["jetson", "pi-2", "pi-7"]);
+});
+
+test("device-remove: the owner removes any device, a member who may add devices only one he added", async () => {
+  const w = world();
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol", devices: ["*"], mayAddDevices: true });
+  w.state.rules.set(ANNA.id, { ...ANNA_RULE, devices: ["*"] });
+  const key = b64(new Uint8Array(32).fill(3));
+  await w.call("POST", "/devices", { name: "pi-7", key }, "t-carol");
+
+  assert.equal((await w.call("POST", "/device-remove", { name: "pi-7" }, "t-anna")).status, 403);
+  const notCarols = await w.call("POST", "/device-remove", { name: "jetson" }, "t-carol");
+  assert.deepEqual(notCarols, { status: 403, body: { error: "jetson was not added by you: only the owner removes it" } });
+  assert.deepEqual(await w.call("POST", "/device-remove", { name: "pi-7" }, "t-carol"), { status: 200, body: { removed: "pi-7" } });
+  assert.deepEqual(await w.call("POST", "/device-remove", { name: "jetson" }, "t-owner"), { status: 200, body: { removed: "jetson" } });
+  assert.equal((await w.call("POST", "/device-remove", { name: "jetson" }, "t-owner")).status, 404);
+  assert.deepEqual([...w.state.devices.keys()], ["pi-2"]);
+  assert.deepEqual(
+    w.state.audit.filter((row) => row.action === "device_remove").map((row) => [row.userId, row.detail]),
+    [[CAROL.id, { name: "pi-7", by_owner: false }], [OWNER.id, { name: "jetson", by_owner: true }]],
+  );
+  // A new pass no longer names it; a request naming it is a 404.
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["jetson"] }))).status, 404);
+  const all = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.deepEqual((await openPass(all.body.pass)).hosts, [{ name: "pi-2", key: PI_KEY }]);
+});
+
+test("a rule of every device (*) covers a device registered after the rule was written", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, { ...ANNA_RULE, devices: ["*"] });
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["nas"] }))).status, 404, "not registered yet");
+  const key = b64(new Uint8Array(32).fill(3));
+  assert.equal((await w.call("POST", "/devices", { name: "nas", key }, "t-owner")).status, 200);
+  const granted = await w.call("POST", "/pass", passBody({ devices: ["nas", "jetson"] }));
+  assert.equal(granted.status, 200);
+  assert.equal(granted.body.via, "rule");
+  assert.deepEqual((await openPass(granted.body.pass)).hosts, [{ name: "nas", key }, { name: "jetson", key: JETSON_KEY }]);
+});
+
+test("a request for * gets exactly the registered devices, by name; none registered is 404, over 64 a 400", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, { ...ANNA_RULE, devices: ["*"] });
+  w.state.devices.set("aaa", b64(new Uint8Array(32).fill(4)));
+  const granted = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.equal(granted.status, 200);
+  assert.deepEqual((await openPass(granted.body.pass)).hosts, [
+    { name: "aaa", key: b64(new Uint8Array(32).fill(4)) },
+    { name: "jetson", key: JETSON_KEY },
+    { name: "pi-2", key: PI_KEY },
+  ]);
+  // With a rule of named devices, * names every registered device too, so it is outside the rule and waits.
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  const pending = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.equal(pending.status, 202);
+  assert.deepEqual(w.state.requests.at(-1)?.devices, ["aaa", "jetson", "pi-2"], "the stored request names the devices");
+
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["*", "jetson"] }))).status, 400);
+  for (let i = 0; i < 62; i++) w.state.devices.set(`d${i}`, b64(new Uint8Array(32).fill(5)));
+  const over = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.deepEqual(over, {
+    status: 400,
+    body: { error: "65 devices are registered, more than the 64 one pass names: name the devices you need" },
+  });
+  w.state.devices.clear();
+  const none = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.equal(none.status, 404);
+  assert.match(none.body.error, /no device is registered yet/);
+});
+
+test("GET /me answers the caller's rule, whether he is the owner, and the registered devices his rule covers", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol", devices: ["*"], maxDays: 7, mayAddDevices: true });
+  const jetson = { name: "jetson", node_key: JETSON_KEY };
+  const pi = { name: "pi-2", node_key: PI_KEY };
+  assert.deepEqual(await w.call("GET", "/me", undefined, "t-anna"), {
+    status: 200,
+    body: {
+      email: ANNA.email,
+      admin: false,
+      rule: { sub: "anna", devices: ["jetson"], kinds: ["info", "exec"], max_days: 3, may_add_devices: false },
+      registered: [jetson],
+    },
+  });
+  const carol = await w.call("GET", "/me", undefined, "t-carol");
+  assert.deepEqual(carol.body.rule.devices, ["*"]);
+  assert.deepEqual(carol.body.registered, [jetson, pi]);
+  assert.deepEqual((await w.call("GET", "/me", undefined, "t-bob")).body, { email: BOB.email, admin: false, rule: null, registered: [] });
+  assert.deepEqual((await w.call("GET", "/me", undefined, "t-owner-aal1")).body, {
+    email: OWNER.email,
+    admin: true,
+    rule: null,
+    registered: [jetson, pi],
+  });
+});
+
 // ---- the real deps' wire: what they send to Auth and PostgREST
 
 test("the real deps call Auth with the caller's token and PostgREST with the secret key as apikey only", async () => {
@@ -1184,7 +1533,7 @@ test("the real deps call Auth with the caller's token and PostgREST with the sec
     return Response.json({ outcome: "granted" });
   };
   const user = await supabaseAuth(ENV, fakeFetch).user("access-token");
-  assert.deepEqual(user, { id: ANNA.id, email: ANNA.email });
+  assert.deepEqual(user, { id: ANNA.id, email: ANNA.email, verifiedFactor: false });
   assert.equal(sent[0].url, "https://ref.supabase.test/auth/v1/user");
   assert.deepEqual(sent[0].init.headers, { apikey: "sb_secret_test", Authorization: "Bearer access-token" });
 
@@ -1261,4 +1610,60 @@ test("the real deps call Auth with the caller's token and PostgREST with the sec
   const rejected = await supabaseAuth(ENV, async () => new Response('{"msg":"bad_jwt"}', { status: 403 })).user("x");
   assert.equal(rejected, null);
   await assert.rejects(postgrestDb(ENV, async () => new Response("boom", { status: 500 })).rule(ANNA.id), /answered 500/);
+});
+
+test("the real deps read the user's factors, create a user through Auth's admin API, and call the lab flow's SQL", async () => {
+  // GET /auth/v1/user answers the factors (supabase/auth internal/models/user.go Factors, omitempty): only a verified one
+  // counts.
+  const factors = (list: unknown) => async () => Response.json({ id: ANNA.id, email: ANNA.email, factors: list });
+  const auth = (list: unknown) => supabaseAuth(ENV, factors(list)).user("t");
+  assert.equal((await auth([{ id: "f1", status: "unverified", factor_type: "totp" }]))?.verifiedFactor, false);
+  assert.equal((await auth([{ id: "f1", status: "verified", factor_type: "totp" }]))?.verifiedFactor, true);
+  await assert.rejects(auth("not a list"), /factors is not a list/);
+
+  const sent: Array<{ url: string; init: RequestInit }> = [];
+  const created = await supabaseAuth(ENV, async (url, init) => {
+    sent.push({ url, init });
+    return Response.json({ id: CAROL.id, email: CAROL.email });
+  }).createUser("carol@example.test");
+  assert.equal(created, CAROL.id);
+  assert.equal(sent[0].url, "https://ref.supabase.test/auth/v1/admin/users");
+  assert.equal(sent[0].init.method, "POST");
+  assert.deepEqual(sent[0].init.headers, { apikey: "sb_secret_test", "Content-Type": "application/json" });
+  assert.deepEqual(JSON.parse(sent[0].init.body as string), { email: "carol@example.test", email_confirm: true });
+  const exists = supabaseAuth(ENV, async () => Response.json({ code: 422, error_code: "email_exists" }, { status: 422 }));
+  await assert.rejects(exists.createUser("carol@example.test"), /answered 422/);
+
+  const calls: Array<{ path: string; body: unknown }> = [];
+  const answers: Record<string, unknown> = {
+    "rpc/issuer_user_id": null,
+    "rpc/issuer_member_add": { outcome: "added", sub: "carol" },
+    "rpc/issuer_member_remove": { outcome: "removed", rule_deleted: true },
+    "rpc/issuer_add_device": { outcome: "taken" },
+    "rpc/issuer_remove_device": { outcome: "not_yours" },
+  };
+  const db = postgrestDb(ENV, async (url, init) => {
+    const path = url.replace("https://ref.supabase.test/rest/v1/", "");
+    calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body as string) });
+    const name = path.split("?")[0];
+    return Response.json(Object.hasOwn(answers, name) ? answers[name] : []);
+  });
+  assert.equal(await db.userIdByEmail("carol@example.test"), null);
+  const member = { by: OWNER.id, userId: CAROL.id, userCreated: true, subBase: "carol", devices: ["*"], kinds: ["info"], maxDays: 7, mayAddDevices: true };
+  assert.deepEqual(await db.addMember(member), { outcome: "added", sub: "carol" });
+  assert.deepEqual(await db.removeMember(OWNER.id, CAROL.id), { outcome: "removed", ruleDeleted: true });
+  assert.equal(await db.addDevice(CAROL.id, "pi-7", JETSON_KEY), "taken");
+  assert.equal(await db.removeDevice(CAROL.id, "jetson", false), "not_yours");
+  assert.deepEqual(await db.livePasses(CAROL.id, NOW_S), []);
+  assert.deepEqual(calls.map((call) => [call.path, call.body]), [
+    ["rpc/issuer_user_id", { p_email: "carol@example.test" }],
+    ["rpc/issuer_member_add", {
+      p_by: OWNER.id, p_user_id: CAROL.id, p_user_created: true, p_sub_base: "carol", p_devices: ["*"], p_kinds: ["info"],
+      p_max_days: 7, p_may_add_devices: true,
+    }],
+    ["rpc/issuer_member_remove", { p_by: OWNER.id, p_user_id: CAROL.id }],
+    ["rpc/issuer_add_device", { p_by: CAROL.id, p_name: "pi-7", p_key: JETSON_KEY }],
+    ["rpc/issuer_remove_device", { p_by: CAROL.id, p_name: "jetson", p_by_owner: false }],
+    [`passes?select=jti&user_id=eq.${CAROL.id}&revoked_at=is.null&exp=gt.${NOW_S}&order=jti.asc`, undefined],
+  ]);
 });

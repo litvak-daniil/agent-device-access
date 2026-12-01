@@ -73,9 +73,9 @@ class Transcript:
         read (login's password and code)."""
         return self._run(["device-access", *args], [str(self.cli), *args], timeout_s, stdin, env)
 
-    def shell(self, line: str, timeout_s: float = 300.0) -> subprocess.CompletedProcess[str]:
-        """A shell line on this Mac, as README.md writes it."""
-        return self._run([line], ["/bin/sh", "-c", line], timeout_s)
+    def shell(self, line: str, timeout_s: float = 300.0, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        """A shell line on this Mac, as README.md writes it; `stdin` is what a person pastes into it (`use -`)."""
+        return self._run([line], ["/bin/sh", "-c", line], timeout_s, stdin)
 
     def device(
         self, script: str, timeout_s: float = 120.0, *, quiet: bool = False, stdin: str | None = None

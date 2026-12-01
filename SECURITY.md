@@ -80,15 +80,30 @@ They cannot:
 2. The owner key is the function's secret `OWNER_SEED`, never logged or returned; whoever reads it can sign passes
    [design §3.4, supabase/README "Secrets and settings the function reads" 1]. It is not in Supabase Vault, which
    decrypts for any SQL session [design §4.2].
-3. The admins (`ISSUER_ADMINS`) may name any user in `/pass` with no rule applied, sign invites and register devices
-   [design §3.3, supabase/README "Secrets and settings the function reads" 2], so an admin's login is worth as much
-   as the owner key (inference).
-4. A user's private key is made on the user's machine and never leaves it; the issuer sees only its public key
+3. The admins (`ISSUER_ADMINS`) may name any user in `/pass` with no rule applied, add members, sign invites and
+   register devices [design §3.3, supabase/README "Secrets and settings the function reads" 2], so an admin's login is
+   worth as much as the owner key (inference).
+4. The second factor is optional and enforced once enrolled [design §3.11]: an owner without a verified factor uses
+   his commands from any session. So whoever steals that session (its refresh token on his machine, or his Google
+   account) can sign a pass for any name, add members and devices, approve and revoke, and enroll a factor of his own,
+   which locks the owner out of his commands until he deletes it in the dashboard. Once the owner has a verified
+   factor, a session that did not use it is refused his commands; `device-access mfa enroll` adds one.
+5. A member whose rule may add devices (`member add`'s default) signs invites and registers devices under new names
+   only, and removes only devices he added: a name the issuer holds keeps its node key, so he cannot point the passes
+   of another device at a node of his own [design §3.11]. Every such call is an audit row with his user id. A pass by
+   rule names every device the rule covers, and `exec` is root on each (see `exec` is root): `member add --kinds info`
+   or `--devices a,b` narrows it.
+6. A member is the Auth user of his email: his Google or GitHub sign-in reaches it only through a verified email of
+   that provider equal to the one added [docs/issuer.md "Why Google sign-in reaches the user the owner added"], so
+   whoever controls that email at the provider is the member (inference).
+7. A user's private key is made on the user's machine and never leaves it; the issuer sees only its public key
    [design §2, goal 1].
-5. The issuer is not on the order path. When the project is paused (free plan, a week without calls) or down, passes
+8. The issuer is not on the order path. When the project is paused (free plan, a week without calls) or down, passes
    already issued keep working; new passes and revocations wait until it is up [docs/issuer.md "When the project
    is paused or down", design §3.7.1]. Keep passes short.
-6. Every grant, refusal, approval and revocation is a row of the table `audit` [design §2, goal 5].
+9. Every grant, refusal, approval, revocation, member and device change is a row of the table `audit` [design §2,
+   goal 5]. Taking a device off the issuer's list (`remove`) revokes nothing: a pass that names it works on it until it
+   expires.
 
 ### `exec` is root
 
@@ -110,7 +125,7 @@ They cannot:
    that comes back may not find the revocation: run the same `revoke` again [reference "Known limits" 2].
 3. A revoked pass stays listed until a day after it expires; about 24 fit in one record, and beyond that `revoke`
    fails loud [CONTRACT E7].
-4. In issuer mode a revocation also needs the project to be up (see The issuer, 5).
+4. In issuer mode a revocation also needs the project to be up (see The issuer, 8).
 
 ### The clock
 

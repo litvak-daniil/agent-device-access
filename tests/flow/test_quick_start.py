@@ -6,7 +6,8 @@ binary built from this tree, reached from the VM through ssh -R, see tests/flow/
 release); on the device it types the two lines add printed, which are the README's two short device lines with the
 download URL, the code add drew and `--gateways` of the fakes (the file server is plain http, over which add reads no
 sha256, so add prints the two short lines alone); `<bundle>` (what the pass lines printed, the
-first user line takes the first user's, the second the second's). The board and the channel are the local fakes
+first user line takes the first user's, the second the second's; a `use -` line gets it on stdin, as a person pastes
+it). The board and the channel are the local fakes
 (DEVICE_ACCESS_GATEWAYS, DEVICE_ACCESS_RELAYS in the environment, not in the lines); the owner's store is an empty
 Keychain service of the run's own, deleted at the end; the config dir is new. Of the README's two ways to the owner's
 binary, the test runs the build line (Q1), not the release download, so that the Mac runs this tree.
@@ -19,7 +20,7 @@ run:
       FAIL, and `systemctl is-active device-access-node` prints active.
   Q3  each pass line prints one bundle on stdout and says on stderr that it is a secret like an API key.
   Q4  each user line exits 0 and prints the VM's `uname -a` line: one user with DEVICE_ACCESS_BUNDLE, the other
-      through `use`.
+      through `use` (from 2026-12-01 `use -`, the bundle on stdin).
   Q5  the device's journal names both users; the README holds the one sentence for an agent; uninstall leaves nothing.
 
 Run (from the repository root): uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1
@@ -149,7 +150,10 @@ def steps(t: Transcript, lines: list[str], section: str, download: DownloadServe
 
     uname = t.device("uname -a").stdout.strip()
     users = lines_starting(lines, "DEVICE_ACCESS_BUNDLE=", "bin/device-access use")
-    ran = [t.shell(line.replace("<bundle>", bundle)) for line, bundle in zip(users, bundles, strict=True)]
+    ran = [
+        t.shell(line.replace("<bundle>", bundle), stdin=f"{bundle}\n" if " use - " in line else None)
+        for line, bundle in zip(users, bundles, strict=True)
+    ]
     worked = len(ran) == 2 and all(r.returncode == 0 and uname in r.stdout for r in ran)
     t.record("Q4", worked, f"exits {[r.returncode for r in ran]}")
 

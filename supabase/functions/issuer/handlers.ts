@@ -3,13 +3,16 @@
 // without a network. index.ts gives the real deps (deps.ts) on the Supabase Edge Runtime.
 import {
   AGENT_PATTERN,
+  ALL_DEVICES,
   buildRecord,
   DAY_S,
+  EMAIL_PATTERN,
   hex,
   ID_PATTERN,
   IMPORT_EXP_AHEAD_S,
   importSeed,
   INVITE_MAX_S,
+  isAllDevices,
   isObject,
   jwtClaims,
   key32,
@@ -19,6 +22,7 @@ import {
   makeToken,
   MAX_DAYS,
   MAX_DEVICES,
+  MAX_EMAIL_CHARS,
   MAX_LIVE_PASSES_PER_USER,
   Misconfigured,
   NAME_PATTERN,
@@ -26,6 +30,7 @@ import {
   readConfig,
   signBlob,
   signedPacket,
+  subBaseFromEmail,
   subFor,
   urlsProblem,
   UUID_PATTERN,
@@ -36,8 +41,25 @@ import type { Config, Env, HostEntry, OwnerKey } from "./lib.ts";
 
 // ---- what the handlers need from the world
 
-export type User = { id: string; email: string | null };
-export type Rule = { sub: string; devices: string[]; kinds: string[]; maxDays: number };
+/** verifiedFactor: the user has a verified second factor, so his owner's calls need a session that used it (aal2). */
+export type User = { id: string; email: string | null; verifiedFactor: boolean };
+/** A member's rule: devices ["*"] is every device (ALL_DEVICES); mayAddDevices lets him add devices (design §3.11). */
+export type Rule = { sub: string; devices: string[]; kinds: string[]; maxDays: number; mayAddDevices: boolean };
+export type Member = Rule & { email: string | null };
+export type NewMember = {
+  by: string;
+  userId: string;
+  userCreated: boolean;
+  subBase: string;
+  devices: string[];
+  kinds: string[];
+  maxDays: number;
+  mayAddDevices: boolean;
+};
+export type MemberRemoval =
+  | { outcome: "removed"; ruleDeleted: boolean } // no live pass: nothing revoked, the owner record unchanged
+  | { outcome: "revoked"; ruleDeleted: boolean; revoked: string[]; revSeq: number; timestampUs: number; jtis: string[] }
+  | { outcome: "too_many"; count: number; limit: number };
 export type Device = { name: string; nodeKey: string };
 export type ApprovedRequest = {
   id: string;
@@ -121,10 +143,29 @@ export type Db = {
     passes: Record<string, number>,
   ): Promise<ImportOutcome>;
   audit(userId: string, action: "refuse" | "publish" | "sign_invite", detail: Record<string, unknown>): Promise<void>;
+  // ---- the lab flow, migration *_issuer_lab_members.sql (design §3.11)
+  /** Every registered device, by name. */
+  allDevices(): Promise<Device[]>;
+  /** The Auth user of the email (any case), or null. */
+  userIdByEmail(email: string): Promise<string | null>;
+  /** Writes the rule; a new one gets the first free sub of subBase, subBase-2, ...; an existing one keeps its sub. */
+  addMember(member: NewMember): Promise<{ outcome: "added" | "updated"; sub: string }>;
+  members(): Promise<Member[]>;
+  /** The jtis of the user's unrevoked passes that expire after nowS. */
+  livePasses(userId: string, nowS: number): Promise<string[]>;
+  /** Deletes the rule and revokes the user's live passes, with the owner's limit of 24 listed. */
+  removeMember(by: string, userId: string): Promise<MemberRemoval>;
+  /** A member's device: stored when the name is new or holds this key; taken when it holds another key. */
+  addDevice(by: string, name: string, nodeKey: string): Promise<"stored" | "taken">;
+  /** byOwner removes any device; anyone else only one he added with addDevice. */
+  removeDevice(by: string, name: string, byOwner: boolean): Promise<"removed" | "unknown" | "not_yours">;
 };
 
-/** Supabase Auth: the user an access token belongs to, or null when the token is not (or no longer) valid. */
-export type Auth = { user(accessToken: string): Promise<User | null> };
+/**
+ * Supabase Auth: the user an access token belongs to, or null when the token is not (or no longer) valid; and, with
+ * the secret key, its admin API's new user: confirmed, no password, the id it answers.
+ */
+export type Auth = { user(accessToken: string): Promise<User | null>; createUser(email: string): Promise<string> };
 
 export type Deps = {
   env: Env;
@@ -148,7 +189,8 @@ export class Refusal extends Error {
 const MAX_BODY_CHARS = 64 * 1024;
 const GATEWAY_TIMEOUT_MS = 10_000; // each PUT and GET to a gateway
 
-// The refusals whose text the design fixes (§3.8.1, §3.8.2, §3.8.4).
+// The refusals whose text the design fixes (§3.8.1, §3.8.2, §3.8.4). SECOND_FACTOR_TEXT now answers only a user who
+// has a verified factor and calls from a session that did not use it (§3.11); its words stay those of §3.8.4.
 const SECOND_FACTOR_TEXT =
   "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
 const USERS_FULL_TEXT = "the revocation list has no room left for users; ask the owner to revoke";
@@ -165,25 +207,35 @@ const unknownPassText = (jti: string) =>
 type Call = {
   user: User;
   admin: boolean; // in ISSUER_ADMINS
-  secondFactor: boolean; // the access token's aal claim is "aal2" (design §3.8.4)
-  byOwner: boolean; // admin and secondFactor: the owner, whose commands need both (§3.8.4); requireOwner says which lacks
+  // The second factor is optional and enforced once enrolled (design §3.11): a user with a verified factor calls the
+  // owner's routes, and a member's adding of devices, only from a session that used it (aal "aal2"); one without any
+  // verified factor from any session.
+  factorOK: boolean;
+  byOwner: boolean; // admin and factorOK: the owner; requireOwner says which lacks
   config: Config;
   owner: OwnerKey;
   body: Record<string, unknown>;
-  note: string[]; // what the log line says about the call: jti, request id, refusal; never a secret or a pass
+  note: string[]; // what the log line says about the call: jti, request id, refusal; never a secret, a pass or an email
 };
 
-type Route = { method: "GET" | "POST"; admin: boolean; run: (call: Call, deps: Deps) => Promise<Response> };
+// user: any user of the project; owner: requireOwner; adder: the owner or a member who may add devices (requireAdder).
+type Access = "user" | "owner" | "adder";
+type Route = { method: "GET" | "POST"; access: Access; run: (call: Call, deps: Deps) => Promise<Response> };
 
 const ROUTES: Record<string, Route> = {
-  "/owner-key": { method: "GET", admin: false, run: ownerKeyRoute },
-  "/pass": { method: "POST", admin: false, run: passRoute },
-  "/requests": { method: "GET", admin: true, run: requestsRoute },
-  "/approve": { method: "POST", admin: true, run: approveRoute },
-  "/revoke": { method: "POST", admin: false, run: revokeRoute },
-  "/sign-invite": { method: "POST", admin: true, run: signInviteRoute },
-  "/devices": { method: "POST", admin: true, run: devicesRoute },
-  "/import": { method: "POST", admin: true, run: importRoute },
+  "/owner-key": { method: "GET", access: "user", run: ownerKeyRoute },
+  "/me": { method: "GET", access: "user", run: meRoute },
+  "/pass": { method: "POST", access: "user", run: passRoute },
+  "/requests": { method: "GET", access: "owner", run: requestsRoute },
+  "/approve": { method: "POST", access: "owner", run: approveRoute },
+  "/revoke": { method: "POST", access: "user", run: revokeRoute },
+  "/sign-invite": { method: "POST", access: "adder", run: signInviteRoute },
+  "/devices": { method: "POST", access: "adder", run: devicesRoute },
+  "/device-remove": { method: "POST", access: "adder", run: deviceRemoveRoute },
+  "/import": { method: "POST", access: "owner", run: importRoute },
+  "/members": { method: "GET", access: "owner", run: membersRoute },
+  "/member-add": { method: "POST", access: "owner", run: memberAddRoute },
+  "/member-remove": { method: "POST", access: "owner", run: memberRemoveRoute },
 };
 
 // ---- the router
@@ -216,19 +268,11 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
   line.user = `${user.id} aal=${aal ?? "-"}`;
   const owner = await importSeed(config.ownerSeed);
   const admin = config.admins.has(user.id);
-  const secondFactor = aal === "aal2";
-  const call: Call = {
-    user,
-    admin,
-    secondFactor,
-    byOwner: admin && secondFactor,
-    config,
-    owner,
-    body: {},
-    note: line.note,
-  };
+  const factorOK = aal === "aal2" || !user.verifiedFactor;
+  const call: Call = { user, admin, factorOK, byOwner: admin && factorOK, config, owner, body: {}, note: line.note };
   try {
-    if (route.admin) requireOwner(call, `${path} is for the owner (ISSUER_ADMINS) only`);
+    if (route.access === "owner") requireOwner(call, `${path} is for the owner (ISSUER_ADMINS) only`);
+    if (route.access === "adder") await requireAdder(call, deps, path);
     if (route.method === "POST") call.body = await readBody(request);
     return await route.run(call, deps);
   } catch (error) {
@@ -237,10 +281,24 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
   }
 }
 
-/** The owner's rule (§3.8.4), in this order: an ISSUER_ADMINS user (else 403 notAdminText), with a second factor. */
+/**
+ * The owner's rule, in this order: an ISSUER_ADMINS user (else 403 notAdminText), with a session that used his second
+ * factor when he has a verified one (§3.11).
+ */
 function requireOwner(call: Call, notAdminText: string): void {
   if (!call.admin) throw new Refusal(403, notAdminText);
-  if (!call.secondFactor) throw new Refusal(403, SECOND_FACTOR_TEXT);
+  if (!call.factorOK) throw new Refusal(403, SECOND_FACTOR_TEXT);
+}
+
+/** Adding and removing devices: the owner, or a member whose rule says may_add_devices; the factor rule alike. */
+async function requireAdder(call: Call, deps: Deps, path: string): Promise<void> {
+  if (!call.admin) {
+    const rule = await deps.db.rule(call.user.id);
+    if (rule === null || !rule.mayAddDevices) {
+      throw new Refusal(403, `${path} is for the owner and for the members who may add devices`);
+    }
+  }
+  if (!call.factorOK) throw new Refusal(403, SECOND_FACTOR_TEXT);
 }
 
 /** The path after the function's name: /issuer/pass, or /functions/v1/issuer/pass as the gateway URL has it. */
@@ -263,7 +321,7 @@ async function authenticate(request: Request, deps: Deps): Promise<{ user: User;
   if (claims === null || typeof claims.sub !== "string" || claims.sub.toLowerCase() !== id) {
     throw new Refusal(401, "the access token Auth took is not a JWT of that user: log in again");
   }
-  return { user: { id, email: user.email }, aal: typeof claims.aal === "string" ? claims.aal : null };
+  return { user: { ...user, id }, aal: typeof claims.aal === "string" ? claims.aal : null };
 }
 
 async function readBody(request: Request): Promise<Record<string, unknown>> {
@@ -315,6 +373,43 @@ function ownerKeyRoute(call: Call): Promise<Response> {
   return Promise.resolve(json(200, { owner_key: call.owner.publicKeyB64 }));
 }
 
+// ---- GET /me (any user): what the caller may do, for the CLI's pass by rule, `status` and `devices` (design §3.11)
+
+/**
+ * The caller's email, whether he is in ISSUER_ADMINS, his rule (null without one), and `registered`: the registered
+ * devices his rule covers now, with their node keys (every device for the owner, none without a rule).
+ */
+async function meRoute(call: Call, deps: Deps): Promise<Response> {
+  const rule = await deps.db.rule(call.user.id);
+  const all = await deps.db.allDevices();
+  const registered = call.admin ? all : rule === null ? [] : all.filter((device) => covers(rule, device.name));
+  return json(200, {
+    email: call.user.email,
+    admin: call.admin,
+    rule: rule === null ? null : ruleJSON(rule),
+    registered: sortedDevices(registered).map((device) => ({ name: device.name, node_key: device.nodeKey })),
+  });
+}
+
+function ruleJSON(rule: Rule) {
+  return {
+    sub: rule.sub,
+    devices: rule.devices,
+    kinds: rule.kinds,
+    max_days: rule.maxDays,
+    may_add_devices: rule.mayAddDevices,
+  };
+}
+
+/** The rule names the device, or every device. */
+function covers(rule: Rule, device: string): boolean {
+  return isAllDevices(rule.devices) || rule.devices.includes(device);
+}
+
+function sortedDevices(devices: Device[]): Device[] {
+  return [...devices].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+}
+
 // ---- POST /pass
 
 type PassInput = {
@@ -327,9 +422,11 @@ type PassInput = {
 };
 
 async function passRoute(call: Call, deps: Deps): Promise<Response> {
-  const input = passInput(call.body);
-  if (input.sub !== null) requireOwner(call, "only the owner names sub; a user's sub comes from the user's rule");
-  const hosts = await hostsFor(input.devices, deps);
+  const asked = passInput(call.body);
+  if (asked.sub !== null) requireOwner(call, "only the owner names sub; a user's sub comes from the user's rule");
+  const hosts = isAllDevices(asked.devices) ? await allHosts(deps) : await hostsFor(asked.devices, deps);
+  // From here on the request names the devices: a request for "*" is the devices registered now (design §3.11).
+  const input = { ...asked, devices: hosts.map((host) => host.name) };
   if (input.sub !== null) return await grant(call, deps, input, hosts, input.sub, null, "owner");
   const rule = await deps.db.rule(call.user.id);
   if (rule !== null && insideRule(rule, input)) {
@@ -357,16 +454,7 @@ async function passRoute(call: Call, deps: Deps): Promise<Response> {
 function passInput(body: Record<string, unknown>): PassInput {
   onlyFields(body, ["sender_key", "devices", "kinds", "days"], ["agent", "sub"]);
   if (key32(body.sender_key) === null) throw new Refusal(400, "sender_key is not b64 of a 32-byte public key");
-  const devices = body.devices;
-  if (!Array.isArray(devices) || devices.length === 0 || devices.length > MAX_DEVICES) {
-    throw new Refusal(400, `devices is not a list of 1 to ${MAX_DEVICES} names`);
-  }
-  for (const device of devices) {
-    if (typeof device !== "string" || !NAME_PATTERN.test(device)) {
-      throw new Refusal(400, `the device ${JSON.stringify(device)} is not a name: 1-64 letters, digits, - or _`);
-    }
-  }
-  if (new Set(devices).size !== devices.length) throw new Refusal(400, "a device is named twice");
+  const devices = devicesInput(body.devices);
   const kindsError = kindsProblem(body.kinds);
   if (kindsError !== null) throw new Refusal(400, kindsError);
   const days = body.days;
@@ -384,12 +472,43 @@ function passInput(body: Record<string, unknown>): PassInput {
   if (sub !== null && agent !== null) throw new Refusal(400, "give sub or agent, not both: sub is the whole name");
   return {
     senderKey: body.sender_key as string,
-    devices: devices as string[],
+    devices,
     kinds: body.kinds as string[],
     days,
     agent: agent as string | null,
     sub: sub as string | null,
   };
+}
+
+/** A list of 1 to MAX_DEVICES device names, none twice, or exactly ["*"]; else a 400. */
+function devicesInput(devices: unknown): string[] {
+  if (!Array.isArray(devices) || devices.length === 0 || devices.length > MAX_DEVICES) {
+    throw new Refusal(400, `devices is not a list of 1 to ${MAX_DEVICES} names, or ["${ALL_DEVICES}"]`);
+  }
+  if (isAllDevices(devices)) return devices;
+  for (const device of devices) {
+    if (typeof device !== "string" || !NAME_PATTERN.test(device)) {
+      throw new Refusal(
+        400,
+        `the device ${JSON.stringify(device)} is not a name: 1-64 letters, digits, - or _ (or "${ALL_DEVICES}" alone)`,
+      );
+    }
+  }
+  if (new Set(devices).size !== devices.length) throw new Refusal(400, "a device is named twice");
+  return devices as string[];
+}
+
+/** Every registered device, by name: what a request for "*" names. None is a 404, more than one pass names a 400. */
+async function allHosts(deps: Deps): Promise<HostEntry[]> {
+  const devices = sortedDevices(await deps.db.allDevices());
+  if (devices.length === 0) throw new Refusal(404, "no device is registered yet: device-access add registers one");
+  if (devices.length > MAX_DEVICES) {
+    throw new Refusal(
+      400,
+      `${devices.length} devices are registered, more than the ${MAX_DEVICES} one pass names: name the devices you need`,
+    );
+  }
+  return devices.map((device) => ({ name: device.name, key: device.nodeKey }));
 }
 
 /** Every device named, with the node key pinned for it; an unknown one is a 404 before any rule is read. */
@@ -402,9 +521,9 @@ async function hostsFor(names: string[], deps: Deps): Promise<HostEntry[]> {
   return names.map((name) => ({ name, key: known.get(name) as string }));
 }
 
-/** Inside the rule: every device and kind is in it, and the days are at most its max_days. */
+/** Inside the rule: every device (each one, for a rule of "*") and kind is in it, and the days are at most max_days. */
 function insideRule(rule: Rule, input: PassInput): boolean {
-  return input.devices.every((device) => rule.devices.includes(device)) &&
+  return input.devices.every((device) => covers(rule, device)) &&
     input.kinds.every((kind) => rule.kinds.includes(kind)) && input.days <= rule.maxDays;
 }
 
@@ -480,16 +599,10 @@ type BoardRead = { gateway: string; status: number; timestampUs: number | null; 
 
 /**
  * The owner revokes any pass, a user his own (design §3.3.5), in this order:
- * 1. Who: a pass that is not the caller's needs the owner with a second factor (§3.8.4).
- * 2. One writer (§3.8.2): read the board; a verified owner record newer than the stored state is another writer's
- *    (the Mac): 409, nothing stored or published. The board is read before the stored state, so a record this issuer
- *    published meanwhile is already in the state read after it and is never taken for another writer's.
+ * 1. Who: a pass that is not the caller's needs the owner (requireOwner's factor rule, §3.11).
+ * 2. One writer (§3.8.2): checkBoard, before anything is stored.
  * 3. revoke_and_next stores the next state (§3.8.1: a user may fill the list to 16, the owner to 24).
- * 4. Publish through every gateway, then read back (§3.8.3). The newest verified record served decides, and a gateway
- *    that answered the PUT 409 counts through the record it serves: one newer than the new state is this issuer's own
- *    later revoke when the stored state reached it, 200 (revoke_and_next built that record under the row lock after
- *    this state was stored, so it lists this jti); else another writer's, 409, the state stays stored and nothing more
- *    is published. With nothing newer: 502 when no gateway took it or none serves it.
+ * 4. publishState: through every gateway, then read back (§3.8.3).
  */
 async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
   onlyFields(call.body, ["jti"]);
@@ -504,33 +617,64 @@ async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
   if (holder === null || (!own && !call.admin)) {
     throw new Refusal(404, call.admin ? unknownPassText(jti) : `${jti} is not a pass of yours`);
   }
-  // Another's pass, so the caller is an admin here: the owner's rule asks only the second factor.
+  // Another's pass, so the caller is an admin here: the owner's rule asks only the factor rule.
   if (!own && !call.byOwner) throw new Refusal(403, SECOND_FACTOR_TEXT);
 
+  const board = await checkBoard(call, deps, `revoke ${jti} again`);
+  const state = await deps.db.revokeAndNext(jti, call.user.id, call.byOwner);
+  if (state.outcome === "unknown") throw new Refusal(404, `${jti} is not a pass this issuer granted or imported`);
+  if (state.outcome === "not_yours") throw new Refusal(404, `${jti} is not a pass of yours`);
+  if (state.outcome === "too_many") {
+    if (state.limitOf === "users") throw new Refusal(409, USERS_FULL_TEXT);
+    throw new Refusal(409, tooManyText(state.count, state.limit));
+  }
+  return await publishState(call, deps, state, board, `revoke ${jti} again to publish it`, { jti }, {});
+}
+
+function tooManyText(count: number, limit: number): string {
+  return `${count} unexpired revoked passes do not fit one owner record (at most ${limit}); nothing was stored`;
+}
+
+/**
+ * One writer (§3.8.2), before anything is stored: read the board; no answer from any gateway is a 502, a verified
+ * owner record newer than the stored state another writer's (the Mac), a 409. The board is read before the stored
+ * state, so a record this issuer published meanwhile is already in the state read after it and is never taken for
+ * another writer's. again: what to run to try again. Returns what each gateway served, for the audit.
+ */
+async function checkBoard(call: Call, deps: Deps, again: string): Promise<BoardRead[]> {
   const board = await readBoard(call, deps);
   call.note.push(`board=${board.map(boardText).join(",")}`);
   if (!board.some(answered)) {
     throw new Refusal(
       502,
       `no gateway answered the read of the owner record (${board.map(boardDetail).join("; ")}); nothing was stored ` +
-        `or published: revoke ${jti} again`,
+        `or published: ${again}`,
     );
   }
   const newest = newestOf(board);
   const stored = await deps.db.ownerRecord();
   if (newest !== null && newest > stored.timestampUs) throw new Refusal(409, boardNewerText(newest));
+  return board;
+}
 
-  const state = await deps.db.revokeAndNext(jti, call.user.id, call.byOwner);
-  if (state.outcome === "unknown") throw new Refusal(404, `${jti} is not a pass this issuer granted or imported`);
-  if (state.outcome === "not_yours") throw new Refusal(404, `${jti} is not a pass of yours`);
-  if (state.outcome === "too_many") {
-    if (state.limitOf === "users") throw new Refusal(409, USERS_FULL_TEXT);
-    throw new Refusal(
-      409,
-      `${state.count} unexpired revoked passes do not fit one owner record (at most ${state.limit}); nothing was stored`,
-    );
-  }
-  // The new state is stored; from here a failure leaves it unpublished, and the same revoke publishes it again.
+/**
+ * Publish the owner record of a state just stored, through every gateway, then read it back (§3.8.3). The newest
+ * verified record served decides, and a gateway that answered the PUT 409 counts through the record it serves: one
+ * newer than the new state is this issuer's own later revoke when the stored state reached it, 200 (revoke_and_next
+ * built that record under the row lock after this state was stored, so it lists these jtis); else another writer's,
+ * 409, the state stays stored and nothing more is published. With nothing newer: 502 when no gateway took it or none
+ * serves it. republish: what publishes the stored state again. audited: what the publish row says the call was;
+ * answered: fields the answer carries besides the publication's.
+ */
+async function publishState(
+  call: Call,
+  deps: Deps,
+  state: { revSeq: number; timestampUs: number; jtis: string[] },
+  board: BoardRead[] | null,
+  republish: string,
+  audited: Record<string, unknown>,
+  answered: Record<string, unknown>,
+): Promise<Response> {
   const jtis = [...state.jtis].sort();
   const record = buildRecord(call.owner.publicKey, ownerEntries(state.revSeq, jtis));
   const payload = await signedPacket(call.owner.privateKey, state.timestampUs, record);
@@ -539,6 +683,7 @@ async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
   );
   const readBack = await readBoard(call, deps);
   const answer = {
+    ...answered,
     rev_seq: state.revSeq,
     timestamp_us: state.timestampUs,
     results,
@@ -547,7 +692,7 @@ async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
   try {
     // The audit keeps each gateway's whole answer, before (board) and after (read_back) the PUT.
     await deps.db.audit(call.user.id, "publish", {
-      jti,
+      ...audited,
       by_owner: call.byOwner,
       rev_seq: state.revSeq,
       timestamp_us: state.timestampUs,
@@ -575,10 +720,7 @@ async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
       `(${readBack.map(boardDetail).join("; ")})`;
   }
   if (unpublished !== null) {
-    return json(502, {
-      error: `${unpublished}; rev_seq ${state.revSeq} is stored: revoke ${jti} again to publish it`,
-      ...answer,
-    });
+    return json(502, { error: `${unpublished}; rev_seq ${state.revSeq} is stored: ${republish}`, ...answer });
   }
   return json(200, answer);
 }
@@ -674,6 +816,10 @@ async function signInviteRoute(call: Call, deps: Deps): Promise<Response> {
   if (typeof exp !== "number" || !Number.isInteger(exp) || exp <= now || exp > now + INVITE_MAX_S) {
     throw new Refusal(400, "the invite's exp is not a time within the next 7 days");
   }
+  // A member adds new devices only: POST /devices would refuse him another key under a name the issuer holds.
+  if (!call.admin && (await deps.db.devices([invite.name])).length > 0) {
+    throw new Refusal(409, `a device named ${invite.name} is registered already: pick another name`);
+  }
   const blob = await signBlob(
     call.owner.privateKey,
     makeInvite({
@@ -687,13 +833,17 @@ async function signInviteRoute(call: Call, deps: Deps): Promise<Response> {
     }),
   );
   // Audited before the blob leaves; the invite seed (a secret until the device enrolls) is not in the row.
-  await deps.db.audit(call.user.id, "sign_invite", { name: invite.name, kinds: invite.kinds, exp });
+  await deps.db.audit(call.user.id, "sign_invite", { name: invite.name, kinds: invite.kinds, exp, by_owner: call.admin });
   call.note.push(`invite=${invite.name}`);
   return json(200, { blob });
 }
 
-// ---- POST /devices (the owner)
+// ---- POST /devices and /device-remove (the owner, or a member who may add devices: requireAdder)
 
+/**
+ * The owner registers or re-pins a device. A member registers a new device only: a name the issuer holds keeps its
+ * node key, so a member cannot point the passes of a device he did not add at a node of his own.
+ */
 async function devicesRoute(call: Call, deps: Deps): Promise<Response> {
   onlyFields(call.body, ["name", "key"]);
   const { name, key } = call.body;
@@ -701,9 +851,122 @@ async function devicesRoute(call: Call, deps: Deps): Promise<Response> {
     throw new Refusal(400, "name is not 1-64 letters, digits, - or _");
   }
   if (key32(key) === null) throw new Refusal(400, "key is not b64 of a 32-byte node key");
-  await deps.db.upsertDevice(call.user.id, name, key as string);
+  if (call.admin) {
+    await deps.db.upsertDevice(call.user.id, name, key as string);
+  } else if (await deps.db.addDevice(call.user.id, name, key as string) === "taken") {
+    throw new Refusal(409, `${name} is registered with another node key: only the owner re-pins a device`);
+  }
   call.note.push(`device=${name}`);
   return json(200, { ok: true });
+}
+
+/**
+ * Takes a device off the issuer's list: no new pass names it. A pass already granted is not revoked and keeps working
+ * on the device until it expires; the device runs until `device-access uninstall` on it. The owner removes any
+ * device, a member only one he added.
+ */
+async function deviceRemoveRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["name"]);
+  const name = call.body.name;
+  if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
+    throw new Refusal(400, "name is not 1-64 letters, digits, - or _");
+  }
+  const outcome = await deps.db.removeDevice(call.user.id, name, call.admin);
+  if (outcome === "unknown") throw new Refusal(404, `no device ${name} is registered`);
+  if (outcome === "not_yours") throw new Refusal(403, `${name} was not added by you: only the owner removes it`);
+  call.note.push(`device-removed=${name}`);
+  return json(200, { removed: name });
+}
+
+// ---- GET /members, POST /member-add, POST /member-remove (the owner): the rules table is the list of members
+
+async function membersRoute(_call: Call, deps: Deps): Promise<Response> {
+  const members = await deps.db.members();
+  return json(200, { members: members.map((member) => ({ email: member.email, ...ruleJSON(member) })) });
+}
+
+/**
+ * A member: the Auth user of the email, created through Auth's admin API when there is none (confirmed, without a
+ * password: he signs in with Google or GitHub under that verified email, which Auth links to this user), and his
+ * rule. Each step is safe to repeat, so a failure between them is mended by the same call again.
+ */
+async function memberAddRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["email", "devices", "kinds", "max_days", "may_add_devices"]);
+  const email = emailInput(call.body.email);
+  const devices = devicesInput(call.body.devices);
+  const kindsError = kindsProblem(call.body.kinds);
+  if (kindsError !== null) throw new Refusal(400, kindsError);
+  const maxDays = call.body.max_days;
+  if (typeof maxDays !== "number" || !Number.isInteger(maxDays) || maxDays < 1 || maxDays > MAX_DAYS) {
+    throw new Refusal(400, `max_days is a whole number from 1 to ${MAX_DAYS}`);
+  }
+  const mayAddDevices = call.body.may_add_devices;
+  if (typeof mayAddDevices !== "boolean") throw new Refusal(400, "may_add_devices is true or false");
+  if (!isAllDevices(devices)) await hostsFor(devices, deps); // a rule names registered devices only (404)
+  const kinds = call.body.kinds as string[];
+
+  let userId = await deps.db.userIdByEmail(email);
+  const userCreated = userId === null;
+  if (userId === null) userId = await deps.auth.createUser(email);
+  const added = await deps.db.addMember({
+    by: call.user.id,
+    userId,
+    userCreated,
+    subBase: subBaseFromEmail(email),
+    devices,
+    kinds,
+    maxDays,
+    mayAddDevices,
+  });
+  call.note.push(`member=${userId} ${added.outcome}`);
+  return json(200, {
+    email,
+    user_id: userId,
+    user_created: userCreated,
+    rule: added.outcome,
+    sub: added.sub,
+    devices,
+    kinds,
+    max_days: maxDays,
+    may_add_devices: mayAddDevices,
+  });
+}
+
+/**
+ * The member's rule is deleted and every live pass of his revoked in one owner record, published as a revoke is
+ * (checkBoard, publishState). Without a live pass nothing is published. The Auth user stays: without a rule he gets
+ * no pass but by the owner's approval.
+ */
+async function memberRemoveRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["email"]);
+  const email = emailInput(call.body.email);
+  const userId = await deps.db.userIdByEmail(email);
+  if (userId === null) throw new Refusal(404, "no user of this project has that email");
+  call.note.push(`member=${userId}`);
+  const live = await deps.db.livePasses(userId, Math.floor(deps.nowMs() / 1000));
+  // The refusal text reaches the log line, so it names no email.
+  const board = live.length > 0 ? await checkBoard(call, deps, "run the same device-access member remove again") : null;
+  // A pass granted between the two reads is revoked too: issuer_member_remove takes the user's grant lock and reads
+  // again; it was then published without the board check, and the read-back still catches another writer's record.
+  const removal = await deps.db.removeMember(call.user.id, userId);
+  if (removal.outcome === "too_many") throw new Refusal(409, tooManyText(removal.count, removal.limit));
+  if (removal.outcome === "removed") return json(200, { email, rule_deleted: removal.ruleDeleted, revoked: [] });
+  return await publishState(
+    call,
+    deps,
+    removal,
+    board,
+    `run device-access revoke ${removal.revoked[0]} to publish it`,
+    { member: userId, revoked: removal.revoked },
+    { email, rule_deleted: removal.ruleDeleted, revoked: removal.revoked },
+  );
+}
+
+/** An email: trimmed, in lowercase, at most MAX_EMAIL_CHARS, one "@" with a dot after it; else a 400. */
+function emailInput(value: unknown): string {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (email.length > MAX_EMAIL_CHARS || !EMAIL_PATTERN.test(email)) throw new Refusal(400, "email is not an email address");
+  return email;
 }
 
 // ---- POST /import (the owner, for an owner key that already signed records: before any rule, supabase/README.md)

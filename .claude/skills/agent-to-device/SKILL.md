@@ -55,7 +55,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    `mkfs`, `dd`, a firewall change or a reboot without the owner asking for it in this conversation.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
    and never read `/etc/device-access/node.env` or `/var/lib/device-access/node-key.txt` into the chat. `add`,
-   `pass`, `revoke`, `init` and `enroll` are the owner's commands: run one only when the owner asks you to
+   `pass`, `revoke`, `init`, `enroll`, `remove` and `member` are the owner's commands: run one only when the owner asks you to
    (`docs/reference.md`, "Adding a device, in detail", has an agent run `add`). On a Mac whose store holds an owner
    key they sign with that key: `add` attaches the new device to that owner, it does not make a new one.
 4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
