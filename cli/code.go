@@ -64,8 +64,8 @@ func (o *owner) putCode(p *published) error {
 	if err != nil {
 		return err
 	}
-	if !anyOK(results) {
-		return fmt.Errorf("no gateway took the short code's record (%s); run device-access add %s again", resultsText(results), p.device)
+	if !pkarr.AnyOK(results) {
+		return fmt.Errorf("no gateway took the short code's record (%s); run device-access add %s again", pkarr.ResultsText(results), p.device)
 	}
 	p.v, p.timestamp, p.put = v, timestamp, time.Now()
 	return nil

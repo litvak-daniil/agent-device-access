@@ -31,6 +31,9 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    linux-arm64 or linux-amd64), checks it against the `.sha256` beside it and needs no Go; it runs the owner's
    commands only when the owner asks, as README's Quick start has an agent run `add`, and README says the Linux
    release binaries serve users on Linux too.
+9. Package `pkarr` exports `HTTPClient`, `AnyOK` and `ResultsText`, the gateway client and the two helpers over
+   gateway answers of which the CLI and the node each had a copy; nothing changes on the wire, on disk or in the
+   output.
 
 ## 0.3.0 (2026-12-01)
 

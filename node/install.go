@@ -199,7 +199,7 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	clk := clock.New()
 	blob := text
 	if shortcode.IsCode(text) {
-		lookup := &pkarr.Client{Gateways: codeGateways, HTTP: boardHTTP(), Observe: clk.Observe}
+		lookup := &pkarr.Client{Gateways: codeGateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
 		var err error
 		if blob, err = inviteUnderCode(ctx, text, lookup); err != nil {
 			return wire.Invite{}, nil, nil, err
@@ -209,7 +209,7 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	if err != nil {
 		return invite, nil, nil, err
 	}
-	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: boardHTTP(), Observe: clk.Observe}
+	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
 	board.Ping(ctx)
 	if !clk.Settled() {
 		fmt.Println("the gateways' Date headers do not agree, or a gateway did not answer: the invite's expiry is checked against the local clock (enroll checks it again on the owner's Mac)")
@@ -233,10 +233,10 @@ func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (
 		for _, result := range results {
 			if result.Err == nil && result.Status < 500 {
 				return "", fmt.Errorf("no gateway serves a record under the code %s (%s): check the code against the one add printed; a code works until the device joined or its invite expired (24 h after add), and its record may leave the board 2 hours after add stopped waiting",
-					code, resultsText(results))
+					code, pkarr.ResultsText(results))
 			}
 		}
-		return "", fmt.Errorf("no gateway answered (%s); check the network (the device needs outbound TCP 443) and run the line again", resultsText(results))
+		return "", fmt.Errorf("no gateway answered (%s); check the network (the device needs outbound TCP 443) and run the line again", pkarr.ResultsText(results))
 	}
 	sealed, err := records.ParseShortInvite(pub, *packet)
 	if err != nil {
@@ -249,7 +249,7 @@ func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (
 	if err != nil {
 		return "", fmt.Errorf("the record under the code %s: %w", code, err)
 	}
-	fmt.Printf("read the invite under the code %s (%s)\n", code, resultsText(results))
+	fmt.Printf("read the invite under the code %s (%s)\n", code, pkarr.ResultsText(results))
 	return blob, nil
 }
 
@@ -283,10 +283,10 @@ func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Cloc
 		return "", err
 	}
 	results := board.PutAll(ctx, keyPub, packet)
-	if !anyOK(results) {
-		return "", fmt.Errorf("no gateway took the enrollment record (%s); nothing was installed; check the network and run the line again", resultsText(results))
+	if !pkarr.AnyOK(results) {
+		return "", fmt.Errorf("no gateway took the enrollment record (%s); nothing was installed; check the network and run the line again", pkarr.ResultsText(results))
 	}
-	return resultsText(results), nil
+	return pkarr.ResultsText(results), nil
 }
 
 // checkDeviceRecordFits: the device record must fit one Pkarr packet with the invite's relays.
