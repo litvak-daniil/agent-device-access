@@ -10,7 +10,6 @@ package channel
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/envelope"
 	"github.com/litvak-daniil/agent-device-access/keys"
 	"github.com/litvak-daniil/agent-device-access/nostr"
 	"github.com/litvak-daniil/agent-device-access/records"
@@ -28,7 +26,6 @@ import (
 )
 
 const (
-	maxChunks     = 64
 	ResubmitEvery = 10 * time.Second
 	relayTimeout  = 15 * time.Second
 	subscription  = "answers"
@@ -76,13 +73,17 @@ func Open(own keys.Transport, device records.Device) (*Channel, error) {
 }
 
 func (c *Channel) subscribe(relay string) {
-	handlers := nostr.Handlers{Event: func(_ string, e nostr.Event) { c.events <- incoming{relay: relay, event: e} }}
+	handlers := nostr.Handlers{
+		Event: func(_ string, e nostr.Event) { c.events <- incoming{relay: relay, event: e} },
+		// A connection whose subscription the relay ended holds no live one: closing it lets reconnectLost
+		// subscribe again.
+		Closed: func(conn *nostr.Conn, _, _ string) { conn.Close() },
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), relayTimeout)
 	defer cancel()
 	conn, err := nostr.Dial(ctx, relay, handlers, nil)
 	if err == nil {
-		filter := map[string]any{"kinds": []int{wire.AnswerKind}, "#p": []string{c.ownNostr}, "limit": 0}
-		if err = conn.Subscribe(ctx, subscription, filter); err != nil {
+		if err = conn.Subscribe(ctx, subscription, nostr.Filter(nostr.AnswerKind, c.ownNostr)); err != nil {
 			conn.Close()
 		}
 	}
@@ -139,8 +140,8 @@ func (c *Channel) Deliver(message wire.OrderMessage, patience time.Duration) (st
 	if err != nil {
 		return "", err
 	}
-	if len(plaintext) > wire.ChunkBytes {
-		return "", fmt.Errorf("the order is %d bytes, over the %d an event carries", len(plaintext), wire.ChunkBytes)
+	if len(plaintext) > nostr.ChunkBytes {
+		return "", fmt.Errorf("the order is %d bytes, over the %d an event carries", len(plaintext), nostr.ChunkBytes)
 	}
 	got := &answers{orderEvents: map[string]bool{}, pieces: map[string]map[int][]byte{}, seen: map[[32]byte]bool{}, dropped: map[string]int{}}
 	if err := c.publish(plaintext, got, true); err != nil {
@@ -177,12 +178,8 @@ func (c *Channel) Deliver(message wire.OrderMessage, patience time.Duration) (st
 // took it: a relay that takes events and never answers OK holds up nothing (third review, finding 4); the others
 // finish in the background. The first copy must be taken by one relay.
 func (c *Channel) publish(plaintext []byte, got *answers, first bool) error {
-	sealed, err := envelope.Seal(c.device.X25519, plaintext)
+	event, err := nostr.OrderEvent(c.own.Nostr, time.Now().Unix(), c.device.Nostr, c.device.X25519, plaintext)
 	if err != nil {
-		return err
-	}
-	event := nostr.Event{CreatedAt: time.Now().Unix(), Kind: wire.OrderKind, Tags: [][]string{{"p", c.device.Nostr}}, Content: base64.StdEncoding.EncodeToString(sealed)}
-	if err := event.Sign(c.own.Nostr); err != nil {
 		return err
 	}
 	got.orderEvents[event.ID] = true
@@ -262,24 +259,23 @@ func (c *Channel) take(e nostr.Event, got *answers) (string, bool) {
 	case e.PubKey != c.device.Nostr:
 		got.dropped["events not signed by the device's Nostr key"]++
 		return "", false
-	case e.Kind != wire.AnswerKind || first(e.Tag("p")) != c.ownNostr:
+	case e.Kind != nostr.AnswerKind || first(e.Tag("p")) != c.ownNostr:
 		got.dropped["events that are not answers to this sender"]++
 		return "", false
 	case !got.orderEvents[first(e.Tag("e"))]:
 		got.dropped["answers to other orders"]++
 		return "", false
 	}
-	sealed, err := base64.StdEncoding.DecodeString(e.Content)
-	if err != nil {
+	piece, err := nostr.OpenContent(c.own.X25519, e.Content)
+	switch {
+	case errors.Is(err, nostr.ErrContentNotBase64):
 		got.dropped["answer events that are not base64"]++
 		return "", false
-	}
-	piece, err := envelope.Open(c.own.X25519, sealed)
-	if err != nil {
+	case err != nil:
 		got.dropped["answer events that do not open with this sender's key"]++
 		return "", false
 	}
-	index, count, ok := chunk(e)
+	index, count, ok := nostr.Chunk(e)
 	if !ok {
 		got.dropped["answer events with a bad chunk tag"]++
 		return "", false
@@ -297,23 +293,6 @@ func (c *Channel) take(e nostr.Event, got *answers) (string, bool) {
 		joined = append(joined, got.pieces[key][i]...)
 	}
 	return string(joined), true
-}
-
-// chunk is (index, count) of a chunked answer, (0, 1) of a whole one.
-func chunk(e nostr.Event) (int, int, bool) {
-	tag := e.Tag("chunk")
-	if tag == nil {
-		return 0, 1, true
-	}
-	if len(tag) < 2 {
-		return 0, 0, false
-	}
-	index, err1 := strconv.Atoi(tag[0])
-	count, err2 := strconv.Atoi(tag[1])
-	if err1 != nil || err2 != nil || index < 0 || index >= count || count > maxChunks {
-		return 0, 0, false
-	}
-	return index, count, true
 }
 
 func first(values []string) string {

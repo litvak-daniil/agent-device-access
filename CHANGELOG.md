@@ -2,6 +2,42 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. The public repository no longer carries the design notes (`design/`) or the probe pages (`docs/probes/`); README,
+   "Status" says that 0.3.0 is released and records what was run with its dates, and CONTRACT.md names the probe
+   without a link.
+2. README's Quick start gets the owner's Mac binary from the release, checked against its `.sha256`, gives the
+   example passes one day and documents `use -`; it says that `add` signs with the owner key already in the Mac's
+   store. `join` names `enroll` only for an `add` that stopped waiting, and the agent skill pins v0.3.0, says how to
+   put the `go install` directory on PATH and that `info` exits 1 where `exec` exits 255.
+3. The node stops at start when `ALLOWED_KINDS` in `/etc/device-access/node.env` names a kind it does not know, or
+   none (`ALLOWED_KINDS=,`). The error names the value and lists `echo,exec,info,sleep`. Before, such a kind was
+   taken silently and every order of it refused. `join` writes only the invite's kinds, checked against the same
+   list, so a device installed by `join` (v0.3.0 included) keeps starting. A hand-edited `node.env` with a typo now
+   stops the node until it is fixed.
+4. The node stops at start when `published.txt` in its state directory cannot be read or holds no timestamp, with an
+   error naming it. Before, it started from 0. A missing file is still 0, so removing a damaged file lets the node
+   start again.
+5. The command line writes its files (the file store's items, `board-timestamps.json`) the way the node does: temp
+   file, fsync, rename, fsync of the directory. A write that fails leaves no `.tmp` behind.
+6. A relay that answers one event with OK more than once no longer stops the connection: the first OK counts and the
+   rest are dropped. Before, the connection read nothing more and never ended, so the node did not reconnect to that
+   relay and kept reporting it as up.
+7. The VM tests write their transcripts to `tests/flow/transcripts/<UTC date of the run>/`, which git ignores, and
+   create that directory themselves, so the quick start test no longer ends in FileNotFoundError on a fresh clone;
+   before, they wrote to `docs/probes/evidence-2026-11-20/` and `-11-28/` under fixed past dates.
+8. The agent skill installs from the release `v0.3.0` first: it downloads the binary for its machine (darwin-arm64,
+   linux-arm64 or linux-amd64), checks it against the `.sha256` beside it and needs no Go; it runs the owner's
+   commands only when the owner asks, as README's Quick start has an agent run `add`, and README says the Linux
+   release binaries serve users on Linux too.
+9. Package `pkarr` exports `HTTPClient`, `AnyOK` and `ResultsText`, the gateway client and the two helpers over
+   gateway answers of which the CLI and the node each had a copy; nothing changes on the wire, on disk or in the
+   output.
+10. A user's `info` and `exec` subscribe again on a relay that ended their answer subscription (CLOSED) instead of
+    waiting out their patience there. For importers of the Go packages, `OrderKind`, `AnswerKind` and `ChunkBytes`
+    moved from `wire` to `nostr`, which now builds and reads both channel events (`nostr/channel.go`).
+
 ## 0.3.0 (2026-12-01)
 
 1. Wire contract v3: no server of ours. The board is signed records in the Mainline DHT through public Pkarr

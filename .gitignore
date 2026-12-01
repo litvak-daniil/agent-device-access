@@ -6,5 +6,5 @@ __pycache__/
 .pytest_cache/
 dist/
 bin/
-# Transcripts of the live tests: they name hosts and paths of the machine that ran them.
-docs/probes/evidence-*/
+# Transcripts of the VM tests: they name hosts and paths of the machine that ran them.
+tests/flow/transcripts/

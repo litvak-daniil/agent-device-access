@@ -84,7 +84,7 @@ Declared before run 3 (2026-11-29); I8 extended before run 5 (2026-11-29):
       audit's publish row of that revoke has a read_back entry whose timestampUs equals the row's timestamp_us for at
       least one gateway.
 
-Run (one command, from the repository root; transcript docs/probes/evidence-2026-11-28/issuer-run<N>.txt and .json):
+Run (one command, from the repository root; transcript tests/flow/transcripts/<UTC date>/issuer-run<N>.txt and .json):
   uv run pytest -m issuer tests/flow --flow-run 1
 """
 
@@ -124,7 +124,6 @@ from tests.flow.test_flow import DEVICE, EXEC_FAILED, LIVE_PACE_S, run_add
 from tests.flow.transcript import SIGNED_BLOB, VM, Transcript, mask
 from tests.flow.vm import DownloadServer, Tunnel, purge_device, start_device, until
 
-EVIDENCE = REPO / "docs" / "probes" / "evidence-2026-11-28"
 RUN_COMMAND = "uv run pytest -m issuer tests/flow --flow-run {run}"
 LINUX_BINARY = "device-access-linux-arm64"
 CI_AGENT = "ci-agent"
@@ -562,8 +561,7 @@ def test_issuer(request: pytest.FixtureRequest) -> None:
     cli = build(*host_platform(), f"issuer-run{run_number}")
     build("linux", "arm64", f"issuer-run{run_number}")
     workdir = Path(tempfile.mkdtemp(prefix="device-access-issuer-"))
-    EVIDENCE.mkdir(parents=True, exist_ok=True)
-    t = Transcript(EVIDENCE / f"issuer-run{run_number}", owner_environment(workdir / "owner", setup), cli)
+    t = Transcript.for_run(f"issuer-run{run_number}", owner_environment(workdir / "owner", setup), cli)
     t.note(f"issuer run {run_number}; replay: {RUN_COMMAND.format(run=run_number)}; project {setup.url}")
     # Each cleanup is registered once its thing exists and runs, last in first out, also when a step fails.
     with contextlib.ExitStack() as cleanup:

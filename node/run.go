@@ -33,9 +33,13 @@ func Run() {
 	if err != nil {
 		log.Fatalf("state: %v", err)
 	}
+	board, err := newBoard(node)
+	if err != nil {
+		log.Fatalf("state: %v", err)
+	}
 	link := newLink(node)
 	link.start()
-	go newBoard(node).run()
+	go board.run()
 	log.Printf("node %s %s, key %s, nostr %s, direct port %s, gateways %v, relays %v, kinds %v", cfg.Name, Version,
 		wire.B64(node.pub), nostr.PubKeyHex(node.transport.Nostr), cfg.DirectAddr, cfg.Gateways, cfg.Relays, cfg.kindList())
 	serveDirect(cfg.DirectAddr, directHandler(node, link))

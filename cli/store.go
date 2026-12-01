@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
 // Accounts of the secret store: what each item holds.
@@ -198,7 +200,7 @@ func (f fileStore) Write(account, value string) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, []byte(value+"\n"), 0o600)
+	return atomicfile.Write(path, []byte(value+"\n"), 0o600)
 }
 
 func (f fileStore) Delete(account string) error {
@@ -211,16 +213,4 @@ func (f fileStore) Delete(account string) error {
 		return nil
 	}
 	return err
-}
-
-// writeFileAtomic writes a temp file and renames it over path, so a crash leaves the old or the new content.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

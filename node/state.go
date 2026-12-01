@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -43,16 +44,7 @@ func openStore(dir string) (*Store, error) {
 func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
 
 func (s *Store) syncDir() error {
-	return syncDir(s.dir)
-}
-
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return atomicfile.SyncDir(s.dir)
 }
 
 func (s *Store) appendLine(name string, value any) error {
@@ -80,44 +72,7 @@ func (s *Store) appendLine(name string, value any) error {
 
 // replaceFile writes a temp file and renames it over the target, so a crash leaves the old or the new content.
 func (s *Store) replaceFile(name string, data []byte) error {
-	return writeFileAtomic(s.path(name), data, 0o600)
-}
-
-// writeFileAtomic writes path+".tmp", fsyncs it, renames it over path and fsyncs the directory: a crash leaves the
-// old or the new file, and the rename itself survives a power loss. A failed write removes the temp file. A running
-// binary can be replaced this way; the old process keeps its open copy.
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := writeAndSync(tmp, data, mode); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return syncDir(filepath.Dir(path))
-}
-
-func writeAndSync(path string, data []byte, mode os.FileMode) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	// The mode of an existing temp file is kept by OpenFile; Chmod makes it the one asked for.
-	if err := file.Chmod(mode); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
+	return atomicfile.Write(s.path(name), data, 0o600)
 }
 
 func (s *Store) removeFile(name string) error {
@@ -247,18 +202,22 @@ func (s *Store) saveOwnerRecord(payload []byte) error {
 	return s.replaceFile(ownerRecordFile, []byte(wire.B64(payload)))
 }
 
-// loadPublished is the timestamp of the device record this node wrote last (published.txt), 0 when none: a node of
-// an earlier build never wrote the file.
-func (s *Store) loadPublished() uint64 {
+// loadPublished is the timestamp of the device record this node wrote last (published.txt), 0 when the file is
+// missing: a node of an earlier build never wrote it. A file that cannot be read or holds no timestamp is an error:
+// starting from 0 could write the record below the one written last.
+func (s *Store) loadPublished() (uint64, error) {
 	raw, err := os.ReadFile(s.path(publishedFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	timestamp, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("%s does not hold a timestamp: %w", publishedFile, err)
 	}
-	return timestamp
+	return timestamp, nil
 }
 
 // savePublished is written before the record is sent, so a crash between the two cannot let a later run go lower.

@@ -9,8 +9,18 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"github.com/litvak-daniil/agent-device-access/wire"
 )
+
+// httpTimeout: a PUT took up to 24 s at relay.pkarr.org in the probe of 2026-11-20.
+const httpTimeout = 45 * time.Second
+
+// HTTPClient is the HTTP client of the CLI's and the node's calls to a gateway: it follows no redirect
+// (wire.NoRedirectHTTP, CONTRACT.md E26).
+func HTTPClient() *http.Client { return wire.NoRedirectHTTP(httpTimeout) }
 
 // Client writes to every gateway and reads from every gateway; the newest verified packet wins. A gateway is
 // trusted for nothing: a 2xx does not mean "stored as newest" (one answered 204 to an older write in the probe of
@@ -42,6 +52,25 @@ func (r Result) String() string {
 
 // OK is a 2xx answer.
 func (r Result) OK() bool { return r.Err == nil && r.Status/100 == 2 }
+
+// AnyOK: some gateway gave a 2xx answer, so a write through every gateway reached at least one.
+func AnyOK(results []Result) bool {
+	for _, result := range results {
+		if result.OK() {
+			return true
+		}
+	}
+	return false
+}
+
+// ResultsText is every gateway's answer in one line, as the CLI's errors and the node's log lines show them.
+func ResultsText(results []Result) string {
+	parts := make([]string, len(results))
+	for i, result := range results {
+		parts[i] = result.String()
+	}
+	return strings.Join(parts, "; ")
+}
 
 func KeyURL(gateway string, key ed25519.PublicKey) string {
 	return strings.TrimRight(gateway, "/") + "/" + ZEncode(key)

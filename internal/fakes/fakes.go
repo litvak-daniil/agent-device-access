@@ -182,6 +182,7 @@ const (
 	Forge                 // forward, and answer every order with an answer event signed by the relay's own key
 	RateLimited           // refuse every event with NIP-01's "rate-limited:" prefix
 	Silent                // forward every event, never answer OK (an overloaded or hostile relay)
+	RepeatOK              // answer every event with the same OK three times (a broken or hostile relay)
 )
 
 // Relay forwards each event to the open subscriptions whose filter matches (kinds, #p, #e) and stores nothing, as
@@ -262,6 +263,23 @@ func (r *Relay) ReplayLastOrder() {
 	}
 }
 
+// CloseSubscriptions ends every open subscription with this id and sends NIP-01 ["CLOSED", <id>, <reason>]; the
+// connections stay open.
+func (r *Relay) CloseSubscriptions(id, reason string) {
+	r.mu.Lock()
+	var closed []*websocket.Conn
+	for conn, filters := range r.subs {
+		if _, open := filters[id]; open {
+			delete(filters, id)
+			closed = append(closed, conn)
+		}
+	}
+	r.mu.Unlock()
+	for _, conn := range closed {
+		r.send(conn, []any{"CLOSED", id, reason})
+	}
+}
+
 func (r *Relay) accept(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	w.Header().Set("Date", time.Now().Add(r.DateOffset).UTC().Format(http.TimeFormat))
@@ -329,7 +347,14 @@ func (r *Relay) event(from *websocket.Conn, e nostr.Event, size int) {
 		r.send(from, []any{"OK", e.ID, false, "rate-limited: you are noting too much"})
 		return
 	}
-	if mode != Silent {
+	answers := 1
+	switch mode {
+	case Silent:
+		answers = 0
+	case RepeatOK:
+		answers = 3
+	}
+	for range answers {
 		r.send(from, []any{"OK", e.ID, true, ""})
 	}
 	r.mu.Lock()

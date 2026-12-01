@@ -203,23 +203,6 @@ func TestAKeyWriteCutShortLeavesNoKeyFile(t *testing.T) {
 	}
 }
 
-// TestAFailedAtomicWriteLeavesNoTempFile: writeFileAtomic writes the binary, the env file and the unit at join; a
-// write that fails leaves the old file and no .tmp next to it.
-func TestAFailedAtomicWriteLeavesNoTempFile(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "device-access-node.service")
-	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runWithoutFileGrowth(t, "unit", dir)
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Fatalf("a failed write left %s.tmp: %v", path, err)
-	}
-	if kept, _ := os.ReadFile(path); string(kept) != "old" {
-		t.Fatalf("the old file became %q", kept)
-	}
-}
-
 // TestJoinPrintsTheKeyOfTheStateDirectory: join reports the key in node-key.txt, and refuses when whatever answers on
 // the direct port reports another one (a program that holds the port instead of the node).
 func TestJoinPrintsTheKeyOfTheStateDirectory(t *testing.T) {
@@ -248,10 +231,40 @@ func TestTheDeviceRecordTimestampNeverGoesBackAcrossARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.restart()
-	board := newBoard(r.node)
+	board, err := newBoard(r.node)
+	if err != nil {
+		t.Fatal(err)
+	}
 	board.client.Gateways = nil // no gateway: put only signs and keeps the timestamp
 	board.put(context.Background(), []byte{0})
-	if board.lastPublished != ahead+1 || r.node.store.loadPublished() != ahead+1 {
-		t.Fatalf("published %d, kept %d; want above %d", board.lastPublished, r.node.store.loadPublished(), ahead)
+	kept, err := r.node.store.loadPublished()
+	if board.lastPublished != ahead+1 || kept != ahead+1 || err != nil {
+		t.Fatalf("published %d, kept %d (%v); want above %d", board.lastPublished, kept, err, ahead)
+	}
+}
+
+// TestAPublishedFileThatCannotBeReadStopsTheNode: a missing published.txt is 0 (a node of an earlier build never wrote
+// it); one that does not hold a timestamp, or cannot be read, stops the node with an error naming it, since starting
+// from 0 could write the device record below the one written last.
+func TestAPublishedFileThatCannotBeReadStopsTheNode(t *testing.T) {
+	r := newRig(t)
+	if board, err := newBoard(r.node); err != nil || board.lastPublished != 0 {
+		t.Fatalf("without published.txt: %v", err)
+	}
+	path := filepath.Join(r.dir, publishedFile)
+	if err := os.WriteFile(path, []byte("12x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newBoard(r.node); err == nil || !strings.Contains(err.Error(), publishedFile) {
+		t.Fatalf("published.txt holding 12x: err %v, want one naming %s", err, publishedFile)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // reading a directory fails as a disk error would
+		t.Fatal(err)
+	}
+	if _, err := newBoard(r.node); err == nil || !strings.Contains(err.Error(), publishedFile) {
+		t.Fatalf("an unreadable published.txt: err %v, want one naming %s", err, publishedFile)
 	}
 }

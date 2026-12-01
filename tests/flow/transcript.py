@@ -13,10 +13,13 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Git ignores it (.gitignore): a transcript names the hosts and paths of the machine that ran it.
+TRANSCRIPTS = PROJECT_ROOT / "tests" / "flow" / "transcripts"
 
 SIGNED_BLOB = re.compile(r"[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{40,}")
 # A bundle (`device-access pass`) is b64 of JSON that starts with {"v":3,"typ":"bundle": a secret like an API key.
@@ -50,13 +53,18 @@ class Criterion:
 
 @dataclass
 class Transcript:
-    path: Path
+    path: Path  # write adds .txt and .json
     env: dict[str, str]
     cli: Path  # the device-access binary built for this Mac
     lines: list[str] = field(default_factory=list)
     criteria: dict[str, Criterion] = field(default_factory=dict)
     measured: dict[str, Any] = field(default_factory=dict)
     polls: int = 0
+
+    @classmethod
+    def for_run(cls, name: str, env: dict[str, str], cli: Path) -> Self:
+        """A VM test run's transcript: tests/flow/transcripts/<the UTC date the run started>/<name>.txt and .json."""
+        return cls(TRANSCRIPTS / datetime.now(UTC).date().isoformat() / name, env, cli)
 
     def device_access(
         self, *args: str, timeout_s: float = 120.0, env: dict[str, str] | None = None, stdin: str | None = None
@@ -96,6 +104,7 @@ class Transcript:
         self.note(f"{name} {'PASS' if passed else 'FAIL'}: {detail}")
 
     def write(self, run: int) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.with_suffix(".txt").write_text("\n".join(self.lines) + "\n")
         results = {
             "run": run,

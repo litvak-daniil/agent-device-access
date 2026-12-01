@@ -6,10 +6,18 @@ An agent's hand on remote Linux devices, with no server of ours: the device need
 ## Quick start
 
 Three roles: the **owner** issues keys on his Mac; **users** (each Claude, Codex or person has its own key and pass,
-and many users can share one device) run orders; the **device** runs the node. Once, on the owner's Mac in this
-repository (Go 1.27), build the binary:
+and many users can share one device) run orders; the **device** runs the node. Once, on the owner's Mac (Apple
+silicon), download the release binary; it becomes `bin/device-access` only when its sha256 matches the `.sha256` file
+the release publishes beside it ("Release build" below says what that check proves):
+
+    u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-darwin-arm64
+    curl -fsSLO "$u" -O "$u.sha256" && shasum -a 256 -c device-access-darwin-arm64.sha256 && mkdir -p bin && mv device-access-darwin-arm64 bin/device-access && chmod +x bin/device-access
+
+Or build it in a clone of this repository with Go 1.27 (an Intel Mac has no release binary):
 
     go build -o bin/device-access ./cmd/device-access
+
+The commands below run in that directory.
 
 1. Owner, per device, on the Mac: one command prints one line for the device, then waits until the device has
    joined and says it is ready.
@@ -19,6 +27,11 @@ repository (Go 1.27), build the binary:
    For an amd64 device add `--arch amd64`. The line carries the sha256 of the release binary, which `add` reads from
    the `.sha256` file beside it in the release ("Release build" below); `--sha256 <hex>` puts yours there instead,
    say of a binary you built yourself.
+
+   `add` signs with the owner key already in the Mac's store (by default the Keychain service `device-access`) and
+   makes one only when there is none: on a Mac that already holds an owner key, the new device joins that owner. For
+   a separate owner, run its commands with a store and config dir of their own, such as
+   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<another name> XDG_CONFIG_HOME=<new dir>` ("Configuration, all explicit").
 2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`). It
    downloads the release binary, checks its sha256 before anything runs, and installs it as a service, the invite
    going in on stdin, never in the process list:
@@ -41,10 +54,11 @@ repository (Go 1.27), build the binary:
    there with `ssh -t jetson-1 "$line"` (the line in `$line`; `-t` lets sudo ask for the password; over ssh the
    line, invite included, stands in the arguments of the device's shell while it runs, readable by its local users).
 
-3. Owner, per user: one command prints the user's bundle, a secret like an API key. One pass per agent:
+3. Owner, per user: one command prints the user's bundle, a secret like an API key. One pass per agent, here for one
+   day (without `--kinds` and `--days`, a pass grants `info,exec` for 7 days):
 
-       bin/device-access pass claude --devices jetson-1
-       bin/device-access pass codex --devices jetson-1
+       bin/device-access pass claude --devices jetson-1 --days 1
+       bin/device-access pass codex --devices jetson-1 --days 1
 
 4. User or agent: one command, with the bundle in its environment (an agent's secret), or kept in a Mac's Keychain
    with `use`:
@@ -52,11 +66,14 @@ repository (Go 1.27), build the binary:
        DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec jetson-1 -- uname -a
        bin/device-access use <bundle> && bin/device-access exec jetson-1 -- uname -a
 
+   `use -` reads the bundle from stdin instead, so that it stands in no process's arguments and no shell history.
+
 To hand jetson-1 to an agent, give it the bundle as the secret `DEVICE_ACCESS_BUNDLE` and one sentence:
 "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
 The agent follows [`.claude/skills/agent-to-device/SKILL.md`](.claude/skills/agent-to-device/SKILL.md) (Codex finds it
-through [`AGENTS.md`](AGENTS.md)). `tests/flow/test_quick_start.py` runs exactly these lines, read from this file, on a
-fresh VM (the download from a file server of its own, serving the binary built from this tree).
+through [`AGENTS.md`](AGENTS.md)). `tests/flow/test_quick_start.py` runs these lines, read from this file, on a fresh
+VM (the build line rather than the release download; the device's download from a file server of its own, serving the
+binary built from this tree).
 
 **A pass that grants `exec` is root on the device**: `exec` runs `/bin/sh -c <cmd>` as the node's user, root. Give
 `exec` only to a user you would give a root shell, with a short `--days`, and revoke it when done.
@@ -123,7 +140,7 @@ Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256
 without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only); `enroll <device>` (finish an `add`
 that stopped waiting);
 `pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices`.
-User: `use <bundle>`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
+User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
 passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. Device: `join <code>|<invite>|- [--gateways ..]` (a
 code's record is read through the gateways compiled into the binary, or `--gateways`; `add` prints the flag when the
 owner's gateways are others), `check`, `run`, `uninstall [--purge]`, `version`.
@@ -150,7 +167,8 @@ can be revoked alone.
    files elsewhere. Values reach `security` on stdin, never in a process argument.
 3. `XDG_CONFIG_HOME` (default `~/.config`): `device-access/known_devices` (the owner's enrolled devices) and
    `device-access/board-timestamps.json` (the highest timestamp verified per key: an older board record is never
-   taken).
+   taken). `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file (as in 16b7710);
+   `board-timestamps.json` then sits next to it.
 4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.
@@ -169,26 +187,28 @@ commands below on GitHub's runner, attests the build provenance of each file and
 `GOTOOLCHAIN=go1.27.4` (the `toolchain` line of `go.mod` is only a minimum: a newer local Go would build with itself),
 `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false` and the tag as the version,
 `-X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0`, so the same commit gives the same bytes on any
-machine: run the commands yourself and compare the sha256 with the release's. Two binaries for devices, one for Macs
-(the owner's and the users' commands), each with its `.sha256` in the format of `sha256sum` (`<64 hex>  <file>`;
-`shasum -a 256` on macOS writes the same), and the third-party notices:
+machine: run the commands yourself and compare the sha256 with the release's. Two binaries for Linux (the devices, and
+users on Linux), one for Macs (the owner's and the users' commands), each with its `.sha256` in the format of
+`sha256sum` (`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same), and the third-party notices:
 
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-linux-arm64 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-linux-amd64 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-darwin-arm64 ./cmd/device-access
     (cd dist && for f in device-access-linux-arm64 device-access-linux-amd64 device-access-darwin-arm64; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
 
-The release serves the seven files as its assets, at
+The release serves the seven files and the provenance bundle `device-access-v0.3.0.intoto.jsonl` as its assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/<file>`; GitHub answers that
 URL with a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-linux-<arch>` there and
 reads its `.sha256` for the one line, which checks that sha256 on the device before anything runs. That sha256 is the
 one the release serves: it catches a download other than the file `add` was told about, not a release that is not
 your build; to pin your own build, give `add --sha256` of the binary you built. The two short lines trust the HTTPS
 server alone. To check that a downloaded file was built by this repository's workflow from the tagged commit:
-`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access`.
+`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access` (online), or with the
+bundle from the release, `--bundle device-access-v0.3.0.intoto.jsonl`.
 
 Without a binary from the release: `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.3.0`
-on any machine with Go 1.27.4, or `go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
+on any machine with Go 1.27.4 (it reports its version as `dev`: the release build sets it with `-X`), or
+`go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
 point a device at a binary you serve yourself.
 
 ## Tests
@@ -257,30 +277,32 @@ the binary on the device is `/usr/local/bin/device-access` (a join or an uninsta
 1. `cmd/device-access`: the binary. `cli/`: the owner's and the users' commands, the secret store. `node/`: the
    device (join, check, run, uninstall). `channel/`: the user's side of the channel.
 2. `wire/` (signed blobs, the pass, orders, answers, invites, the public lists), `records/` (the board records),
-   `shortcode/` (the short code), `pkarr/`, `nostr/`, `envelope/`, `keys/`, `clock/`: the protocol, shared by both
-   sides.
+   `shortcode/` (the short code), `pkarr/`, `nostr/` (the channel's events and relays), `envelope/`, `keys/`,
+   `clock/`: the protocol, shared by both sides.
 3. `contract/`, `internal/fakes/`: the contract suite and its fakes. `tests/flow/`: the VM tests (Python).
-4. `docs/probes/`: what was run and what held. The raw transcripts, the probe programs and the research notes are
-   not published: they carry local paths and network addresses.
+4. `docs/design/supabase-issuer.md`: the issuer's design. The VM tests write their transcripts to
+   `tests/flow/transcripts/<UTC date of the run>/`, which git ignores; those, the probe programs and the research notes
+   are not published: they carry local paths and network addresses.
 
 ## Status
 
-Pre-1.0: version 0.3.0, not released yet ([`CHANGELOG.md`](CHANGELOG.md)); the wire contract is v3
-([`CONTRACT.md`](CONTRACT.md)). There has been no outside security audit ([`SECURITY.md`](SECURITY.md), "Not
-covered"). What it has run on, by the probe pages:
+Pre-1.0: version 0.3.0, released on 2026-12-01 as the GitHub release `v0.3.0` ("Release build" above,
+[`CHANGELOG.md`](CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](CONTRACT.md)). There has been no outside
+security audit ([`SECURITY.md`](SECURITY.md), "Not covered"). What it has run on (the transcripts are not published,
+"Layout" 4):
 
-1. macOS: the Go suite with `-race`. Linux: the same suite in the `golang:1.27` container, at a commit before the
-   short code ([`docs/probes/v3.md`](docs/probes/v3.md), "What ran" 1).
-2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device: the flow F1-F10 with local fakes, and against the
-   public gateways and relays under a TCP 443-only firewall, three counted runs each; this README's Quick start with
-   two users ([`docs/probes/v3.md`](docs/probes/v3.md)).
+1. macOS: the Go suite with `-race` ("Tests", the first line). Linux: the same suite in the `golang:1.27` container
+   on 2026-11-20, at a commit before the short code.
+2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device, on 2026-11-20: the flow F1-F10 with local fakes, and
+   against the public gateways and relays under a TCP 443-only firewall, three counted runs each; this README's
+   Quick start with two users ("Tests", `-m flow`, `-m live` and `-m quickstart`).
 3. The issuer: `tests/flow/test_issuer.py` (I1-I7) on the same VM against a Supabase test project, two runs on
    2026-11-28, both passing.
 4. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
    CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
-5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and the
-   download from the GitHub release (v0.3.0 is not published yet; [`docs/probes/v3.md`](docs/probes/v3.md), "Not
-   checked").
+5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
+   from the GitHub release's binary on a device (no recorded run: the VM tests serve the binary built from this tree
+   from a file server of their own, `DownloadServer` in `tests/flow/vm.py`).
 
 ## License
 

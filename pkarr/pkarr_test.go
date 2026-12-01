@@ -6,11 +6,13 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -128,6 +130,45 @@ func newFakeGateway(t *testing.T, date time.Time) *fakeGateway {
 	}))
 	t.Cleanup(g.server.Close)
 	return g
+}
+
+func TestResultsTextAndAnyOK(t *testing.T) {
+	took := Result{Gateway: "https://a", Status: http.StatusNoContent}
+	refused := Result{Gateway: "https://b", Status: http.StatusConflict, Detail: "newer held"}
+	failed := Result{Gateway: "https://c", Err: errors.New("dial tcp: refused")}
+	if got := ResultsText([]Result{took, refused, failed}); got != "https://a: 204; https://b: 409 newer held; https://c: dial tcp: refused" {
+		t.Fatalf("ResultsText = %q", got)
+	}
+	if !AnyOK([]Result{refused, took}) || AnyOK([]Result{refused, failed}) || AnyOK(nil) {
+		t.Fatal("AnyOK must be true exactly when one answer is a 2xx")
+	}
+}
+
+// The gateway client stops at a redirect (CONTRACT.md E26): a 307 would send a signed packet again as a PUT body to
+// whatever host the gateway names.
+func TestTheGatewayClientFollowsNoRedirect(t *testing.T) {
+	var reached atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		reached.Add(1)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, target.URL+req.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	v, _ := BuildRecord(pub, []string{"v=dap/3"})
+	packet, _ := Sign(priv, 1, v)
+	client := &Client{Gateways: []string{redirector.URL}, HTTP: HTTPClient()}
+	if results := client.PutAll(context.Background(), pub, packet); results[0].Status != http.StatusTemporaryRedirect || AnyOK(results) {
+		t.Fatalf("a put answered 307: %v", results)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Fatalf("the redirect target was called %d times", n)
+	}
+	if timeout := HTTPClient().Timeout; timeout != 45*time.Second {
+		t.Fatalf("timeout %v, want 45s", timeout)
+	}
 }
 
 func TestTheNewestVerifiedPacketWinsAndDatesAreObserved(t *testing.T) {

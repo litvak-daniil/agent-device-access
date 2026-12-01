@@ -17,6 +17,11 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &logged
 }
 
+// Offset is the corrected time minus the local clock, 0 before the sources first agree.
+func (c *Clock) Offset() time.Duration {
+	return c.Now().Sub(c.Local())
+}
+
 // observe gives each source one sample: its Date header at local plus skew.
 func observe(c *Clock, local time.Time, skews map[string]time.Duration) {
 	for source, skew := range skews {

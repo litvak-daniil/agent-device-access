@@ -90,7 +90,7 @@ func boardCheck(pub ed25519.PublicKey, gateways []string) boardState {
 	state := boardState{}
 	parts := make([]string, 0, len(gateways))
 	for _, gateway := range gateways {
-		one := &pkarr.Client{Gateways: []string{gateway}, HTTP: boardHTTP()}
+		one := &pkarr.Client{Gateways: []string{gateway}, HTTP: pkarr.HTTPClient()}
 		packet, results := one.GetNewest(context.Background(), pub)
 		if packet == nil {
 			parts = append(parts, results[0].String())

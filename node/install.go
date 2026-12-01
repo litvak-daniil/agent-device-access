@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/clock"
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/keys"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
@@ -109,7 +110,7 @@ func Join(inviteArg string, codeGateways []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(unitFile, []byte(unitText), 0o644); err != nil {
+	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", unitFile, err)
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", unitName}, {"restart", unitName}} {
@@ -130,7 +131,8 @@ func Join(inviteArg string, codeGateways []string) error {
 		return fmt.Errorf("remove the binary of an earlier install, %s: %w", legacyBinary, err)
 	}
 	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, unitName)
-	fmt.Printf("enrollment record published: %s; the owner runs: device-access enroll %s\n", enrolled, invite.Name)
+	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, enrolls this device itself; if add stopped waiting, the owner runs: device-access enroll %s\n",
+		enrolled, invite.Name)
 	if !health.LinkUp {
 		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: journalctl -u %s -f\n", unitName)
 	} else {
@@ -176,7 +178,7 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	if err := os.MkdirAll(paths.configDir, 0o700); err != nil {
 		return "", err
 	}
-	if err := writeFileAtomic(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
+	if err := atomicfile.Write(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", paths.envFile, err)
 	}
 	// A restart between the write above and this removal finds a record OWNER_KEY does not check and stops loud
@@ -197,7 +199,7 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	clk := clock.New()
 	blob := text
 	if shortcode.IsCode(text) {
-		lookup := &pkarr.Client{Gateways: codeGateways, HTTP: boardHTTP(), Observe: clk.Observe}
+		lookup := &pkarr.Client{Gateways: codeGateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
 		var err error
 		if blob, err = inviteUnderCode(ctx, text, lookup); err != nil {
 			return wire.Invite{}, nil, nil, err
@@ -207,7 +209,7 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	if err != nil {
 		return invite, nil, nil, err
 	}
-	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: boardHTTP(), Observe: clk.Observe}
+	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
 	board.Ping(ctx)
 	if !clk.Settled() {
 		fmt.Println("the gateways' Date headers do not agree, or a gateway did not answer: the invite's expiry is checked against the local clock (enroll checks it again on the owner's Mac)")
@@ -231,10 +233,10 @@ func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (
 		for _, result := range results {
 			if result.Err == nil && result.Status < 500 {
 				return "", fmt.Errorf("no gateway serves a record under the code %s (%s): check the code against the one add printed; a code works until the device joined or its invite expired (24 h after add), and its record may leave the board 2 hours after add stopped waiting",
-					code, resultsText(results))
+					code, pkarr.ResultsText(results))
 			}
 		}
-		return "", fmt.Errorf("no gateway answered (%s); check the network (the device needs outbound TCP 443) and run the line again", resultsText(results))
+		return "", fmt.Errorf("no gateway answered (%s); check the network (the device needs outbound TCP 443) and run the line again", pkarr.ResultsText(results))
 	}
 	sealed, err := records.ParseShortInvite(pub, *packet)
 	if err != nil {
@@ -247,7 +249,7 @@ func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (
 	if err != nil {
 		return "", fmt.Errorf("the record under the code %s: %w", code, err)
 	}
-	fmt.Printf("read the invite under the code %s (%s)\n", code, resultsText(results))
+	fmt.Printf("read the invite under the code %s (%s)\n", code, pkarr.ResultsText(results))
 	return blob, nil
 }
 
@@ -281,10 +283,10 @@ func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Cloc
 		return "", err
 	}
 	results := board.PutAll(ctx, keyPub, packet)
-	if !anyOK(results) {
-		return "", fmt.Errorf("no gateway took the enrollment record (%s); nothing was installed; check the network and run the line again", resultsText(results))
+	if !pkarr.AnyOK(results) {
+		return "", fmt.Errorf("no gateway took the enrollment record (%s); nothing was installed; check the network and run the line again", pkarr.ResultsText(results))
 	}
-	return resultsText(results), nil
+	return pkarr.ResultsText(results), nil
 }
 
 // checkDeviceRecordFits: the device record must fit one Pkarr packet with the invite's relays.
@@ -319,7 +321,7 @@ func Uninstall(purge bool) error {
 	if err := os.RemoveAll(configDir); err != nil {
 		return err
 	}
-	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (writeFileAtomic).
+	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (atomicfile.Write).
 	for _, path := range []string{installedBinary, installedBinary + ".tmp", unitFile + ".tmp", legacyBinary, legacyBinary + ".tmp"} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -362,7 +364,7 @@ func installBinary(target string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(target, data, 0o755)
+	return atomicfile.Write(target, data, 0o755)
 }
 
 func systemctl(args ...string) error {

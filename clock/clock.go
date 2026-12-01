@@ -182,11 +182,6 @@ func largestAgreeingGroup(values []time.Duration) []time.Duration {
 	return best
 }
 
-// Offset is the corrected time minus the local clock, 0 before the sources first agree.
-func (c *Clock) Offset() time.Duration {
-	return c.Now().Sub(c.Local())
-}
-
 func (c *Clock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()

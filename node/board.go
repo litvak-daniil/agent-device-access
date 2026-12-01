@@ -5,24 +5,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/pkarr"
-
 	"github.com/litvak-daniil/agent-device-access/records"
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-const (
-	// boardHTTPTimeout: a Pkarr PUT took up to 24 s at relay.pkarr.org in the probe of 2026-11-20.
-	boardHTTPTimeout = 45 * time.Second
-	// boardRetryEvery: a publish no gateway took is tried again this soon, not an hour later.
-	boardRetryEvery = time.Minute
-)
-
-// boardHTTP is the client of the board calls: it follows no redirect (wire.NoRedirectHTTP, CONTRACT.md E26).
-func boardHTTP() *http.Client { return wire.NoRedirectHTTP(boardHTTPTimeout) }
+// boardRetryEvery: a publish no gateway took is tried again this soon, not an hour later.
+const boardRetryEvery = time.Minute
 
 // Board is the node's side of the board (CONTRACT.md, "Board"): it publishes the device record under the node key,
 // fetches the owner's record, and re-announces both.
@@ -37,14 +27,18 @@ type Board struct {
 	publishOutage outageLog
 }
 
-func newBoard(node *Node) *Board {
+func newBoard(node *Node) (*Board, error) {
+	lastPublished, err := node.store.loadPublished()
+	if err != nil {
+		return nil, err
+	}
 	return &Board{
 		node:          node,
-		lastPublished: node.store.loadPublished(),
-		client:        &pkarr.Client{Gateways: node.cfg.Gateways, HTTP: boardHTTP(), Observe: node.clock.Observe},
+		lastPublished: lastPublished,
+		client:        &pkarr.Client{Gateways: node.cfg.Gateways, HTTP: pkarr.HTTPClient(), Observe: node.clock.Observe},
 		fetchOutage:   outageLog{what: "board: owner record fetch"},
 		publishOutage: outageLog{what: "board: device record publish"},
-	}
+	}, nil
 }
 
 // run pings the gateways (the clock's first samples), fetches the owner record and publishes the device record at
@@ -80,7 +74,7 @@ func (b *Board) nextAnnounce(published bool) time.Duration {
 func (b *Board) fetchOwner(ctx context.Context) {
 	packet, results := b.client.GetNewest(ctx, b.node.cfg.OwnerKey)
 	if !anyAnswered(results) {
-		b.fetchOutage.failed(fmt.Errorf("%s", resultsText(results)), time.Now())
+		b.fetchOutage.failed(fmt.Errorf("%s", pkarr.ResultsText(results)), time.Now())
 		return
 	}
 	b.fetchOutage.succeeded(time.Now())
@@ -93,7 +87,7 @@ func (b *Board) fetchOwner(ctx context.Context) {
 	}
 	if taken {
 		_, timestamp, revSeq, revoked := b.node.revocations.Held()
-		log.Printf("board: owner record updated: rev_seq %d, %d tokens revoked, timestamp %d (%s)", revSeq, revoked, timestamp, resultsText(results))
+		log.Printf("board: owner record updated: rev_seq %d, %d tokens revoked, timestamp %d (%s)", revSeq, revoked, timestamp, pkarr.ResultsText(results))
 	}
 }
 
@@ -112,12 +106,12 @@ func (b *Board) publishOwn(ctx context.Context) bool {
 			results = b.put(ctx, v)
 		}
 	}
-	if !anyOK(results) {
-		b.publishOutage.failed(fmt.Errorf("%s", resultsText(results)), time.Now())
+	if !pkarr.AnyOK(results) {
+		b.publishOutage.failed(fmt.Errorf("%s", pkarr.ResultsText(results)), time.Now())
 		return false
 	}
 	b.publishOutage.succeeded(time.Now())
-	log.Printf("board: device record published, timestamp %d: %s", b.lastPublished, resultsText(results))
+	log.Printf("board: device record published, timestamp %d: %s", b.lastPublished, pkarr.ResultsText(results))
 	return true
 }
 
@@ -145,22 +139,13 @@ func (b *Board) reannounceOwner(ctx context.Context) {
 	if err != nil {
 		log.Fatalf("board: the held owner record does not open: %v", err)
 	}
-	log.Printf("board: owner record rev_seq %d re-announced: %s", revSeq, resultsText(b.client.PutAll(ctx, b.node.cfg.OwnerKey, owner)))
+	log.Printf("board: owner record rev_seq %d re-announced: %s", revSeq, pkarr.ResultsText(b.client.PutAll(ctx, b.node.cfg.OwnerKey, owner)))
 }
 
 // anyAnswered: some gateway gave an HTTP answer below 500 (a 404 for a key nobody wrote counts).
 func anyAnswered(results []pkarr.Result) bool {
 	for _, result := range results {
 		if result.Err == nil && result.Status < 500 {
-			return true
-		}
-	}
-	return false
-}
-
-func anyOK(results []pkarr.Result) bool {
-	for _, result := range results {
-		if result.OK() {
 			return true
 		}
 	}
@@ -174,12 +159,4 @@ func hasStatus(results []pkarr.Result, status int) bool {
 		}
 	}
 	return false
-}
-
-func resultsText(results []pkarr.Result) string {
-	parts := make([]string, len(results))
-	for i, result := range results {
-		parts[i] = result.String()
-	}
-	return strings.Join(parts, "; ")
 }

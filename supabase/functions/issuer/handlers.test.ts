@@ -541,7 +541,7 @@ test("revoke answers 502 when no gateway takes the record, keeps the state, and 
   const w = world({
     gateway: (call, board) => {
       if (!fail || call.method === "GET") return board(call);
-      if (call.url.startsWith("https://gw-one.test")) return new Response("rate limited", { status: 429 });
+      if (new URL(call.url).host === "gw-one.test") return new Response("rate limited", { status: 429 });
       throw new Error("connection refused");
     },
   });
@@ -790,7 +790,7 @@ test("read-back with a newer foreign record: 409, the state stays stored and not
   let gwTwoReads = 0;
   const w = world({
     gateway: (call, board) => {
-      if (call.method === "GET" && call.url.startsWith("https://gw-two.test") && gwTwoReads++ === 0) {
+      if (call.method === "GET" && new URL(call.url).host === "gw-two.test" && gwTwoReads++ === 0) {
         throw new Error("timed out");
       }
       return board(call);

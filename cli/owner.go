@@ -274,7 +274,7 @@ func (o *owner) enrollment(device string, invitePub ed25519.PublicKey) (records.
 	packets, results := o.board.verified(invitePub)
 	if len(packets) == 0 {
 		return records.Enrollment{}, fmt.Errorf("%w: no gateway serves an enrollment record for %s (%s); run the line on the device; a record stays on the board about 2 hours, so after that run the same line again (it keeps the node key)",
-			errNotJoined, device, resultsText(results))
+			errNotJoined, device, pkarr.ResultsText(results))
 	}
 	var found []records.Enrollment
 	for _, packet := range packets {
@@ -327,7 +327,7 @@ func (o *owner) waitForDeviceRecord(deviceKey string, deadline time.Time) (recor
 			return records.ParseDevice(key, *packet)
 		}
 		if time.Now().After(deadline) {
-			return records.Device{}, fmt.Errorf("its device record did not reach the board in time (%s); see journalctl -u device-access-node on it", resultsText(results))
+			return records.Device{}, fmt.Errorf("its device record did not reach the board in time (%s); see journalctl -u device-access-node on it", pkarr.ResultsText(results))
 		}
 		time.Sleep(pollEvery)
 	}
@@ -505,8 +505,8 @@ func (o *owner) revoke(jti string) error {
 	if err != nil {
 		return err
 	}
-	if !anyOK(results) {
-		return fmt.Errorf("no gateway took the owner record (%s); %s is stored: run device-access revoke %s again", resultsText(results), jti, jti)
+	if !pkarr.AnyOK(results) {
+		return fmt.Errorf("no gateway took the owner record (%s); %s is stored: run device-access revoke %s again", pkarr.ResultsText(results), jti, jti)
 	}
 	packet, results, err := o.board.newest(pub)
 	if err == nil && packet != nil {
@@ -517,7 +517,7 @@ func (o *owner) revoke(jti string) error {
 	}
 	if err != nil || packet == nil {
 		return fmt.Errorf("after the write the gateways serve another owner record than rev_seq %d (%v; %s); it is stored: run device-access revoke %s again",
-			state.RevSeq, err, resultsText(results), jti)
+			state.RevSeq, err, pkarr.ResultsText(results), jti)
 	}
 	o.out.say("revoked %s; owner record rev_seq %d with %d unexpired revoked passes published; devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back", jti, state.RevSeq, len(jtis))
 	return nil
@@ -539,7 +539,7 @@ func (o *owner) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, jti 
 	}
 	if !answered {
 		return fmt.Errorf("before the write no gateway answered the read of the owner record (%s); nothing was stored or published: run device-access revoke %s again",
-			resultsText(results), jti)
+			pkarr.ResultsText(results), jti)
 	}
 	if highest > last {
 		return fmt.Errorf("the board holds an owner record this Mac did not publish (timestamp %d): revoke through the issuer", highest)

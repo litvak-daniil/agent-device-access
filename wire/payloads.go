@@ -10,15 +10,6 @@ import (
 // Version is the field `v` of every signed payload of contract v3; another value is refused.
 const Version = 3
 
-// The channel's event kinds (ephemeral, NIP-01: 20000 <= kind < 30000), and the size of an answer piece: a signed
-// answer longer than ChunkBytes goes out in pieces of that size; an order message goes in one event (nos.lol refused
-// an 82,495-byte event in the probe of 2026-11-20; a 40 KiB piece makes an event of about 55 KB).
-const (
-	OrderKind  = 25801
-	AnswerKind = 25802
-	ChunkBytes = 40 * 1024
-)
-
 // Kinds are the kinds of order a node knows (CONTRACT.md, "Kinds of command").
 var Kinds = map[string]bool{"echo": true, "sleep": true, "info": true, "exec": true}
 

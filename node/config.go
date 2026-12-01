@@ -5,13 +5,16 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -65,8 +68,12 @@ func loadConfig() (Config, error) {
 	if err := wire.CheckURLs("NOSTR_RELAYS", cfg.Relays, "ws://", "wss://"); err != nil {
 		return cfg, err
 	}
+	kinds := wire.CommaList(kindsText)
+	if err := wire.CheckKinds(kinds); err != nil {
+		return cfg, fmt.Errorf("ALLOWED_KINDS: %w; the kinds a node knows are %s", err, strings.Join(slices.Sorted(maps.Keys(wire.Kinds)), ","))
+	}
 	cfg.AllowedKinds = map[string]bool{}
-	for _, kind := range wire.CommaList(kindsText) {
+	for _, kind := range kinds {
 		cfg.AllowedKinds[kind] = true
 	}
 	if cfg.OwnerRecordEvery, err = seconds("OWNER_RECORD_EVERY_S", ownerEveryText); err != nil {
@@ -98,7 +105,7 @@ func (cfg Config) kindList() []string {
 const nodeKeyFile = "node-key.txt"
 
 // loadOrCreateKey reads NODE_STATE_DIR/node-key.txt (32-byte seed, b64 text). A missing file is created with mode
-// 0600 through writeFileAtomic, so a crash leaves no file or a whole one; an existing one is never replaced.
+// 0600 through atomicfile.Write, so a crash leaves no file or a whole one; an existing one is never replaced.
 func loadOrCreateKey(stateDir string) (ed25519.PrivateKey, error) {
 	path := filepath.Join(stateDir, nodeKeyFile)
 	_, err := os.Stat(path)
@@ -107,7 +114,7 @@ func loadOrCreateKey(stateDir string) (ed25519.PrivateKey, error) {
 		if genErr != nil {
 			return nil, genErr
 		}
-		return priv, writeFileAtomic(path, []byte(wire.B64(priv.Seed())), 0o600)
+		return priv, atomicfile.Write(path, []byte(wire.B64(priv.Seed())), 0o600)
 	}
 	if err != nil {
 		return nil, err

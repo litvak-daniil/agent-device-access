@@ -14,8 +14,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -31,9 +31,6 @@ func gateways() []string { return listFromEnv("DEVICE_ACCESS_GATEWAYS", wire.Pub
 
 func relays() []string { return listFromEnv("DEVICE_ACCESS_RELAYS", wire.PublicRelays) }
 
-// gatewayTimeout: a PUT took up to 24 s at relay.pkarr.org in the probe.
-const gatewayTimeout = 45 * time.Second
-
 // board is the gateways plus the highest timestamp this client verified per key (CONTRACT.md, "Board" 3), kept in
 // <config dir>/board-timestamps.json, so that no later call takes an older record.
 type board struct {
@@ -47,7 +44,7 @@ func openBoard() (*board, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &pkarr.Client{Gateways: gateways(), HTTP: wire.NoRedirectHTTP(gatewayTimeout)}
+	client := &pkarr.Client{Gateways: gateways(), HTTP: pkarr.HTTPClient()}
 	return &board{client: client, floor: filepath.Join(filepath.Dir(known.path), "board-timestamps.json")}, nil
 }
 
@@ -93,7 +90,7 @@ func (b *board) newest(key ed25519.PublicKey) (*pkarr.Packet, []pkarr.Result, er
 	}
 	if packet.Timestamp < seen {
 		return nil, results, fmt.Errorf("the newest record the gateways serve under %s has timestamp %d, older than %d seen before (%s); it is not taken",
-			name, packet.Timestamp, seen, resultsText(results))
+			name, packet.Timestamp, seen, pkarr.ResultsText(results))
 	}
 	return packet, results, nil
 }
@@ -150,25 +147,11 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return before, writeFileAtomic(b.floor, raw, 0o600)
+	return before, atomicfile.Write(b.floor, raw, 0o600)
 }
 
-func resultsText(results []pkarr.Result) string {
-	parts := make([]string, len(results))
-	for i, result := range results {
-		parts[i] = result.String()
-	}
-	return strings.Join(parts, "; ")
-}
-
-func anyOK(results []pkarr.Result) bool {
-	for _, result := range results {
-		if result.OK() {
-			return true
-		}
-	}
-	return false
-}
+// resultsText is pkarr.ResultsText under the name that user.go calls.
+func resultsText(results []pkarr.Result) string { return pkarr.ResultsText(results) }
 
 // knownDevices is the owner's enrolled devices, like ssh's known_hosts: one line `<device> <node key>`.
 type knownDevices struct{ path string }
