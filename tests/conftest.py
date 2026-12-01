@@ -19,3 +19,4 @@ def delete_service(service: str) -> None:
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--flow-run", type=int, help="number of this flow, live or quick-start run; names its transcripts")
+    parser.addoption("--old-node", help="the node of commit 16b7710 built for linux/arm64, for -m update")

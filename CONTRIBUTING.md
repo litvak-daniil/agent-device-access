@@ -38,12 +38,21 @@ A release build is described in [`docs/release.md`](docs/release.md).
     uv run pytest -m flow tests/flow/test_flow.py --flow-run 1            # F1-F10 on the Lima VM, local fakes
     uv run pytest -m live tests/flow/test_flow.py --flow-run 1            # the same against the public infrastructure
     uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1   # README's Quick start, two users
+    uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node <binary>   # U1-U6: update, rollback
 
 The Go tests need no Keychain and no VM (they run on Linux too): the contract suite runs the node built from this tree
 next to in-process fakes of the gateways and relays (`internal/fakes`); `DEVICE_ACCESS_TEST_NODE=<binary>` runs the
 same suite against another node build. The VM tests need the Lima VM `device-access-test` (the create command is in
 `tests/flow/test_flow.py`); they use a Keychain service `device-access-test-<random>`, delete it at the end, and
 stop the VM. The live test publishes test records with random keys to the public gateways and relays.
+
+The update test (`-m update`) updates the VM to a candidate built from this tree, rolls it back, updates it again and
+tries a broken candidate, from two devices: one in the layout of the node of commit 16b7710
+(`/usr/local/bin/device-access-node` and its unit) and one with the node of release v0.7.0. `--old-node` names that
+old node: built for linux/arm64 from commit 16b7710 with `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath
+-ldflags "-s -w -X main.nodeVersion=16b7710"`, so that `info` reports `16b7710` as on a device installed from that
+commit. Without `--old-node` the old-layout test fails. Its owner's store is files in a config dir of its own
+(`DEVICE_ACCESS_STORE=file`), never the Keychain.
 
 The issuer function, as [`supabase/README.md`](supabase/README.md) gives it (Node 26):
 
@@ -56,7 +65,7 @@ deliberate format change; the TypeScript must then match it.
 1. Every pull request must pass the Go commands and `node --test`; CI runs them
    ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), plus `gofmt -l .`, which must print nothing.
 2. The Python commands check the VM tests themselves (`tests/`); run them when you change `tests/`.
-3. The VM tests (`flow`, `live`, `quickstart`, and `issuer` from `pyproject.toml`) need the Lima VM
+3. The VM tests (`flow`, `live`, `quickstart`, `update`, and `issuer` from `pyproject.toml`) need the Lima VM
    `device-access-test` (above); the `issuer` test also needs a Supabase test project of your own, or the local
    stack below (its variables are in `tests/flow/test_issuer.py`). They are not run in CI. The `live` test publishes
    test records to the public gateways and relays: run it only when a change touches the board, the channel or the

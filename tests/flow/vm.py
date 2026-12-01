@@ -47,10 +47,11 @@ def purge_device(t: Transcript) -> None:
 
 
 class DownloadServer:
-    """dist/ over plain HTTP on the Mac's loopback: the stand-in for the release URL `add --download-url` names."""
+    """A directory (dist/, or the update test's served files) over plain HTTP on the Mac's loopback: the stand-in for
+    the release URL `add --download-url` names."""
 
-    def __init__(self) -> None:
-        handler = functools.partial(QuietFiles, directory=str(DIST))
+    def __init__(self, directory: Path = DIST) -> None:
+        handler = functools.partial(QuietFiles, directory=str(directory))
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
