@@ -44,7 +44,9 @@ The Go tests need no Keychain and no VM (they run on Linux too): the contract su
 next to in-process fakes of the gateways and relays (`internal/fakes`); `DEVICE_ACCESS_TEST_NODE=<binary>` runs the
 same suite against another node build. The VM tests need the Lima VM `device-access-test` (the create command is in
 `tests/flow/test_flow.py`); they use a Keychain service `device-access-test-<random>`, delete it at the end, and
-stop the VM. The live test publishes test records with random keys to the public gateways and relays.
+stop the VM. The live test publishes test records with random keys to the public gateways and relays. A run's
+transcript is never overwritten: a rerun needs a new `--flow-run` number, and a failed run's files stay as evidence.
+Every bundle a VM test prints is masked in its transcript by its exact value, and the files are read back for it.
 
 The update test (`-m update`) updates the VM to a candidate built from this tree, rolls it back, updates it again and
 tries a broken candidate, from two devices: one in the layout of the node of commit 16b7710
@@ -109,7 +111,8 @@ Three kinds of test, and a scenario counts as tested on an OS only by the kind t
    [`tests/smoke/device_smoke.py`](tests/smoke/device_smoke.py) on a GitHub runner of each OS, where the machine is
    owner, user and device at once and the device is installed as a real service (systemd, launchd, Windows service).
    It talks to the public gateways and relays. Steps S1-S13 are in that file's docstring. It runs by hand and on a
-   push to main that changes `node/`, `cli/`, `cmd/` or `tests/smoke/`. Its parsing of the CLI's output is tested
+   push to main that changes `node/`, `cli/`, `cmd/`, a package they import (`wire/`, `pkarr/`, `records/`, `nostr/`,
+   `envelope/`, `keys/`, `channel/`, `shortcode/`, `clock/`, `internal/`), `go.mod`, `go.sum` or `tests/smoke/`. Its parsing of the CLI's output is tested
    without a device in [`tests/smoke/test_device_smoke.py`](tests/smoke/test_device_smoke.py) (`uv run pytest`).
 3. **VM**: `tests/flow`, Linux arm64 only, by hand (above). F1-F10 and the quick start are `test_flow.py` and
    `test_quick_start.py`, I1-I9 `test_issuer.py` (a real Supabase), U1-U6 `test_update.py` (the layout of 16b7710).

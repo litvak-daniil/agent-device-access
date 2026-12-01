@@ -35,9 +35,9 @@ Declared before the first run (2026-12-01):
   U3  `rollback vm` exits 0; `info` reports the version of U1; `exec` works; binary, unit and node.env are, byte for
       byte and in mode and owner, what they were before U2; the state dir holds every entry it held before U2.
   U4  `update` again, as U2.
-  U5  a broken candidate (broken_candidate: its `upgrade` is the real candidate's, told to install the script itself,
-      whose `run` exits 1): `update` exits 1 and says "rolled back"; `info` reports v0.0.0-candidate; `exec` works;
-      the layout is that of U4.
+  U5  a broken candidate (tests/smoke/broken_candidate built for linux/arm64: its `upgrade` is the real candidate's,
+      told to install the broken binary itself, and its `run` exits 1): `update` exits 1 and says "rolled back";
+      `info` reports v0.0.0-candidate; `exec` works; the layout is that of U4.
   U6  `sudo device-access uninstall --purge` exits 0 and leaves no device-access path, no snapshot, no unit.
 Each step needs the one before: a failed step stops the run. Whatever stopped it, the device is purged at the end.
 
@@ -63,7 +63,7 @@ import pytest
 
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.nostr_relay import FakeRelay
-from tests.flow.build import build, host_platform, sha256_of
+from tests.flow.build import build, build_broken_candidate, host_platform, sha256_of
 from tests.flow.test_flow import Fakes
 from tests.flow.transcript import VM, Transcript
 from tests.flow.vm import DownloadServer, Tunnel, start_device, until
@@ -83,7 +83,7 @@ ENV_FILE = f"{CONFIG_DIR}/node.env"
 STATE_DIR = "/var/lib/device-access"
 SNAPSHOT = f"{STATE_DIR}.prev"
 UNIT_FILE = "/etc/systemd/system/device-access-node.service"
-REAL_CANDIDATE = "/var/tmp/device-access-real-candidate"  # what the broken candidate runs for all but `run`
+REAL_CANDIDATE = "/var/tmp/device-access-real-candidate"  # the real build the broken candidate hands its `upgrade` to
 # Every path an install, an update or a rollback may leave, with the .tmp files and the unit's enable links.
 INSTALL_GLOBS = [
     "/usr/local/bin/device-access*",
@@ -204,8 +204,7 @@ def rehearse(request: pytest.FixtureRequest, start: FromNode, install: Callable[
     served.mkdir()
     cli = build(*host_platform(), CANDIDATE_VERSION)
     candidate = build("linux", "arm64", CANDIDATE_VERSION)
-    broken = workdir / "broken-candidate"
-    broken.write_text(broken_candidate(REAL_CANDIDATE))
+    broken = build_broken_candidate("linux", "arm64", REAL_CANDIDATE)
     fakes = Fakes([FakeGateway(), FakeGateway()], [FakeRelay(), FakeRelay()])
     t = Transcript.for_run(f"update-{start.name}-run{run}", owner_environment(workdir / "config", fakes), cli)
     server = DownloadServer(served)
@@ -301,6 +300,8 @@ def install_release(r: Rehearsal) -> None:
 def publish_owner_record(t: Transcript) -> None:
     """A pass revoked at once: its owner record is what the node keeps in owner-record.txt."""
     made = t.device_access("pass", "revoked", "--devices", DEVICE, "--kinds", "info", "--days", "1")
+    if made.stdout.strip():
+        t.hide_bundle(made.stdout)
     jti = re.search(r"device-access revoke ([0-9a-f]{32})", made.stderr)
     assert made.returncode == 0 and jti is not None, f"no pass to revoke: {made.stderr}"
     revoked = t.device_access("revoke", jti[1])
@@ -321,19 +322,20 @@ def give_pass(t: Transcript) -> None:
     """The rehearsal user's pass, kept as the default user of the run's config dir."""
     made = t.device_access("pass", USER, "--devices", DEVICE, "--kinds", "info,exec", "--days", "1")
     assert made.returncode == 0 and made.stdout.count("\n") == 1, f"no bundle: {made.stderr}"
+    t.hide_bundle(made.stdout)
     used = t.device_access("use", "-", stdin=made.stdout)
     assert used.returncode == 0, f"use - failed: {used.stderr}"
 
 
-def node_facts(t: Transcript) -> dict[str, Any]:
-    """What `info` reports, or nothing when it fails."""
-    info = t.device_access("info", DEVICE)
+def node_facts(t: Transcript, *, quiet: bool = False) -> dict[str, Any]:
+    """What `info` reports, or nothing when it fails; a quiet call is a poll."""
+    info = t.device_access("info", DEVICE, quiet=quiet)
     facts: dict[str, Any] = json.loads(info.stdout) if info.returncode == 0 else {}
     return facts
 
 
 def seconds_to_version(t: Transcript, version: str) -> float | None:
-    return until(lambda: node_facts(t).get("node_version") == version, VERSION_LIMIT_S, 3.0)
+    return until(lambda: node_facts(t, quiet=True).get("node_version") == version, VERSION_LIMIT_S, 3.0)
 
 
 def exec_works(r: Rehearsal) -> bool:
@@ -429,36 +431,6 @@ def u3_rollback(r: Rehearsal) -> None:
     detail += f"changed since before U2 {changed}; state entries missing {missing}"
     t.record("U3", ok, detail)
     assert ok, "U3 failed; nothing after it can run"
-
-
-def broken_candidate(real_candidate: str) -> str:
-    """A candidate whose `run` exits 1: its `upgrade` is the real candidate's, told to install this script instead of
-    the real one; any other command is the real candidate's."""
-    return f"""#!/bin/sh
-# The broken candidate of tests/flow/test_update.py, U5.
-case "$1" in
-run)
-  echo "broken candidate: run exits 1" >&2
-  exit 1
-  ;;
-upgrade)
-  self=$(readlink -f "$0")
-  shift
-  skip=no
-  for arg do
-    shift
-    if [ "$skip" = yes ]; then skip=no; continue; fi
-    case "$arg" in
-      --binary) skip=yes; continue ;;
-      --binary=*) continue ;;
-    esac
-    set -- "$@" "$arg"
-  done
-  exec {real_candidate} upgrade --binary "$self" "$@"
-  ;;
-esac
-exec {real_candidate} "$@"
-"""
 
 
 def u5_broken_update(r: Rehearsal, broken: Download) -> None:

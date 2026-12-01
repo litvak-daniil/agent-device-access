@@ -49,6 +49,7 @@ Run (only on a machine you may install on and remove from, as a user with sudo, 
 
 import argparse
 import base64
+import contextlib
 import functools
 import hashlib
 import html
@@ -57,6 +58,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -335,25 +337,28 @@ def user_side(cli: list[str], device: Device, env: dict[str, str], owner_bundle:
     """S11: a user on a machine of its own, a config dir with no owner key and no known device: a pass that grants
     info, refused exec, then the pass that grants exec, and exec's output and exit code."""
     name = f"smoke-{device.os}"
-    user_env = {**env, "XDG_CONFIG_HOME": tempfile.mkdtemp(prefix="device-access-smoke-user-")}
-    user_env.pop("DEVICE_ACCESS_BUNDLE", None)
-    reader = pass_for(cli, env, "reader", device, "info", "S11")
-    kept = run([*cli, "use", "-"], user_env, stdin=reader + "\n")
-    expect(kept.returncode == 0 and "default user now" in kept.stderr, "S11", f"use exited {kept.returncode}")
-    said = run([*cli, "status"], user_env).stdout
-    expect("user reader" in said and f"{name}  online" in said, "S11", "status names the user and the device online")
-    info = run([*cli, "info", name], user_env)
-    facts = json.loads(info.stdout) if info.returncode == 0 else {}
-    expect(facts.get("os") == device.info_os, "S11", f"the reader's info says os {facts.get('os')!r}")
-    refused = run([*cli, "exec", name, "--", "whoami"], user_env)
-    holds = refused.returncode == EXEC_REFUSED and "kind not in token" in refused.stderr and refused.stdout == ""
-    expect(holds, "S11", f"the reader's exec exited {refused.returncode}")
-    run([*cli, "use", "-"], user_env, stdin=owner_bundle + "\n")
-    said = run([*cli, "status"], user_env).stdout
-    expect("user ci" in said, "S11", "status names the user of the second bundle")
-    ran = run([*cli, "exec", name, "--", device.out_err_exit3], user_env)
-    holds = ran.returncode == OUT_ERR_EXIT and ran.stdout == device.out_err_printed
-    expect(holds, "S11", f"exec exited {ran.returncode} and printed {ran.stdout!r}")
+    with tempfile.TemporaryDirectory(prefix="device-access-smoke-user-") as user_config:
+        user_env = {**env, "XDG_CONFIG_HOME": user_config}
+        user_env.pop("DEVICE_ACCESS_BUNDLE", None)
+        reader = pass_for(cli, env, "reader", device, "info", "S11")
+        kept = run([*cli, "use", "-"], user_env, stdin=reader + "\n")
+        expect(kept.returncode == 0 and "default user now" in kept.stderr, "S11", f"use exited {kept.returncode}")
+        said = run([*cli, "status"], user_env).stdout
+        expect(
+            "user reader" in said and f"{name}  online" in said, "S11", "status names the user and the device online"
+        )
+        info = run([*cli, "info", name], user_env)
+        facts = json.loads(info.stdout) if info.returncode == 0 else {}
+        expect(facts.get("os") == device.info_os, "S11", f"the reader's info says os {facts.get('os')!r}")
+        refused = run([*cli, "exec", name, "--", "whoami"], user_env)
+        holds = refused.returncode == EXEC_REFUSED and "kind not in token" in refused.stderr and refused.stdout == ""
+        expect(holds, "S11", f"the reader's exec exited {refused.returncode}")
+        run([*cli, "use", "-"], user_env, stdin=owner_bundle + "\n")
+        said = run([*cli, "status"], user_env).stdout
+        expect("user ci" in said, "S11", "status names the user of the second bundle")
+        ran = run([*cli, "exec", name, "--", device.out_err_exit3], user_env)
+        holds = ran.returncode == OUT_ERR_EXIT and ran.stdout == device.out_err_printed
+        expect(holds, "S11", f"exec exited {ran.returncode} and printed {ran.stdout!r}")
 
 
 def revoke_a_pass(cli: list[str], device: Device, env: dict[str, str]) -> None:
@@ -456,6 +461,20 @@ def uninstall(device: Device, env: dict[str, str]) -> None:
     expect(removed.returncode == 0 and known.returncode != 0 and not left, "S5", detail)
 
 
+def show_logs(device: Device, env: dict[str, str]) -> None:
+    LOG.info("the node's log:")
+    try:
+        run(device.show_log, env)
+    finally:
+        LOG.info("the upgrade's log:")
+        run(device.show_upgrade_log, env)
+
+
+def uninstall_if_installed(device: Device, env: dict[str, str]) -> None:
+    if device.installed.exists():
+        uninstall(device, env)
+
+
 def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) -> None:
     config = Path(tempfile.mkdtemp(prefix="device-access-smoke-"))
     # PSModulePath goes too: the step's shell on Windows is PowerShell 7, and Windows PowerShell 5.1 started with 7's
@@ -468,7 +487,12 @@ def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) 
         )
     server, base_url = serve_binary(binary)
     cli = [str(binary)]
-    try:
+    # Each cleanup step runs, last in first out, whatever an earlier one raised; the errors surface chained.
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(shutil.rmtree, config, ignore_errors=True)
+        cleanup.callback(server.shutdown)
+        cleanup.callback(uninstall_if_installed, device, env)
+        cleanup.callback(show_logs, device, env)  # before the uninstall, which removes them on macOS and Windows
         owner_makes_the_key(cli, env)
         add_and_join(cli, device, base_url + binary.name, sha256_of(binary), env)
         check_until_pass(device, env, "S3")
@@ -479,14 +503,6 @@ def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) 
         update_and_roll_back(cli, device, base_url, binary, next_binary, with_bundle)
         update_to_a_broken_candidate(cli, device, base_url, binary, broken_binary, with_bundle)
         owner_removes_the_device(cli, device, with_bundle)
-    finally:
-        LOG.info("the node's log:")
-        run(device.show_log, env)
-        LOG.info("the upgrade's log:")
-        run(device.show_upgrade_log, env)
-        if device.installed.exists():
-            uninstall(device, env)
-        server.shutdown()
 
 
 def main() -> None:

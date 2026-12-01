@@ -3,10 +3,16 @@ no VM."""
 
 import json
 import tempfile
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
+from tests.flow import transcript
 from tests.flow.transcript import PROJECT_ROOT, Transcript, mask
+
+ECHO = Path("/bin/echo")
 
 
 def test_the_mask_hides_the_temp_dir_the_home_and_a_supabase_project_host() -> None:
@@ -40,10 +46,65 @@ def test_a_transcript_is_written_into_a_directory_that_does_not_exist_yet(tmp_pa
     assert results == {"run": 1, "criteria": criteria, "measured": {}, "polls_not_written": 0}
 
 
-def test_a_run_s_transcript_goes_to_tests_flow_transcripts_under_the_utc_date_the_run_started() -> None:
+def test_a_run_s_transcript_goes_to_tests_flow_transcripts_under_the_utc_date_the_run_started(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(transcript, "TRANSCRIPTS", tmp_path)
     before = datetime.now(UTC).date().isoformat()
     t = Transcript.for_run("v3-flow-run1", {}, PROJECT_ROOT / "bin" / "device-access")
     after = datetime.now(UTC).date().isoformat()
 
-    transcripts = PROJECT_ROOT / "tests" / "flow" / "transcripts"
-    assert t.path in {transcripts / before / "v3-flow-run1", transcripts / after / "v3-flow-run1"}
+    assert t.path in {tmp_path / before / "v3-flow-run1", tmp_path / after / "v3-flow-run1"}
+
+
+def test_a_second_run_with_the_same_number_is_refused_and_keeps_the_first_transcript(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(transcript, "TRANSCRIPTS", tmp_path)
+    first = Transcript.for_run("v3-flow-run1", {}, ECHO)
+    first.note("the failed run")
+    first.write(1)
+
+    with pytest.raises(FileExistsError, match="another --flow-run number"):
+        Transcript.for_run("v3-flow-run1", {}, ECHO)
+
+    assert "the failed run" in first.txt_path.read_text()
+
+
+def test_a_registered_bundle_is_masked_in_the_calls_before_and_after_its_registration_and_on_disk(
+    tmp_path: Path,
+) -> None:
+    bundle = "not-a-v3-prefix-" + "A1b2C3d4" * 6
+    t = Transcript(tmp_path / "run", {}, ECHO)
+    t.device_access(bundle)  # printed before anyone could register it
+    t.hide_bundle(f"{bundle}\n")
+    t.device_access("again", bundle)
+    t.record("X1", True, f"bundle {bundle}")
+
+    t.write(1)
+
+    on_disk = t.txt_path.read_text() + t.json_path.read_text()
+    assert bundle not in on_disk
+    assert on_disk.count("<bundle>") == 6
+
+
+def test_a_quiet_call_is_counted_and_not_written_and_a_timeout_is_a_failed_poll(tmp_path: Path) -> None:
+    t = Transcript(tmp_path / "run", {}, Path("/bin/sleep"))
+
+    done = t.device_access("5", timeout_s=0.1, quiet=True)
+
+    assert (done.returncode, done.stderr, t.polls, t.lines) == (-1, "timed out", 1, [])
+
+
+def test_calls_from_several_threads_are_written_whole(tmp_path: Path) -> None:
+    t = Transcript(tmp_path / "run", {}, ECHO)
+    threads = [threading.Thread(target=t.device_access, args=(f"call{n}",)) for n in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    exits = [line for line in t.lines if line.startswith("  exit 0")]
+    printed = sorted(line.strip() for line in t.lines if line.startswith("    call"))
+    assert len(exits) == 20
+    assert printed == sorted(f"call{n}" for n in range(20))

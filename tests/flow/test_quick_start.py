@@ -29,6 +29,7 @@ Run (from the repository root): uv run pytest -m quickstart tests/flow/test_quic
 Transcript: tests/flow/transcripts/<UTC date>/v3-quick-start-run<N>.txt and .json
 """
 
+import contextlib
 import json
 import os
 import re
@@ -40,13 +41,19 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import delete_service
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.nostr_relay import FakeRelay
 from tests.flow.build import DIST, REPO, build, sha256_of
 from tests.flow.test_flow import Fakes, owner_environment
 from tests.flow.transcript import VM, Transcript
-from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device
+from tests.flow.vm import (
+    DEVICE_ACCESS_PATHS,
+    DownloadServer,
+    Tunnel,
+    delete_keychain_service,
+    purge_device,
+    start_device,
+)
 
 QUICK_START = REPO / "docs" / "reference.md"
 QUICK_START_HEADING = "## Quick start: one device, two users"
@@ -111,27 +118,26 @@ def test_quick_start(request: pytest.FixtureRequest) -> None:
     download = DownloadServer()
     tunnel = Tunnel(t, [download.port, *fakes.ports()])
     t.note(f"quick start run {run}; {len(lines)} lines read from {QUICK_START.name}; Keychain service {service}")
-    try:
+    # Each cleanup step runs, last in first out, whatever an earlier one raised; the errors surface at the end, chained.
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(t.write, run)
+        cleanup.callback(shutil.rmtree, workdir, ignore_errors=True)
+        cleanup.callback(t.host, "limactl", "stop", VM)
+        cleanup.callback(fakes.close)
+        cleanup.callback(download.close)
+        cleanup.callback(tunnel.stop)
+        cleanup.callback(purge_if_stopped_before_q5, t)
+        cleanup.callback(delete_keychain_service, t, service)
         start_device(t)
         tunnel.start()
         steps(t, lines, download)
-    finally:
-        try:
-            delete_service(service)
-            t.note(f"Keychain service {service} deleted")
-            if "Q5" not in t.criteria:
-                purge_device(t)
-        finally:
-            tunnel.stop()
-            download.close()
-            fakes.close()
-            try:
-                t.host("limactl", "stop", VM)
-            finally:
-                shutil.rmtree(workdir, ignore_errors=True)
-                t.write(run)
     failed = {name: c.detail for name, c in t.criteria.items() if not c.passed}
     assert not failed and len(t.criteria) == 5, f"failed {failed}; recorded {sorted(t.criteria)}"
+
+
+def purge_if_stopped_before_q5(t: Transcript) -> None:
+    if "Q5" not in t.criteria:
+        purge_device(t)
 
 
 def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
@@ -175,7 +181,7 @@ def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
     for line in lines_starting(lines, BUNDLE_LINE):
         made = t.shell(line)
         if made.returncode == 0 and made.stdout.count("\n") == 1 and "a secret like an API key" in made.stderr:
-            bundles.append(made.stdout.strip())
+            bundles.append(t.hide_bundle(made.stdout))
     t.record("Q3", len(bundles) == 2, f"{len(bundles)} bundles")
 
     uname = t.device("uname -a").stdout.strip()

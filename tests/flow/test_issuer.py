@@ -793,6 +793,9 @@ def enroll_factor(t: Transcript, scrub: Scrubber) -> EnrolledFactor:
     ) as process:
         printed = printed_lines(process, 2, ISSUER_CALL_TIMEOUT_S)
         lines = printed.splitlines()
+        for line in lines:  # whatever it printed may be the otpauth URI or the secret: hide it before any check
+            if line.strip():
+                scrub.hide_secret("mfa enroll output line", line)
         if len(lines) != 2:
             process.kill()
             rest, errors = process.communicate()

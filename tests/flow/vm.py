@@ -10,15 +10,21 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import delete_service
 from tests.flow.build import DIST
 from tests.flow.transcript import VM, Transcript
 
+F7_SIDE_EFFECT_LOG = "/var/tmp/device-access-f7.log"  # the file the flow's F7 command appends to
 DEVICE_ACCESS_PATHS = [
     "/usr/local/bin/device-access",
     "/etc/device-access",
     "/var/lib/device-access",
     "/etc/systemd/system/device-access-node.service",
     "/usr/local/bin/device-access-node",  # where the node of 16b7710 installed itself
+    "/var/lib/device-access.prev",  # the update's snapshot, and the dirs it works in
+    "/var/lib/device-access.swap",
+    "/var/lib/device-access.upgrade",
+    F7_SIDE_EFFECT_LOG,
 ]
 LIMA_SSH_CONFIG = Path.home() / ".lima" / VM / "ssh.config"
 
@@ -44,6 +50,12 @@ def start_device(t: Transcript) -> None:
 
 def purge_device(t: Transcript) -> None:
     t.device("test ! -e /usr/local/bin/device-access || sudo device-access uninstall --purge")
+    t.device(f"sudo rm -f {F7_SIDE_EFFECT_LOG}")
+
+
+def delete_keychain_service(t: Transcript, service: str) -> None:
+    delete_service(service)
+    t.note(f"Keychain service {service} deleted")
 
 
 class DownloadServer:

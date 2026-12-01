@@ -31,9 +31,13 @@ jobs:
       - name: go test -race
         run: go test -race -count=1 ./...
       # Under the race detector reading a frame is slower than checking it, so a queue shared by the relays never
-      # fills and this test cannot tell it from the per-relay check: it has to run once without -race.
+      # fills and this test cannot tell it from the per-relay check: it has to run once without -race. `go test` exits 0
+# when -run matches no test, so the step also requires the test's own PASS line.
       - name: the flood test without the race detector
-        run: go test -count=1 -run TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother ./node/
+        run: |
+          out="$(go test -v -count=1 -run '^TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother$' ./node/ 2>&1)" || { echo "$out"; exit 1; }
+          echo "$out"
+          echo "$out" | grep -q -e '--- PASS: TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother '
       - name: issuer vectors match the Go packages
         run: go test -count=1 ./internal/issuervectors
 

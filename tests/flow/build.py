@@ -16,7 +16,22 @@ def build(goos: str, goarch: str, version: str) -> Path:
     command = ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags", f"-s -w -X {VERSION_FLAG}={version}"]
     command += ["-o", str(binary), "./cmd/device-access"]
     env = {**os.environ, "GOTOOLCHAIN": "go1.27.4", "CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
-    subprocess.run(command, cwd=REPO, env=env, check=True, capture_output=True)
+    built = subprocess.run(command, cwd=REPO, env=env, check=False, capture_output=True, text=True)
+    if built.returncode != 0:
+        raise RuntimeError(f"go build for {goos}/{goarch} exited {built.returncode}:\n{built.stderr}")
+    return binary
+
+
+def build_broken_candidate(goos: str, goarch: str, real_build: str) -> Path:
+    """tests/smoke/broken_candidate, told the path of the real build on the machine it runs on, as device-smoke.yml
+    builds it."""
+    binary = DIST / f"broken-candidate-{goos}-{goarch}"
+    command = ["go", "build", "-ldflags", f"-X main.realBuild={real_build}", "-o", str(binary)]
+    command += ["./tests/smoke/broken_candidate"]
+    env = {**os.environ, "GOTOOLCHAIN": "go1.27.4", "CGO_ENABLED": "0", "GOOS": goos, "GOARCH": goarch}
+    built = subprocess.run(command, cwd=REPO, env=env, check=False, capture_output=True, text=True)
+    if built.returncode != 0:
+        raise RuntimeError(f"go build of the broken candidate exited {built.returncode}:\n{built.stderr}")
     return binary
 
 

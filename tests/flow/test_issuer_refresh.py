@@ -41,7 +41,9 @@ def fake_jwt(name: str, aal: str) -> str:
 class FakeProject:
     """Supabase Auth's refresh grant (supabase/auth internal/api/token_refresh.go: {refresh_token} in, the
     AccessTokenResponse of internal/tokens/service.go out, at the session's level) and the issuer's GET /requests, for
-    the tokens it issued; every call that reached it is listed."""
+    the tokens it issued; every call that reached it is listed. A unit double: it proves the CLI's refresh and the
+    transcript relay against the shapes read in those sources, not against Supabase. The real refresh is proven only by
+    `-m issuer` (tests/flow/test_issuer.py i8_owner_login, which calls refresh_expired_session against the project)."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []

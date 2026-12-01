@@ -52,6 +52,7 @@ Run (one command, from the repository root; transcripts tests/flow/transcripts/<
 """
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -70,20 +71,31 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from tests.conftest import delete_service
 from tests.fakes.board import signed_payload, z_encode
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.nostr_relay import FakeRelay
 from tests.flow.build import DIST, build, host_platform, sha256_of
 from tests.flow.transcript import VM, Transcript
-from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device, until
+from tests.flow.vm import (
+    DEVICE_ACCESS_PATHS,
+    F7_SIDE_EFFECT_LOG,
+    DownloadServer,
+    Tunnel,
+    delete_keychain_service,
+    purge_device,
+    start_device,
+    until,
+)
 
 DEVICE = "device-access-test"
 DIRECT = "127.0.0.1:7701"
 EXEC_FAILED = 255
 DEBUG_COMMAND = "uname -a; df -h /; journalctl -u device-access-node -n 5 --no-pager"
-SIDE_EFFECT = "echo ran >> /var/tmp/device-access-f7.log; sleep 4; echo done"
-LIVE_PACE_S = 3.0  # between orders in live mode: relay.damus.io banned an IP after about 5 events in 7 s
+SIDE_EFFECT = f"echo ran >> {F7_SIDE_EFFECT_LOG}; sleep 4; echo done"
+# Seconds between two orders in live mode, an explicit parameter of the public relays' rate limit, not a wait for a
+# result: relay.damus.io banned an IP after about 5 events in 7 s.
+LIVE_PACE_S = 3.0
+REPEAT_LOGGED = "a repeat, the first answer is sent again"
 PUBLIC_GATEWAYS = ["https://pkarr.pubky.app", "https://relay.pkarr.org"]
 FIREWALL_TABLE = "device_access_live"
 FIREWALL_RULES = "/etc/device-access-live.nft"
@@ -130,20 +142,23 @@ class Flow:
     def gateways(self) -> list[str]:
         return [gateway.url for gateway in self.fakes.gateways] if self.fakes else PUBLIC_GATEWAYS
 
-    def as_user(self, user: str, *args: str) -> subprocess.CompletedProcess[str]:
-        """A command with the user's bundle in the environment; paced in live mode, timed."""
+    def as_user(self, user: str, *args: str, quiet: bool = False) -> subprocess.CompletedProcess[str]:
+        """A command with the user's bundle in the environment; paced in live mode. An order is timed and written, a
+        quiet call (a poll) is neither."""
         if self.mode is Mode.LIVE:
             time.sleep(LIVE_PACE_S)
         started = time.monotonic()
-        done = self.t.device_access(*args, env={"DEVICE_ACCESS_BUNDLE": self.bundles[user]})
-        self.round_trips_s.append(round(time.monotonic() - started, 2))
+        done = self.t.device_access(*args, env={"DEVICE_ACCESS_BUNDLE": self.bundles[user]}, quiet=quiet)
+        if not quiet:
+            self.round_trips_s.append(round(time.monotonic() - started, 2))
         return done
 
-    def exec(self, user: str, command: str) -> subprocess.CompletedProcess[str]:
-        return self.as_user(user, "exec", DEVICE, "--", command)
+    def exec(self, user: str, command: str, *, quiet: bool = False) -> subprocess.CompletedProcess[str]:
+        return self.as_user(user, "exec", DEVICE, "--", command, quiet=quiet)
 
-    def main_pid(self) -> int:
-        return int(self.t.device("systemctl show -p MainPID --value device-access-node").stdout.strip() or 0)
+    def main_pid(self, *, quiet: bool = False) -> int:
+        shown = self.t.device("systemctl show -p MainPID --value device-access-node", quiet=quiet)
+        return int(shown.stdout.strip() or 0)
 
     def device_journal(self) -> list[dict[str, object]]:
         entries: list[dict[str, object]] = json.loads(self.t.device(f"curl -s http://{DIRECT}/journal").stdout)
@@ -187,38 +202,35 @@ def run_flow(request: pytest.FixtureRequest, mode: Mode) -> None:
     download = DownloadServer()
     flow = Flow(t, mode, fakes, download, Tunnel(t, [download.port, *(fakes.ports() if fakes else [])]))
     t.note(f"v3 {mode} run {run}; Keychain service {service}; gateways {flow.gateways()}")
-    firewall = False
-    try:
+    # Each cleanup step is registered once what it cleans may exist and runs, last in first out, whatever an earlier
+    # step raised; the errors surface at the end, chained.
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(t.write, run)
+        cleanup.callback(shutil.rmtree, workdir, ignore_errors=True)
+        cleanup.callback(t.host, "limactl", "stop", VM)
+        if fakes is not None:
+            cleanup.callback(fakes.close)
+        cleanup.callback(download.close)
+        cleanup.callback(flow.tunnel.stop)
+        cleanup.callback(purge_if_stopped_before_f9, t)
+        cleanup.callback(delete_keychain_service, t, service)
         start_device(t)
         flow.tunnel.start()
         if mode is Mode.LIVE:
-            firewall = True
+            cleanup.callback(remove_firewall, t)
             install_firewall(t)
         flow.hostname = t.device("hostname").stdout.strip()
         flow.uname = t.device("uname -a").stdout.strip()
         for step in (f1_f2, passes, f3, f4, f5, f6, f7, f8, f10, f9):
             step(flow)
-    finally:
-        try:
-            delete_service(service)
-            t.note(f"Keychain service {service} deleted")
-            if "F9" not in t.criteria:
-                t.note("cleanup: the flow stopped before F9, so the device is purged for the next run")
-                purge_device(t)
-            if firewall:
-                remove_firewall(t)
-        finally:
-            flow.tunnel.stop()
-            download.close()
-            if fakes is not None:
-                fakes.close()
-            try:
-                t.host("limactl", "stop", VM)
-            finally:
-                shutil.rmtree(workdir, ignore_errors=True)
-                t.write(run)
     failed = {name: c.detail for name, c in t.criteria.items() if not c.passed}
     assert not failed and len(t.criteria) == 10, f"failed {failed}; recorded {sorted(t.criteria)}"
+
+
+def purge_if_stopped_before_f9(t: Transcript) -> None:
+    if "F9" not in t.criteria:
+        t.note("cleanup: the flow stopped before F9, so the device is purged for the next run")
+        purge_device(t)
 
 
 def run_add(t: Transcript, args: list[str]) -> tuple[list[subprocess.CompletedProcess[str]], list[str], str]:
@@ -254,7 +266,9 @@ def f1_f2(flow: Flow) -> None:
     t.record("F1", ok, f"lines exit {[d.returncode for d in typed]}; d is dist's: {is_dist}; unit {unit}; {shown}")
     assert joined is not None and ok, "F1 failed; nothing after it can run"
     flow.joined_key = joined[1]
-    online_s = until(lambda: f"node key {flow.joined_key}  online" in t.device_access("devices").stdout, 120.0, 3.0)
+    online_s = until(
+        lambda: f"node key {flow.joined_key}  online" in t.device_access("devices", quiet=True).stdout, 120.0, 3.0
+    )
     ready = added.startswith("exit 0") and f"{DEVICE} is ready: node key {flow.joined_key}" in added
     checked = t.device("sudo device-access check")
     passed = checked.returncode == 0 and checked.stdout.count("PASS ") == 5 and "FAIL" not in checked.stdout
@@ -277,7 +291,7 @@ def passes(flow: Flow) -> None:
         made = flow.t.device_access("pass", user, "--devices", DEVICE, "--kinds", kinds, "--days", "1")
         jti = re.search(r"device-access revoke ([0-9a-f]{32})", made.stderr)
         assert made.returncode == 0 and jti is not None, made.stderr
-        flow.bundles[user], flow.jtis[user] = made.stdout.strip(), jti[1]
+        flow.bundles[user], flow.jtis[user] = flow.t.hide_bundle(made.stdout), jti[1]
 
 
 def f3(flow: Flow) -> None:
@@ -325,7 +339,7 @@ def f6(flow: Flow) -> None:
     assert shell_s is not None, "no shell on the device after the reboot"
     flow.tunnel.start()
     firewall_back = flow.mode is Mode.FLOW or FIREWALL_TABLE in t.device("sudo nft list tables").stdout
-    working_s = until(lambda: flow.exec("claude", "true").returncode == 0, 180.0, 5.0)
+    working_s = until(lambda: flow.exec("claude", "true", quiet=True).returncode == 0, 180.0, 5.0)
     after = flow.exec("claude", "cat /proc/uptime")
     to_working_s = round(time.monotonic() - rebooted_at, 1)
     uptime_s = float(after.stdout.split()[0]) if after.returncode == 0 else float("inf")
@@ -341,18 +355,22 @@ def f6(flow: Flow) -> None:
 
 def f7(flow: Flow) -> None:
     t = flow.t
+    t.device(f"sudo rm -f {F7_SIDE_EFFECT_LOG}")
     result: list[subprocess.CompletedProcess[str]] = []
     running = threading.Thread(target=lambda: result.append(flow.exec("claude", SIDE_EFFECT)))
     running.start()
-    started_s = until(lambda: t.device("test -s /var/tmp/device-access-f7.log", quiet=True).returncode == 0, 30.0)
+    started_s = until(lambda: t.device(f"test -s {F7_SIDE_EFFECT_LOG}", quiet=True).returncode == 0, 30.0)
     pid_before = flow.main_pid()
     t.device(f"sudo kill -9 {pid_before}")
-    restarted_s = until(lambda: flow.main_pid() not in (0, pid_before), 15.0)
+    restarted_s = until(lambda: flow.main_pid(quiet=True) not in (0, pid_before), 15.0)
     running.join(120)
     cut = result[0] if result else None
-    runs = t.device("sleep 5; wc -l < /var/tmp/device-access-f7.log").stdout.strip()
+    # The node logs the repeat when it answers the CLI's second copy of the order from the store; a second run of the
+    # command would have appended its line before that answer, so the count is read once this line is there.
+    repeat_s = until(lambda: REPEAT_LOGGED in flow.node_log_since_start(), 30.0, 1.0)
+    repeat = repeat_s is not None
+    runs = t.device(f"wc -l < {F7_SIDE_EFFECT_LOG}").stdout.strip()
     entries = [entry for entry in flow.device_journal() if entry["decision"] == "interrupted"]
-    repeat = "a repeat, the first answer is sent again" in flow.node_log_since_start()
     after = flow.exec("claude", "true")
     ok = cut is not None and cut.returncode == EXEC_FAILED and "node restarted while running" in cut.stderr
     ok = ok and restarted_s is not None and runs == "1" and len(entries) == 1 and repeat and after.returncode == 0
@@ -363,7 +381,7 @@ def f7(flow: Flow) -> None:
         f"command started after {started_s} s; new pid after {restarted_s} s; the CLI got {said}; side effect lines "
         f"{runs}; interrupted entries {len(entries)}; repeat logged {repeat}; next exec exit {after.returncode}",
     )
-    t.device("sudo rm -f /var/tmp/device-access-f7.log")
+    t.device(f"sudo rm -f {F7_SIDE_EFFECT_LOG}")
 
 
 def f8(flow: Flow) -> None:
@@ -379,15 +397,18 @@ def f8(flow: Flow) -> None:
             gateway.forget_everything()
         t.note("both fake gateways emptied")
     t.device("sudo systemctl restart device-access-node")
-    until(lambda: f"node key {flow.joined_key}  online" in t.device_access("devices").stdout, 60.0, 2.0)
+    online_s = until(
+        lambda: f"node key {flow.joined_key}  online" in t.device_access("devices", quiet=True).stdout, 60.0, 2.0
+    )
     again = flow.exec("claude", "true")
     kept = again.returncode == EXEC_FAILED and "token revoked" in again.stderr
     emptied = " with the gateways emptied" if flow.fakes else ""
     t.record(
         "F8",
-        revoked.returncode == 0 and taken_s is not None and refused and kept,
+        revoked.returncode == 0 and taken_s is not None and refused and online_s is not None and kept,
         f"revoke exit {revoked.returncode}; owner record taken {taken_s} s after a restart; refused 'token revoked': "
-        f"{refused}; after another restart{emptied}: {kept}",
+        f"{refused}; node online again after {online_s} s (None: it never listed the node online within 60 s, so the "
+        f"last refusal proves nothing); after another restart{emptied}: {kept}",
     )
 
 
@@ -412,6 +433,7 @@ def f10(flow: Flow) -> None:
     now_us = time.time_ns() // 1000
     own_record = signed_payload(impostor, impostor_key, entries, now_us)
     own = [put(f"{gateway}/{z_encode(impostor_key)}", own_record) for gateway in flow.gateways()]
+    own_accepted = all(re.fullmatch(r"2\d\d", status) for status in own)
     forged = signed_payload(impostor, device_key, entries, now_us)
     if flow.fakes is not None:
         flow.fakes.gateways[0].inject(z_encode(device_key), forged)
@@ -427,16 +449,21 @@ def f10(flow: Flow) -> None:
     if flow.fakes is not None:
         flow.fakes.relays[0].forge = True
         forging = " while a relay forges answers"
-    back_s = until(lambda: flow.as_user("reader", "info", DEVICE).returncode == 0, 60.0, 2.0)
+    back_s = until(lambda: flow.as_user("reader", "info", DEVICE, quiet=True).returncode == 0, 60.0, 2.0)
+    forged_answers = 0
     if flow.fakes is not None:
+        forged_answers = flow.fakes.relays[0].forged
         flow.fakes.relays[0].forge = False
         flow.fakes.gateways[0].forget_everything()
+    forgery_happened = flow.fakes is None or forged_answers > 0
     ok = silent.returncode == 1 and "no answer within" in silent.stderr and still_device and back_s is not None
+    ok = ok and own_accepted and forgery_happened
     t.record(
         "F10",
         ok,
-        f"info with the node stopped: exit {silent.returncode}; devices still shows the device's own record: "
-        f"{still_device}; info works again after {back_s} s{forging}",
+        f"impostor's own record answered {own} (2xx on every gateway: {own_accepted}); info with the node stopped: "
+        f"exit {silent.returncode}; devices still shows the device's own record: {still_device}; info works again "
+        f"after {back_s} s{forging}; the relay forged {forged_answers} answers (flow mode: more than 0)",
     )
 
 
@@ -520,3 +547,4 @@ def remove_firewall(t: Transcript) -> None:
     )
     left = t.device("sudo nft list tables; ls /etc/systemd/system | grep device-access-live; true").stdout
     t.measured["firewall_left"] = FIREWALL_TABLE in left or "device-access-live" in left
+    assert not t.measured["firewall_left"], f"the live firewall is still on the device: {left}"
