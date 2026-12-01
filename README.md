@@ -178,14 +178,15 @@ machine: run the commands yourself and compare the sha256 with the release's. Tw
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-darwin-arm64 ./cmd/device-access
     (cd dist && for f in device-access-linux-arm64 device-access-linux-amd64 device-access-darwin-arm64; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
 
-The release serves the seven files as its assets, at
+The release serves the seven files and the provenance bundle `device-access-v0.3.0.intoto.jsonl` as its assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/<file>`; GitHub answers that
 URL with a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-linux-<arch>` there and
 reads its `.sha256` for the one line, which checks that sha256 on the device before anything runs. That sha256 is the
 one the release serves: it catches a download other than the file `add` was told about, not a release that is not
 your build; to pin your own build, give `add --sha256` of the binary you built. The two short lines trust the HTTPS
 server alone. To check that a downloaded file was built by this repository's workflow from the tagged commit:
-`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access`.
+`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access` (online), or with the
+bundle from the release, `--bundle device-access-v0.3.0.intoto.jsonl`.
 
 Without a binary from the release: `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.3.0`
 on any machine with Go 1.27.4, or `go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then

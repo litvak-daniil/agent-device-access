@@ -7,8 +7,9 @@ statement comes from.
 
 ## Reporting a vulnerability
 
-1. Report it privately on GitHub: this repository's Security tab, Report a vulnerability (GitHub private
-   vulnerability reporting). Do not open a public issue, pull request or discussion for it.
+1. Report it privately on GitHub: https://github.com/litvak-daniil/agent-device-access/security/advisories/new
+   (this repository's Security tab, Report a vulnerability; GitHub private vulnerability reporting). Do not open
+   a public issue, pull request or discussion for it.
 2. Say what the attacker needs (a pass, an expired or revoked pass, a gateway or relay, a local account on the
    device, the Supabase project), the version or commit, the steps, and what happens.
 3. You get a first answer within 14 days. A fix is released with an advisory that names the report, unless you ask
