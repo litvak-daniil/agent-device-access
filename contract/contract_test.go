@@ -221,7 +221,11 @@ func TestContract(t *testing.T) {
 	t.Run("S15", func(t *testing.T) {
 		long := snd.message(token, "sleep", map[string]any{"seconds": 12})
 		got := snd.send(long, 40*time.Second)
-		check(t, "S15", output(got) == "slept 12s" && strings.Count(node.log(), `answer for "`+orderID(long)+`" sent in`) == 1 && snd.runsOf(long) == 1, got.err)
+		// The node logs "sent in" only after the relay acknowledged the answer, and the relay forwards it to the sender
+		// first, so on a slow machine the sender can return before that line is written: wait for it, then count.
+		sentLine := `answer for "` + orderID(long) + `" sent in`
+		waitFor(10*time.Second, func() bool { return strings.Contains(node.log(), sentLine) })
+		check(t, "S15", output(got) == "slept 12s" && strings.Count(node.log(), sentLine) == 1 && snd.runsOf(long) == 1, got.err)
 	})
 
 	t.Run("revocation", func(t *testing.T) {
