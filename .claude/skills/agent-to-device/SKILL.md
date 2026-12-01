@@ -13,8 +13,9 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 1. In a checkout of this repository: `go build -o bin/device-access ./cmd/device-access`, then run `bin/device-access`.
 2. Elsewhere:
-   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@latest`
-   (the binary lands in `$(go env GOPATH)/bin`).
+   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.3.0`
+   (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
+   PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
 3. No Go: tell the owner; do not download a binary from anywhere else.
 
 ## Order of work
@@ -38,13 +39,17 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    `mkfs`, `dd`, a firewall change or a reboot without the owner asking for it in this conversation.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
    and never read `/etc/device-access/node.env` or `/var/lib/device-access/node-key.txt` into the chat. `add`,
-   `pass`, `revoke`, `init` and `enroll` are the owner's commands: do not run them.
+   `pass`, `revoke`, `init` and `enroll` are the owner's commands: do not run them. On a Mac whose store holds an
+   owner key they sign with that key: `add` attaches the new device to that owner, it does not make a new one.
 4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
    command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
 5. Something longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with
    `journalctl -u <name>`. One order runs at a time on a device; a long command holds everything else sent to it.
 
 ## How an answer reads
+
+These are the exit codes of `exec`. `info` prints the same messages on stderr, but exits 1 where `exec` exits 255;
+a usage error exits 2.
 
 1. Exit code 0..254 with output on stdout: the command ran; the code is the device's.
 2. Exit 255 and `device-access: <device> refused the order: <reason>`: the device did not run it.

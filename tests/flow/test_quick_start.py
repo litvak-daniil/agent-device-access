@@ -8,7 +8,8 @@ download URL, the code add drew and `--gateways` of the fakes (the file server i
 sha256, so add prints the two short lines alone); `<bundle>` (what the pass lines printed, the
 first user line takes the first user's, the second the second's). The board and the channel are the local fakes
 (DEVICE_ACCESS_GATEWAYS, DEVICE_ACCESS_RELAYS in the environment, not in the lines); the owner's store is an empty
-Keychain service of the run's own, deleted at the end; the config dir is new.
+Keychain service of the run's own, deleted at the end; the config dir is new. Of the README's two ways to the owner's
+binary, the test runs the build line (Q1), not the release download, so that the Mac runs this tree.
 
 Declared before the first run (2026-11-20); Q1 and Q2 changed for the short code (2026-11-20, D11) before its first
 run:

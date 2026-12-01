@@ -7,6 +7,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 1. The public repository no longer carries the design notes (`design/`) or the probe pages (`docs/probes/`); README,
    "Status" says that 0.3.0 is released and records what was run with its dates, and CONTRACT.md names the probe
    without a link.
+2. README's Quick start gets the owner's Mac binary from the release, checked against its `.sha256`, gives the
+   example passes one day and documents `use -`; it says that `add` signs with the owner key already in the Mac's
+   store. `join` names `enroll` only for an `add` that stopped waiting, and the agent skill pins v0.3.0, says how to
+   put the `go install` directory on PATH and that `info` exits 1 where `exec` exits 255.
 
 ## 0.3.0 (2026-12-01)
 

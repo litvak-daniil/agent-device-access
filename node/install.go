@@ -130,7 +130,8 @@ func Join(inviteArg string, codeGateways []string) error {
 		return fmt.Errorf("remove the binary of an earlier install, %s: %w", legacyBinary, err)
 	}
 	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, unitName)
-	fmt.Printf("enrollment record published: %s; the owner runs: device-access enroll %s\n", enrolled, invite.Name)
+	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, enrolls this device itself; if add stopped waiting, the owner runs: device-access enroll %s\n",
+		enrolled, invite.Name)
 	if !health.LinkUp {
 		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: journalctl -u %s -f\n", unitName)
 	} else {

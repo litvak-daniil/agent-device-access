@@ -6,10 +6,18 @@ An agent's hand on remote Linux devices, with no server of ours: the device need
 ## Quick start
 
 Three roles: the **owner** issues keys on his Mac; **users** (each Claude, Codex or person has its own key and pass,
-and many users can share one device) run orders; the **device** runs the node. Once, on the owner's Mac in this
-repository (Go 1.27), build the binary:
+and many users can share one device) run orders; the **device** runs the node. Once, on the owner's Mac (Apple
+silicon), download the release binary; it becomes `bin/device-access` only when its sha256 matches the `.sha256` file
+the release publishes beside it ("Release build" below says what that check proves):
+
+    u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-darwin-arm64
+    curl -fsSLO "$u" -O "$u.sha256" && shasum -a 256 -c device-access-darwin-arm64.sha256 && mkdir -p bin && mv device-access-darwin-arm64 bin/device-access && chmod +x bin/device-access
+
+Or build it in a clone of this repository with Go 1.27 (an Intel Mac has no release binary):
 
     go build -o bin/device-access ./cmd/device-access
+
+The commands below run in that directory.
 
 1. Owner, per device, on the Mac: one command prints one line for the device, then waits until the device has
    joined and says it is ready.
@@ -19,6 +27,11 @@ repository (Go 1.27), build the binary:
    For an amd64 device add `--arch amd64`. The line carries the sha256 of the release binary, which `add` reads from
    the `.sha256` file beside it in the release ("Release build" below); `--sha256 <hex>` puts yours there instead,
    say of a binary you built yourself.
+
+   `add` signs with the owner key already in the Mac's store (by default the Keychain service `device-access`) and
+   makes one only when there is none: on a Mac that already holds an owner key, the new device joins that owner. For
+   a separate owner, run its commands with a store and config dir of their own, such as
+   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<another name> XDG_CONFIG_HOME=<new dir>` ("Configuration, all explicit").
 2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`). It
    downloads the release binary, checks its sha256 before anything runs, and installs it as a service, the invite
    going in on stdin, never in the process list:
@@ -41,10 +54,11 @@ repository (Go 1.27), build the binary:
    there with `ssh -t jetson-1 "$line"` (the line in `$line`; `-t` lets sudo ask for the password; over ssh the
    line, invite included, stands in the arguments of the device's shell while it runs, readable by its local users).
 
-3. Owner, per user: one command prints the user's bundle, a secret like an API key. One pass per agent:
+3. Owner, per user: one command prints the user's bundle, a secret like an API key. One pass per agent, here for one
+   day (without `--kinds` and `--days`, a pass grants `info,exec` for 7 days):
 
-       bin/device-access pass claude --devices jetson-1
-       bin/device-access pass codex --devices jetson-1
+       bin/device-access pass claude --devices jetson-1 --days 1
+       bin/device-access pass codex --devices jetson-1 --days 1
 
 4. User or agent: one command, with the bundle in its environment (an agent's secret), or kept in a Mac's Keychain
    with `use`:
@@ -52,11 +66,14 @@ repository (Go 1.27), build the binary:
        DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec jetson-1 -- uname -a
        bin/device-access use <bundle> && bin/device-access exec jetson-1 -- uname -a
 
+   `use -` reads the bundle from stdin instead, so that it stands in no process's arguments and no shell history.
+
 To hand jetson-1 to an agent, give it the bundle as the secret `DEVICE_ACCESS_BUNDLE` and one sentence:
 "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
 The agent follows [`.claude/skills/agent-to-device/SKILL.md`](.claude/skills/agent-to-device/SKILL.md) (Codex finds it
-through [`AGENTS.md`](AGENTS.md)). `tests/flow/test_quick_start.py` runs exactly these lines, read from this file, on a
-fresh VM (the download from a file server of its own, serving the binary built from this tree).
+through [`AGENTS.md`](AGENTS.md)). `tests/flow/test_quick_start.py` runs these lines, read from this file, on a fresh
+VM (the build line rather than the release download; the device's download from a file server of its own, serving the
+binary built from this tree).
 
 **A pass that grants `exec` is root on the device**: `exec` runs `/bin/sh -c <cmd>` as the node's user, root. Give
 `exec` only to a user you would give a root shell, with a short `--days`, and revoke it when done.
@@ -123,7 +140,7 @@ Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256
 without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only); `enroll <device>` (finish an `add`
 that stopped waiting);
 `pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices`.
-User: `use <bundle>`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
+User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
 passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. Device: `join <code>|<invite>|- [--gateways ..]` (a
 code's record is read through the gateways compiled into the binary, or `--gateways`; `add` prints the flag when the
 owner's gateways are others), `check`, `run`, `uninstall [--purge]`, `version`.

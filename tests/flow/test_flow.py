@@ -246,7 +246,7 @@ def f1_f2(flow: Flow) -> None:
     downloaded, installed = typed
     unit = t.device("systemctl is-active device-access-node; systemctl is-enabled device-access-node").stdout.split()
     joined = re.search(r"node key (\S+);", installed.stdout)
-    enrolled = re.search(r"enrollment record published: (.*); the owner runs", installed.stdout)
+    enrolled = re.search(r"enrollment record published: (.*); the owner's add, while it waits", installed.stdout)
     is_dist = sha256 in t.device("sha256sum ~/d").stdout
     ok = lines[0] == f"curl -fLo d {url}" and lines[1].startswith("chmod +x d && sudo ./d join ")
     ok = ok and downloaded.returncode == 0 and installed.returncode == 0 and is_dist and unit == ["active", "enabled"]
