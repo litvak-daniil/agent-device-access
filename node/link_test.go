@@ -6,8 +6,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,12 +95,10 @@ func TestAnAlteredCopyDoesNotTakeTheIDOfTheRealEvent(t *testing.T) {
 	altered.Content = "A" + real.Content[1:]
 	forged := r.orderEvent(t, sender, orderMessage(r.token(nil), r.order("forged", nil)))
 	forged.Tags = [][]string{{"p", strings.Repeat("0", 64)}} // addressed elsewhere: its signature no longer checks either
-	link.incoming <- incomingEvent{relay: "wss://a", event: altered}
-	link.incoming <- incomingEvent{relay: "wss://a", event: forged}
-	link.incoming <- incomingEvent{relay: "wss://a", event: real}
-	link.incoming <- incomingEvent{relay: "wss://b", event: real} // the same event through a second relay
-	close(link.incoming)
-	link.incomingLoop()
+	link.in.deliver("wss://a", altered)
+	link.in.deliver("wss://a", forged)
+	link.in.deliver("wss://a", real)
+	link.in.deliver("wss://b", real) // the same event through a second relay
 	if len(link.work) != 1 {
 		t.Fatalf("%d orders queued, want 1", len(link.work))
 	}
@@ -119,17 +119,15 @@ func TestACopyOfAnOrderInFlightIsDropped(t *testing.T) {
 	sender, _ := btcec.NewPrivateKey()
 	message := orderMessage(r.token(nil), r.order("long", nil))
 	first, second := r.orderEvent(t, sender, message), r.orderEvent(t, sender, message)
-	link.incoming <- incomingEvent{relay: "wss://a", event: first}
-	link.incoming <- incomingEvent{relay: "wss://a", event: second}
-	close(link.incoming)
-	link.incomingLoop()
+	link.in.deliver("wss://a", first)
+	link.in.deliver("wss://a", second)
 	if len(link.work) != 1 || first.ID == second.ID {
 		t.Fatalf("%d orders queued for two copies, want 1", len(link.work))
 	}
 	close(link.work)
 	link.workLoop()
-	if len(link.inFlight) != 0 || len(link.pending) != 1 {
-		t.Fatalf("after the order: in flight %v, pending %d", link.inFlight, len(link.pending))
+	if len(link.in.inFlight) != 0 || len(link.out.pending) != 1 {
+		t.Fatalf("after the order: in flight %v, pending %d", link.in.inFlight, len(link.out.pending))
 	}
 }
 
@@ -141,8 +139,8 @@ func TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor(t *testing.T) {
 	link.work <- workItem{msg: orderMessage("x", r.order("junk", nil)), route: route{nostr: "aa", event: "bb"}}
 	close(link.work)
 	link.workLoop()
-	if len(link.pending) != 0 || len(link.inFlight) != 0 {
-		t.Fatalf("pending %d, in flight %v; want nothing", len(link.pending), link.inFlight)
+	if len(link.out.pending) != 0 || len(link.in.inFlight) != 0 {
+		t.Fatalf("pending %d, in flight %v; want nothing", len(link.out.pending), link.in.inFlight)
 	}
 }
 
@@ -232,6 +230,82 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	if answer := r.handle(message); answer.Output != "hi" || r.runsNow() != 1 {
 		t.Fatalf("the direct port: %+v, runs %d", answer, r.runsNow())
 	}
+}
+
+// TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother (review of the relays' read loops): of the node's two
+// relays, one forwards a flood of events as large as a relay frame; an order through the other must not wait behind
+// it. Each copy costs the node a full signature check before its id is known as seen (E3), so a queue that the relays
+// shared in front of the checks would hold the order back by one check per copy queued before it.
+func TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother(t *testing.T) {
+	flood, other := fakes.NewRelay(), fakes.NewRelay()
+	defer flood.Stop()
+	defer other.Stop()
+	r := newRig(t)
+	r.node.clock, _ = movableClock()
+	r.node.cfg.Relays = []string{flood.URL(), other.URL()}
+	link := newLink(r.node)
+	link.start()
+	if !waitUntil(10*time.Second, func() bool { return flood.Subscribers(nostr.OrderKind) == 1 && other.Subscribers(nostr.OrderKind) == 1 }) {
+		t.Fatal("the node did not subscribe on both relays")
+	}
+	heavy := nostr.Event{CreatedAt: int64(testNow), Kind: nostr.OrderKind, Tags: [][]string{{"p", nostr.PubKeyHex(r.node.transport.Nostr)}},
+		Content: strings.Repeat("A", 1_000_000)}
+	if err := heavy.Sign(mustKey(t)); err != nil {
+		t.Fatal(err)
+	}
+	var checks []time.Duration
+	for range 3 {
+		started := time.Now()
+		_ = heavy.Verify()
+		checks = append(checks, time.Since(started))
+	}
+	slices.Sort(checks)
+	check := checks[1]
+	dial := func(relay *fakes.Relay) *nostr.Conn {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, err := nostr.Dial(ctx, relay.URL(), nostr.Handlers{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	flooding, stop := sync.WaitGroup{}, make(chan struct{})
+	defer func() { close(stop); flooding.Wait() }()
+	for range 3 { // three publishers: the relay forwards copies faster than the node can check them
+		publisher := dial(flood)
+		flooding.Go(func() {
+			defer publisher.Close()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_, _ = publisher.Publish(ctx, heavy)
+					cancel()
+				}
+			}
+		})
+	}
+	// Without -race the node reads a copy in half the time it checks one, so a shared queue would hold over 100
+	// copies after 250 checks' time; the cap keeps a -race run short, where reading is the slower step.
+	time.Sleep(min(250*check, 1500*time.Millisecond))
+	orders := dial(other)
+	defer orders.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started := time.Now()
+	if _, err := orders.Publish(ctx, r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("through another relay", nil)))); err != nil {
+		t.Fatal(err)
+	}
+	limit := 100 * check
+	if !waitUntil(limit, func() bool { return r.runsNow() == 1 }) {
+		waitUntil(30*time.Second, func() bool { return r.runsNow() == 1 })
+		t.Fatalf("the order through the other relay ran %v after it was published (runs %d), not within %v, the time of 100 checks of the flood (%v each)",
+			time.Since(started), r.runsNow(), limit, check)
+	}
+	t.Logf("ran %v after it was published: %.0f checks of the flood (%v each)", time.Since(started), float64(time.Since(started))/float64(check), check)
 }
 
 func mustKey(t *testing.T) *btcec.PrivateKey {

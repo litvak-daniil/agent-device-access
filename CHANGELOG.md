@@ -53,6 +53,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
     the wire and the devices are unchanged, and a v0.3.0 CLI reads the store as before.
 12. `status` with a flag it does not know now prints only the usage on stderr, as every other command does;
     before, package flag's own error and help for `status` came first.
+13. On the device, a relay that floods the node with events no longer delays the orders that arrive through its
+    other relays: each relay's events are checked in that relay's own connection. `node.Link` is now a relay pool,
+    an inbound part and an outbound part (`node/relays.go`, `node/inbound.go`, `node/outbound.go`). For importers
+    of `channel`, `Close` also frees a connection whose events no `Deliver` reads.
 
 ## 0.3.0 (2026-12-01)
 

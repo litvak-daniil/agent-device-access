@@ -117,8 +117,8 @@ func TestTheLinkSendsNoAnswerForAnOrderWithoutAValidID(t *testing.T) {
 	link.work <- workItem{msg: orderMessage(r.token(nil), r.order("good", nil)), route: route{nostr: "aa", event: "cc"}}
 	close(link.work)
 	link.workLoop()
-	if head, ok := link.pendingHead(); !ok || head.orderID != testID("good") || len(link.pending) != 1 {
-		t.Fatalf("pending %+v; want only the good order's answer", link.pending)
+	if head, ok := link.out.head(); !ok || head.orderID != testID("good") || len(link.out.pending) != 1 {
+		t.Fatalf("pending %+v; want only the good order's answer", link.out.pending)
 	}
 }
 

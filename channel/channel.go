@@ -45,6 +45,7 @@ type Channel struct {
 	ownNostr string
 	device   records.Device
 	events   chan incoming
+	closed   chan struct{} // closed by Close: no Deliver reads events any more
 
 	mu       sync.Mutex
 	conns    map[string]*nostr.Conn
@@ -55,7 +56,7 @@ type Channel struct {
 func Open(own keys.Transport, device records.Device) (*Channel, error) {
 	c := &Channel{
 		own: own, ownNostr: nostr.PubKeyHex(own.Nostr), device: device, events: make(chan incoming, 4096),
-		conns: map[string]*nostr.Conn{}, failures: map[string]string{},
+		closed: make(chan struct{}), conns: map[string]*nostr.Conn{}, failures: map[string]string{},
 	}
 	var wg sync.WaitGroup
 	for _, relay := range device.Relays {
@@ -74,7 +75,12 @@ func Open(own keys.Transport, device records.Device) (*Channel, error) {
 
 func (c *Channel) subscribe(relay string) {
 	handlers := nostr.Handlers{
-		Event: func(_ string, e nostr.Event) { c.events <- incoming{relay: relay, event: e} },
+		Event: func(_ string, e nostr.Event) {
+			select {
+			case c.events <- incoming{relay: relay, event: e}:
+			case <-c.closed:
+			}
+		},
 		// A connection whose subscription the relay ended holds no live one: closing it lets reconnectLost
 		// subscribe again.
 		Closed: func(conn *nostr.Conn, _, _ string) { conn.Close() },
@@ -97,9 +103,15 @@ func (c *Channel) subscribe(relay string) {
 	c.conns[relay] = conn
 }
 
+// Close ends the connections; a relay's read loop that waits to hand Deliver an event is let go.
 func (c *Channel) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	select {
+	case <-c.closed:
+	default:
+		close(c.closed)
+	}
 	for _, conn := range c.conns {
 		conn.Close()
 	}

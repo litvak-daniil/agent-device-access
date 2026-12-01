@@ -65,6 +65,48 @@ func TestASubscriptionTheRelayClosedIsOpenedAgain(t *testing.T) {
 	}
 }
 
+// TestCloseEndsAConnectionWhoseEventsNobodyReads: only Deliver reads the events the relays send. A relay that keeps
+// sending when no Deliver runs fills the buffer; Close must still end that connection, not leave its read loop
+// waiting on the buffer until the process exits.
+func TestCloseEndsAConnectionWhoseEventsNobodyReads(t *testing.T) {
+	relay := fakes.NewRelay()
+	defer relay.Stop()
+	device := keys.Transport{Nostr: mustNostrKey(t), X25519: mustX25519(t)}
+	sender := keys.Transport{Nostr: mustNostrKey(t), X25519: mustX25519(t)}
+	c, err := Open(sender, records.Device{Nostr: nostr.PubKeyHex(device.Nostr), X25519: device.X25519.PublicKey(), Relays: []string{relay.URL()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := c.conns[relay.URL()]
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	publisher, err := nostr.Dial(ctx, relay.URL(), nostr.Handlers{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publisher.Close()
+	answer := nostr.Event{CreatedAt: 1, Kind: nostr.AnswerKind, Tags: [][]string{{"p", nostr.PubKeyHex(sender.Nostr)}}, Content: "x"}
+	if err := answer.Sign(device.Nostr); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(c.events) + 2 {
+		if _, err := publisher.Publish(ctx, answer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(10 * time.Second); len(c.events) < cap(c.events); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d events in the buffer", len(c.events), cap(c.events))
+		}
+	}
+	c.Close()
+	select {
+	case <-conn.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("after Close the connection's read loop still waits on the event buffer")
+	}
+}
+
 func mustNostrKey(t *testing.T) *btcec.PrivateKey {
 	t.Helper()
 	key, err := btcec.NewPrivateKey()
