@@ -425,8 +425,10 @@ published, "Layout" 4):
    the device, the flow F1-F10 with local fakes and the README's Quick start (`-m flow`, `-m quickstart`), and the
    flow against the public gateways and relays under a TCP 443-only firewall, one run, all criteria passing
    (`-m live`).
-5. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
-   CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
+5. A real NVIDIA Jetson (Ubuntu 22.04, aarch64, systemd 249) ran the node of commit 16b7710 (the first v3, with the
+   Python CLI) from 2026-11-20. On 2026-12-01 the owner's Mac, as a lab member with a pass by rule, updated it to
+   v0.8.0 with `device-access update` (46 s; `check` five PASS), rolled it back to 16b7710 (the binary, unit,
+   node.env and node key byte for byte as before) and updated it again; it runs v0.8.0 with the same node key.
 6. On 2026-12-01, release v0.4.0, the README's Quick start from the release binaries on the Lima VM: the one line
    `add` printed downloaded the v0.4.0 node and checked its sha256; `add` said ready after 87 s; a revoked pass was
    refused within 4 min; in the local mode and through an issuer project (add as the owner, a pass by rule with its
