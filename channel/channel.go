@@ -193,14 +193,23 @@ func (c *Channel) Deliver(message wire.OrderMessage, patience time.Duration) (st
 		case <-time.After(200 * time.Millisecond):
 		}
 		if time.Now().After(resubmitAt) {
-			c.reconnectLost(ctx)
+			redialed := c.reconnectLost(ctx)
 			again, err := c.orderEvent(plaintext, got)
 			if err != nil {
 				return "", err
 			}
 			go func() {
 				// A later copy no relay takes leaves the wait running; the last such failure is reported with the timeout.
-				if err := c.publish(ctx, again); err != nil && ctx.Err() == nil {
+				err := c.publish(ctx, again)
+				if err != nil && redialed != nil {
+					// No relay was connected: the copy goes out once the redials are over, to the relays they brought back.
+					select {
+					case <-redialed:
+						err = c.publish(ctx, again)
+					case <-ctx.Done():
+					}
+				}
+				if err != nil && ctx.Err() == nil {
 					failedMu.Lock()
 					lastPublishErr = err
 					failedMu.Unlock()
@@ -266,16 +275,21 @@ func (c *Channel) publish(ctx context.Context, event nostr.Event) error {
 		}
 		reports = append(reports, refusal)
 	}
+	if len(reports) == 0 {
+		reports = append(reports, "no relay is connected")
+	}
 	sort.Strings(reports)
 	return fmt.Errorf("no relay took the order: %s", strings.Join(reports, "; "))
 }
 
 // reconnectLost subscribes again, in the background, on every relay of the device that holds no live subscription:
 // one whose connection ended, and one that failed before, also when it failed at the last tick. A relay that is
-// being dialed already is left to that dial. The dials end with ctx.
-func (c *Channel) reconnectLost(ctx context.Context) {
+// being dialed already is left to that dial. The dials end with ctx. The channel it returns is closed when the dials
+// it started are over; nil when it started none.
+func (c *Channel) reconnectLost(ctx context.Context) <-chan struct{} {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, relay := range c.device.Relays {
 		if c.dialing[relay] {
 			continue
@@ -289,8 +303,15 @@ func (c *Channel) reconnectLost(ctx context.Context) {
 			}
 		}
 		c.dialing[relay] = true
-		go c.subscribe(ctx, relay)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.subscribe(ctx, relay)
+		}()
 	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	return done
 }
 
 // take checks one event, opens it and files its piece; it returns the whole blob once every piece is in. Each

@@ -222,8 +222,11 @@ func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	if err := r.run.upgrade(r.candidate("v-new"), time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the upgrade: %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.binary); got != "v-new" || r.file(r.i.legacy) != "<open "+r.i.legacy+": no such file or directory>" {
+	if got := r.file(r.i.binary); got != "v-new" {
 		t.Fatalf("after the upgrade the binary is %q", got)
+	}
+	if _, err := os.Lstat(r.i.legacy); !os.IsNotExist(err) {
+		t.Fatalf("after the upgrade the earlier layout's binary stays: %v", err)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-old"}
 	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
