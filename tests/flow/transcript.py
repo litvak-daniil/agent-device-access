@@ -114,6 +114,26 @@ class Transcript:
         }
         self.path.with_suffix(".json").write_text(json.dumps(results, indent=2) + "\n")
 
+    def write_call(
+        self, started_at: str, shown: list[str], stdin: str | None, ended: str, stdout: str, stderr: str
+    ) -> None:
+        """A call the test drove itself (a Popen it reads and writes), written as the calls of this class are."""
+        self._write_command(started_at, shown, stdin)
+        self._write_ending(ended, stdout, stderr)
+
+    def _write_command(self, started_at: str, shown: list[str], stdin: str | None) -> None:
+        self.lines.append(f"[{started_at}] $ {mask(shlex.join(shown))}")
+        if stdin is not None:
+            self.lines.append("  stdin:")
+            self.lines.extend(f"    {line}" for line in mask(stdin).splitlines())
+
+    def _write_ending(self, ended: str, stdout: str, stderr: str) -> None:
+        self.lines.append(f"  {ended}")
+        for stream, text in (("stdout", stdout), ("stderr", stderr)):
+            if text:
+                self.lines.append(f"  {stream}:")
+                self.lines.extend(f"    {line}" for line in mask(text).splitlines())
+
     def _run(
         self,
         shown: list[str],
@@ -123,10 +143,7 @@ class Transcript:
         env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         started = time.monotonic()
-        self.lines.append(f"[{_clock()}] $ {mask(shlex.join(shown))}")
-        if stdin is not None:
-            self.lines.append("  stdin:")
-            self.lines.extend(f"    {line}" for line in mask(stdin).splitlines())
+        self._write_command(_clock(), shown, stdin)
         try:
             done = subprocess.run(
                 command,
@@ -141,11 +158,7 @@ class Transcript:
         except subprocess.TimeoutExpired:
             self.lines.append(f"  timed out after {timeout_s:.0f} s")
             raise
-        self.lines.append(f"  exit {done.returncode} in {time.monotonic() - started:.2f} s")
-        for stream, text in (("stdout", done.stdout), ("stderr", done.stderr)):
-            if text:
-                self.lines.append(f"  {stream}:")
-                self.lines.extend(f"    {line}" for line in mask(text).splitlines())
+        self._write_ending(f"exit {done.returncode} in {time.monotonic() - started:.2f} s", done.stdout, done.stderr)
         return done
 
 

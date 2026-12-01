@@ -110,7 +110,6 @@ import os
 import re
 import secrets
 import select
-import shlex
 import shutil
 import stat
 import struct
@@ -146,6 +145,7 @@ REVOCATION_LIMIT_S = 360.0  # OWNER_RECORD_EVERY_S=300 as join installs the node
 REVOCATION_POLL_S = 5.0  # between exec polls, on top of LIVE_PACE_S and the order's own round trip
 ISSUER_CALL_TIMEOUT_S = 180.0  # over the CLI's issuerTimeout of 160 s (cli/issuer.go), so the CLI's own error shows
 HTTP_TIMEOUT_S = 30.0
+RETURN_ROWS = "return=representation"  # PostgREST's Prefer: the rows written or deleted come back in the answer
 FORBIDDEN_FIELD_WORDS = ("seed", "token", "pass")
 # Field names that hold a forbidden word and no secret: issuer_import's audit row counts the passes it stored.
 NOT_SECRET_FIELDS = frozenset({"passes_stored"})
@@ -285,21 +285,21 @@ class Project:
     def create_user(self, email: str, password: str) -> str:
         """A confirmed email-and-password user (public sign-up is off: the admin API is the only way in)."""
         body = {"email": email, "password": password, "email_confirm": True}
-        user = self._call("POST", "/auth/v1/admin/users", self._secret_header(), body, expected=200)
+        user = self._call("POST", "/auth/v1/admin/users", body, expected=200)
         user_id: str = user["id"]
         return user_id
 
     def delete_user(self, user_id: str) -> None:
         """Deletes the user (his rules and requests rows go with him, on delete cascade) and reads back he is gone."""
-        self._call("DELETE", f"/auth/v1/admin/users/{user_id}", self._secret_header(), None, expected=200)
-        self._call("GET", f"/auth/v1/admin/users/{user_id}", self._secret_header(), None, expected=404)
+        self._call("DELETE", f"/auth/v1/admin/users/{user_id}", None, expected=200)
+        self._call("GET", f"/auth/v1/admin/users/{user_id}", None, expected=404)
 
     def factor_ids(self, user_id: str) -> list[str]:
         """Every MFA factor of the user, verified or not: GET /admin/users/{user_id}/factors (supabase/auth at 0725a1d
         internal/api/api.go; admin.go adminUserGetFactors answers user.Factors, which models/factor.go marshals
         without the secret). A user without factors may answer null: Go marshals a nil slice so."""
         path = f"/auth/v1/admin/users/{user_id}/factors"
-        factors: list[dict[str, Any]] | None = self._call("GET", path, self._secret_header(), None, expected=200)
+        factors: list[dict[str, Any]] | None = self._call("GET", path, None, expected=200)
         return [factor["id"] for factor in factors or []]
 
     def delete_factors(self, user_id: str) -> None:
@@ -308,7 +308,7 @@ class Project:
         left."""
         for factor_id in self.factor_ids(user_id):
             path = f"/auth/v1/admin/users/{user_id}/factors/{factor_id}"
-            self._call("DELETE", path, self._secret_header(), None, expected=200)
+            self._call("DELETE", path, None, expected=200)
         left = self.factor_ids(user_id)
         if left:
             raise RuntimeError(f"the factors {left} of {user_id} are still there after their delete")
@@ -324,26 +324,26 @@ class Project:
         return Session(access_token=answer["access_token"], user_id=answer["user"]["id"])
 
     def select(self, table: str, query: str) -> list[dict[str, Any]]:
-        rows: list[dict[str, Any]] = self._call(
-            "GET", f"/rest/v1/{table}?{query}", self._secret_header(), None, expected=200
-        )
+        rows: list[dict[str, Any]] = self._call("GET", f"/rest/v1/{table}?{query}", None, expected=200)
         return rows
 
     def insert(self, table: str, row: dict[str, Any]) -> dict[str, Any]:
         """The row as stored (Prefer: return=representation): the read-back of the insert."""
-        headers = {**self._secret_header(), "Prefer": "return=representation"}
-        stored: list[dict[str, Any]] = self._call("POST", f"/rest/v1/{table}", headers, row, expected=201)
+        stored: list[dict[str, Any]] = self._call("POST", f"/rest/v1/{table}", row, expected=201, prefer=RETURN_ROWS)
         return stored[0]
 
     def delete(self, table: str, query: str) -> list[dict[str, Any]]:
-        headers = {**self._secret_header(), "Prefer": "return=representation"}
-        deleted: list[dict[str, Any]] = self._call("DELETE", f"/rest/v1/{table}?{query}", headers, None, expected=200)
+        deleted: list[dict[str, Any]] = self._call(
+            "DELETE", f"/rest/v1/{table}?{query}", None, expected=200, prefer=RETURN_ROWS
+        )
         return deleted
 
-    def _secret_header(self) -> dict[str, str]:
-        return {"apikey": self.setup.secret_key}
-
-    def _call(self, method: str, path: str, headers: dict[str, str], body: object, *, expected: int) -> Any:
+    def _call(self, method: str, path: str, body: object, *, expected: int, prefer: str | None = None) -> Any:
+        """A call with the secret key as apikey, and PostgREST's Prefer header when given; a status other than
+        `expected` is an error."""
+        headers = {"apikey": self.setup.secret_key}
+        if prefer is not None:
+            headers["Prefer"] = prefer
         status, answer, elapsed = self._send(method, path, headers, body)
         self._write(method, path, body, status, elapsed, answer)
         if status != expected:
@@ -797,7 +797,7 @@ def enroll_factor(t: Transcript, scrub: Scrubber) -> EnrolledFactor:
             process.kill()
             rest, errors = process.communicate()
             ended = f"killed after {time.monotonic() - started:.2f} s: it printed {len(lines)} lines, not 2"
-            write_cli_call(t, started_at, args, None, ended, printed + rest, errors)
+            t.write_call(started_at, ["device-access", *args], None, ended, printed + rest, errors)
             pytest.fail(scrub(f"mfa enroll printed no otpauth URI and secret: {errors.strip()}"))
         uri = scrub.hide_secret("otpauth URI", lines[0])
         secret = scrub.hide_secret("TOTP secret", lines[1])
@@ -810,10 +810,10 @@ def enroll_factor(t: Transcript, scrub: Scrubber) -> EnrolledFactor:
             process.kill()
             rest, errors = process.communicate()
             ended = f"killed: no end within {ISSUER_CALL_TIMEOUT_S:.0f} s after the code"
-            write_cli_call(t, started_at, args, f"{code}\n", ended, printed + rest, errors)
+            t.write_call(started_at, ["device-access", *args], f"{code}\n", ended, printed + rest, errors)
             pytest.fail(scrub(f"mfa enroll did not end after the code: {errors.strip()}"))
     ended = f"exit {process.returncode} in {time.monotonic() - started:.2f} s"
-    write_cli_call(t, started_at, args, f"{code}\n", ended, printed + rest, errors)
+    t.write_call(started_at, ["device-access", *args], f"{code}\n", ended, printed + rest, errors)
     done = subprocess.CompletedProcess(process.args, process.returncode, printed + rest, errors)
     return EnrolledFactor(done, key, step, is_totp_uri_of(uri, secret))
 
@@ -833,22 +833,6 @@ def printed_lines(process: subprocess.Popen[str], count: int, timeout_s: float) 
             break
         printed += chunk
     return printed.decode()
-
-
-def write_cli_call(
-    t: Transcript, started_at: str, args: list[str], stdin: str | None, ended: str, stdout: str, stderr: str
-) -> None:
-    """A CLI call the test drove itself, written as Transcript._run writes one: the command, its stdin, how it ended,
-    its output; masked now and scrubbed with the rest when the transcript is written."""
-    t.lines.append(f"[{started_at}] $ {mask(shlex.join(['device-access', *args]))}")
-    if stdin is not None:
-        t.lines.append("  stdin:")
-        t.lines.extend(f"    {line}" for line in mask(stdin).splitlines())
-    t.lines.append(f"  {ended}")
-    for stream, text in (("stdout", stdout), ("stderr", stderr)):
-        if text:
-            t.lines.append(f"  {stream}:")
-            t.lines.extend(f"    {line}" for line in mask(text).splitlines())
 
 
 def is_totp_uri_of(uri: str, secret: str) -> bool:

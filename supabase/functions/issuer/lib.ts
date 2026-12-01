@@ -22,7 +22,7 @@ export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const DAY_S = 24 * 60 * 60;
 export const INVITE_MAX_S = 7 * DAY_S; // sign-invite: exp within 7 days (design §3.3.6)
 export const MAX_RECORD_BYTES = 1000; // pkarr.MaxPacketBytes
-export const MAX_PAYLOAD_BYTES = 72 + MAX_RECORD_BYTES; // pkarr.MaxPayloadBytes: signature, timestamp, DNS packet
+const MAX_PAYLOAD_BYTES = 72 + MAX_RECORD_BYTES; // pkarr.MaxPayloadBytes: signature, timestamp, DNS packet
 // The most jtis one owner record holds for every rev_seq up to 2^53 - 1 (owner_record's check): 24, the same as Go
 // for any rev_seq below 10^17. lib.test.ts builds 24 and 25 to keep this true. The database applies it (and the 16
 // a user may fill, design §3.8.1) in revoke_and_next and issuer_import, migration *_issuer_review_fixes.sql.
@@ -57,7 +57,7 @@ export function utf8(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
-export function concat(...parts: Uint8Array[]): Uint8Array {
+function concat(...parts: Uint8Array[]): Uint8Array {
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let offset = 0;
   for (const part of parts) {
@@ -113,7 +113,7 @@ export type OwnerKey = {
 };
 
 /** wire.Seed: b64 of the 32-byte seed (the Keychain item `owner-key`), surrounding whitespace ignored. */
-export function seedBytes(text: string): Uint8Array | null {
+function seedBytes(text: string): Uint8Array | null {
   const raw = unb64(text.trim());
   return raw !== null && raw.length === 32 ? raw : null;
 }
@@ -136,7 +136,7 @@ export async function importSeed(text: string): Promise<OwnerKey> {
   }
 }
 
-export async function ed25519Sign(privateKey: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
+async function ed25519Sign(privateKey: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, privateKey, message));
 }
 
@@ -150,17 +150,6 @@ export async function signBlob(privateKey: CryptoKey, payload: unknown): Promise
 
 export type HostEntry = { name: string; key: string };
 
-export type Token = {
-  v: number;
-  typ: "token";
-  sub: string;
-  sender_key: string;
-  hosts: HostEntry[];
-  kinds: string[];
-  exp: number;
-  jti: string;
-};
-
 export function makeToken(fields: {
   sub: string;
   senderKey: string;
@@ -168,7 +157,7 @@ export function makeToken(fields: {
   kinds: string[];
   exp: number;
   jti: string;
-}): Token {
+}) {
   return {
     v: VERSION,
     typ: "token",
@@ -181,18 +170,6 @@ export function makeToken(fields: {
   };
 }
 
-export type Invite = {
-  v: number;
-  typ: "invite";
-  name: string;
-  owner_key: string;
-  invite_seed: string;
-  gateways: string[];
-  relays: string[];
-  kinds: string[];
-  exp: number;
-};
-
 export function makeInvite(fields: {
   name: string;
   ownerKey: string;
@@ -201,7 +178,7 @@ export function makeInvite(fields: {
   relays: string[];
   kinds: string[];
   exp: number;
-}): Invite {
+}) {
   return {
     v: VERSION,
     typ: "invite",
@@ -265,7 +242,7 @@ export function urlsProblem(what: string, urls: unknown, schemes: string[]): str
 }
 
 /** wire.CommaList: split on commas, trim each item and a trailing "/", drop empty ones. */
-export function commaList(text: string): string[] {
+function commaList(text: string): string[] {
   return text.split(",").map((item) => item.trim().replace(/\/+$/, "")).filter((item) => item !== "");
 }
 
@@ -399,8 +376,6 @@ export function jwtClaims(token: string): Record<string, unknown> | null {
 export type Env = Readonly<Record<string, string | undefined>>;
 
 export type Config = {
-  supabaseUrl: string;
-  serviceKey: string; // SUPABASE_SECRET_KEYS.default: sent as apikey, never logged or returned
   ownerSeed: string; // never logged or returned
   admins: ReadonlySet<string>;
   gateways: string[];
@@ -417,7 +392,10 @@ function required(env: Env, name: string): string {
   return value;
 }
 
-/** SUPABASE_URL and the service key the runtime provides (SUPABASE_SECRET_KEYS is a JSON object of named keys). */
+/**
+ * SUPABASE_URL and the service key the runtime provides (SUPABASE_SECRET_KEYS is a JSON object of named keys); the key
+ * leaves only as the apikey header, never in a log line or an answer.
+ */
 export function supabaseAccess(env: Env): { supabaseUrl: string; serviceKey: string } {
   const supabaseUrl = required(env, "SUPABASE_URL").trim().replace(/\/+$/, "");
   const keysText = required(env, "SUPABASE_SECRET_KEYS");
@@ -435,7 +413,7 @@ export function supabaseAccess(env: Env): { supabaseUrl: string; serviceKey: str
 }
 
 export function readConfig(env: Env): Config {
-  const { supabaseUrl, serviceKey } = supabaseAccess(env);
+  supabaseAccess(env); // checked with the rest before any route runs; the deps read it on each call
   const ownerSeed = required(env, "OWNER_SEED");
   if (seedBytes(ownerSeed) === null) throw new Misconfigured("OWNER_SEED is not b64 of a 32-byte seed");
   const admins = commaList(required(env, "ISSUER_ADMINS")).map((id) => id.toLowerCase());
@@ -445,5 +423,5 @@ export function readConfig(env: Env): Config {
   const gateways = commaList(required(env, "PKARR_GATEWAYS"));
   const gatewaysProblem = urlsProblem("PKARR_GATEWAYS", gateways, ["http://", "https://"]);
   if (gatewaysProblem !== null) throw new Misconfigured(gatewaysProblem);
-  return { supabaseUrl, serviceKey, ownerSeed, admins: new Set(admins), gateways };
+  return { ownerSeed, admins: new Set(admins), gateways };
 }

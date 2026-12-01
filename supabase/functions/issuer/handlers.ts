@@ -189,8 +189,8 @@ export class Refusal extends Error {
 const MAX_BODY_CHARS = 64 * 1024;
 const GATEWAY_TIMEOUT_MS = 10_000; // each PUT and GET to a gateway
 
-// The refusals whose text the design fixes (§3.8.1, §3.8.2, §3.8.4). SECOND_FACTOR_TEXT now answers only a user who
-// has a verified factor and calls from a session that did not use it (§3.11); its words stay those of §3.8.4.
+// The refusals whose text the design fixes (§3.8.1, §3.8.2, §3.8.4); SECOND_FACTOR_TEXT goes to a user with a verified
+// factor who calls from a session that did not use it (§3.11).
 const SECOND_FACTOR_TEXT =
   "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
 const USERS_FULL_TEXT = "the revocation list has no room left for users; ask the owner to revoke";
@@ -276,7 +276,10 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
     if (route.method === "POST") call.body = await readBody(request);
     return await route.run(call, deps);
   } catch (error) {
-    if (error instanceof Refusal) await auditRefusal(call, deps, path, error);
+    if (error instanceof Refusal) {
+      const reason = shortText(error.message);
+      await auditBestEffort(call, deps, "refuse", { route: path, status: error.status, reason });
+    }
     throw error;
   }
 }
@@ -340,11 +343,15 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   return body;
 }
 
-/** Refusals are audited best-effort: a failed audit write is logged, and the caller still gets the refusal. */
-async function auditRefusal(call: Call, deps: Deps, path: string, refusal: Refusal): Promise<void> {
+/** Refusals and publications are audited best-effort: a failed write goes to the log line, the answer still goes out. */
+async function auditBestEffort(
+  call: Call,
+  deps: Deps,
+  action: "refuse" | "publish",
+  detail: Record<string, unknown>,
+): Promise<void> {
   try {
-    const reason = shortText(refusal.message);
-    await deps.db.audit(call.user.id, "refuse", { route: path, status: refusal.status, reason });
+    await deps.db.audit(call.user.id, action, detail);
   } catch (error) {
     call.note.push(`audit-write-failed: ${errorText(error)}`);
   }
@@ -369,8 +376,8 @@ function json(status: number, body: unknown): Response {
 
 // ---- GET /owner-key (any user)
 
-function ownerKeyRoute(call: Call): Promise<Response> {
-  return Promise.resolve(json(200, { owner_key: call.owner.publicKeyB64 }));
+async function ownerKeyRoute(call: Call): Promise<Response> {
+  return json(200, { owner_key: call.owner.publicKeyB64 });
 }
 
 // ---- GET /me (any user): what the caller may do, for the CLI's pass by rule, `status` and `devices` (design §3.11)
@@ -455,12 +462,8 @@ function passInput(body: Record<string, unknown>): PassInput {
   onlyFields(body, ["sender_key", "devices", "kinds", "days"], ["agent", "sub"]);
   if (key32(body.sender_key) === null) throw new Refusal(400, "sender_key is not b64 of a 32-byte public key");
   const devices = devicesInput(body.devices);
-  const kindsError = kindsProblem(body.kinds);
-  if (kindsError !== null) throw new Refusal(400, kindsError);
-  const days = body.days;
-  if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
-    throw new Refusal(400, `days is a whole number from 1 to ${MAX_DAYS}`);
-  }
+  const kinds = kindsInput(body.kinds);
+  const days = daysInput(body.days, "days");
   const agent = body.agent ?? null;
   if (agent !== null && (typeof agent !== "string" || !AGENT_PATTERN.test(agent))) {
     throw new Refusal(400, "agent is 1-23 letters, digits or -");
@@ -470,14 +473,8 @@ function passInput(body: Record<string, unknown>): PassInput {
     throw new Refusal(400, "sub is not a name: 1-64 letters, digits, - or _");
   }
   if (sub !== null && agent !== null) throw new Refusal(400, "give sub or agent, not both: sub is the whole name");
-  return {
-    senderKey: body.sender_key as string,
-    devices,
-    kinds: body.kinds as string[],
-    days,
-    agent: agent as string | null,
-    sub: sub as string | null,
-  };
+  const senderKey = body.sender_key as string;
+  return { senderKey, devices, kinds, days, agent: agent as string | null, sub: sub as string | null };
 }
 
 /** A list of 1 to MAX_DEVICES device names, none twice, or exactly ["*"]; else a 400. */
@@ -496,6 +493,29 @@ function devicesInput(devices: unknown): string[] {
   }
   if (new Set(devices).size !== devices.length) throw new Refusal(400, "a device is named twice");
   return devices as string[];
+}
+
+/** A name of NAME_PATTERN; else a 400 that names the field (what). */
+function nameInput(value: unknown, what: string): string {
+  if (typeof value !== "string" || !NAME_PATTERN.test(value)) {
+    throw new Refusal(400, `${what} is not 1-64 letters, digits, - or _`);
+  }
+  return value;
+}
+
+/** Kinds of wire.CheckKinds, none twice; else a 400 with kindsProblem's reason after prefix. */
+function kindsInput(value: unknown, prefix = ""): string[] {
+  const problem = kindsProblem(value);
+  if (problem !== null) throw new Refusal(400, prefix + problem);
+  return value as string[];
+}
+
+/** A whole number of days from 1 to MAX_DAYS; else a 400 that names the field (what). */
+function daysInput(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > MAX_DAYS) {
+    throw new Refusal(400, `${what} is a whole number from 1 to ${MAX_DAYS}`);
+  }
+  return value;
 }
 
 /** Every registered device, by name: what a request for "*" names. None is a 404, more than one pass names a 400. */
@@ -565,7 +585,6 @@ async function grant(
     throw new Refusal(409, "the approval was used up by another call at the same moment; request again");
   }
   if (outcome === "too_many_passes") throw new Refusal(409, TOO_MANY_PASSES_TEXT);
-  if (outcome !== "granted") throw new Error(`issuer_grant answered the outcome ${JSON.stringify(outcome)}`);
   call.note.push(`jti=${jti} via=${via}`);
   return json(200, { pass: blob, jti, exp, sub, via });
 }
@@ -689,20 +708,16 @@ async function publishState(
     results,
     read_back: readBack.map((read) => ({ gateway: read.gateway, timestamp_us: read.timestampUs })),
   };
-  try {
-    // The audit keeps each gateway's whole answer, before (board) and after (read_back) the PUT.
-    await deps.db.audit(call.user.id, "publish", {
-      ...audited,
-      by_owner: call.byOwner,
-      rev_seq: state.revSeq,
-      timestamp_us: state.timestampUs,
-      results,
-      board,
-      read_back: readBack,
-    });
-  } catch (error) {
-    call.note.push(`audit-write-failed: ${errorText(error)}`);
-  }
+  // The audit keeps each gateway's whole answer, before (board) and after (read_back) the PUT.
+  await auditBestEffort(call, deps, "publish", {
+    ...audited,
+    by_owner: call.byOwner,
+    rev_seq: state.revSeq,
+    timestamp_us: state.timestampUs,
+    results,
+    board,
+    read_back: readBack,
+  });
   const taken = results.filter((result) => result.status >= 200 && result.status < 300).length;
   const served = readBack.filter((read) => read.timestampUs === state.timestampUs).length;
   call.note.push(`rev_seq=${state.revSeq} gateways=${taken}/${results.length} read_back=${served}/${readBack.length}`);
@@ -713,14 +728,12 @@ async function publishState(
     if (stored.timestampUs < newer) return json(409, { error: boardNewerText(newer), ...answer });
     return json(200, answer);
   }
-  let unpublished: string | null = null; // why the stored state is not on the board yet (§3.8.3)
-  if (taken === 0) unpublished = "no gateway took the owner record";
-  else if (served === 0) {
-    unpublished = `published but not read back: no gateway serves timestamp ${state.timestampUs} ` +
-      `(${readBack.map(boardDetail).join("; ")})`;
-  }
-  if (unpublished !== null) {
-    return json(502, { error: `${unpublished}; rev_seq ${state.revSeq} is stored: ${republish}`, ...answer });
+  const storedHint = `rev_seq ${state.revSeq} is stored: ${republish}`;
+  if (taken === 0) return json(502, { error: `no gateway took the owner record; ${storedHint}`, ...answer });
+  if (served === 0) {
+    const reads = readBack.map(boardDetail).join("; ");
+    const why = `published but not read back: no gateway serves timestamp ${state.timestampUs} (${reads})`;
+    return json(502, { error: `${why}; ${storedHint}`, ...answer });
   }
   return json(200, answer);
 }
@@ -802,39 +815,36 @@ async function signInviteRoute(call: Call, deps: Deps): Promise<Response> {
   if (invite.owner_key !== call.owner.publicKeyB64) {
     throw new Refusal(400, "the invite's owner_key is not the issuer's owner key (GET /owner-key)");
   }
-  if (typeof invite.name !== "string" || !NAME_PATTERN.test(invite.name)) {
-    throw new Refusal(400, "the invite's name is not 1-64 letters, digits, - or _");
-  }
+  const name = nameInput(invite.name, "the invite's name");
   if (key32(invite.invite_seed) === null) throw new Refusal(400, "the invite's invite_seed is not b64 of 32 bytes");
   const urlsError = urlsProblem("the invite's gateways", invite.gateways, ["http://", "https://"]) ??
     urlsProblem("the invite's relays", invite.relays, ["ws://", "wss://"]);
   if (urlsError !== null) throw new Refusal(400, urlsError);
-  const kindsError = kindsProblem(invite.kinds);
-  if (kindsError !== null) throw new Refusal(400, `the invite: ${kindsError}`);
+  const kinds = kindsInput(invite.kinds, "the invite: ");
   const now = Math.floor(deps.nowMs() / 1000);
   const exp = invite.exp;
   if (typeof exp !== "number" || !Number.isInteger(exp) || exp <= now || exp > now + INVITE_MAX_S) {
     throw new Refusal(400, "the invite's exp is not a time within the next 7 days");
   }
   // A member adds new devices only: POST /devices would refuse him another key under a name the issuer holds.
-  if (!call.admin && (await deps.db.devices([invite.name])).length > 0) {
-    throw new Refusal(409, `a device named ${invite.name} is registered already: pick another name`);
+  if (!call.admin && (await deps.db.devices([name])).length > 0) {
+    throw new Refusal(409, `a device named ${name} is registered already: pick another name`);
   }
   const blob = await signBlob(
     call.owner.privateKey,
     makeInvite({
-      name: invite.name as string,
+      name,
       ownerKey: call.owner.publicKeyB64, // checked equal above
       inviteSeed: invite.invite_seed as string,
       gateways: invite.gateways as string[],
       relays: invite.relays as string[],
-      kinds: invite.kinds as string[],
+      kinds,
       exp,
     }),
   );
   // Audited before the blob leaves; the invite seed (a secret until the device enrolls) is not in the row.
-  await deps.db.audit(call.user.id, "sign_invite", { name: invite.name, kinds: invite.kinds, exp, by_owner: call.admin });
-  call.note.push(`invite=${invite.name}`);
+  await deps.db.audit(call.user.id, "sign_invite", { name, kinds, exp, by_owner: call.admin });
+  call.note.push(`invite=${name}`);
   return json(200, { blob });
 }
 
@@ -846,10 +856,8 @@ async function signInviteRoute(call: Call, deps: Deps): Promise<Response> {
  */
 async function devicesRoute(call: Call, deps: Deps): Promise<Response> {
   onlyFields(call.body, ["name", "key"]);
-  const { name, key } = call.body;
-  if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
-    throw new Refusal(400, "name is not 1-64 letters, digits, - or _");
-  }
+  const name = nameInput(call.body.name, "name");
+  const key = call.body.key;
   if (key32(key) === null) throw new Refusal(400, "key is not b64 of a 32-byte node key");
   if (call.admin) {
     await deps.db.upsertDevice(call.user.id, name, key as string);
@@ -867,10 +875,7 @@ async function devicesRoute(call: Call, deps: Deps): Promise<Response> {
  */
 async function deviceRemoveRoute(call: Call, deps: Deps): Promise<Response> {
   onlyFields(call.body, ["name"]);
-  const name = call.body.name;
-  if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
-    throw new Refusal(400, "name is not 1-64 letters, digits, - or _");
-  }
+  const name = nameInput(call.body.name, "name");
   const outcome = await deps.db.removeDevice(call.user.id, name, call.admin);
   if (outcome === "unknown") throw new Refusal(404, `no device ${name} is registered`);
   if (outcome === "not_yours") throw new Refusal(403, `${name} was not added by you: only the owner removes it`);
@@ -894,16 +899,11 @@ async function memberAddRoute(call: Call, deps: Deps): Promise<Response> {
   onlyFields(call.body, ["email", "devices", "kinds", "max_days", "may_add_devices"]);
   const email = emailInput(call.body.email);
   const devices = devicesInput(call.body.devices);
-  const kindsError = kindsProblem(call.body.kinds);
-  if (kindsError !== null) throw new Refusal(400, kindsError);
-  const maxDays = call.body.max_days;
-  if (typeof maxDays !== "number" || !Number.isInteger(maxDays) || maxDays < 1 || maxDays > MAX_DAYS) {
-    throw new Refusal(400, `max_days is a whole number from 1 to ${MAX_DAYS}`);
-  }
+  const kinds = kindsInput(call.body.kinds);
+  const maxDays = daysInput(call.body.max_days, "max_days");
   const mayAddDevices = call.body.may_add_devices;
   if (typeof mayAddDevices !== "boolean") throw new Refusal(400, "may_add_devices is true or false");
   if (!isAllDevices(devices)) await hostsFor(devices, deps); // a rule names registered devices only (404)
-  const kinds = call.body.kinds as string[];
 
   let userId = await deps.db.userIdByEmail(email);
   const userCreated = userId === null;

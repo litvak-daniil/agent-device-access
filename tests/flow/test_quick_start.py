@@ -42,6 +42,7 @@ from tests.conftest import delete_service
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.nostr_relay import FakeRelay
 from tests.flow.build import DIST, REPO, build, sha256_of
+from tests.flow.test_flow import Fakes, owner_environment
 from tests.flow.transcript import VM, Transcript
 from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device
 
@@ -70,16 +71,13 @@ def test_quick_start(request: pytest.FixtureRequest) -> None:
     lines, section = quick_start_lines()
     workdir = Path(tempfile.mkdtemp(prefix="device-access-quick-start-"))
     service = f"device-access-test-{secrets.token_hex(4)}"
-    gateways, relays = [FakeGateway(), FakeGateway()], [FakeRelay(), FakeRelay()]
-    env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "XDG_CONFIG_HOME": str(workdir)}
-    env |= {"DEVICE_ACCESS_KEYCHAIN_SERVICE": service, "DEVICE_ACCESS_GATEWAYS": ",".join(g.url for g in gateways)}
-    env["DEVICE_ACCESS_RELAYS"] = ",".join(r.url for r in relays)
+    fakes = Fakes([FakeGateway(), FakeGateway()], [FakeRelay(), FakeRelay()])
+    env = owner_environment(workdir, service, fakes)
     if "GOPATH" in os.environ:
         env["GOPATH"] = os.environ["GOPATH"]
     t = Transcript.for_run(f"v3-quick-start-run{run}", env, REPO / "bin" / "device-access")
     download = DownloadServer()
-    ports = [download.port] + [g.port for g in gateways] + [r.port for r in relays]
-    tunnel = Tunnel(t, ports)
+    tunnel = Tunnel(t, [download.port, *fakes.ports()])
     t.note(f"quick start run {run}; {len(lines)} command lines read from README.md; Keychain service {service}")
     try:
         start_device(t)
@@ -94,10 +92,7 @@ def test_quick_start(request: pytest.FixtureRequest) -> None:
         finally:
             tunnel.stop()
             download.close()
-            for gateway in gateways:
-                gateway.close()
-            for relay in relays:
-                relay.stop()
+            fakes.close()
             try:
                 t.host("limactl", "stop", VM)
             finally:

@@ -28,6 +28,7 @@ import {
   signBlob,
   signedPacket,
   subFor,
+  supabaseAccess,
   unb64,
   urlsProblem,
   kindsProblem,
@@ -194,7 +195,7 @@ test("readConfig names the first missing or malformed setting", () => {
     PKARR_GATEWAYS: "https://pkarr.pubky.app/, https://relay.pkarr.org",
   };
   const config = readConfig(env);
-  assert.equal(config.supabaseUrl, "https://ref.supabase.co");
+  assert.equal(supabaseAccess(env).supabaseUrl, "https://ref.supabase.co");
   assert.deepEqual(config.gateways, ["https://pkarr.pubky.app", "https://relay.pkarr.org"]);
   assert.ok(config.admins.has("11111111-1111-4111-8111-111111111111"));
   for (const name of Object.keys(env)) {

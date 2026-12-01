@@ -306,8 +306,7 @@ def f5(flow: Flow) -> None:
     refused = flow.exec("reader", "id")
     flow.as_user("reader", "info", DEVICE)
     senders = {entry["sender"] for entry in flow.device_journal()}
-    # Only the node started by this run's join: the VM's journal keeps the units of earlier runs (run 1 of 2026-11-20
-    # failed here on a "codex" of the quick start run before it).
+    # Only the node started by this run's join: the VM's journal keeps the units of earlier runs.
     invocation = "$(systemctl show -p InvocationID --value device-access-node)"
     logged = t.device(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={invocation} | grep -o -E 'from [a-z]+ via' | sort -u")
     ok = refused.returncode == EXEC_FAILED and "refused the order: kind not in token" in refused.stderr
