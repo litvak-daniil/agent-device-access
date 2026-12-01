@@ -2,7 +2,7 @@
 # the impostor there; the product is the Go binary (cmd/device-access).
 [project]
 name = "agent-device-access-flow-tests"
-version = "0.6.0"
+version = "0.7.0"
 requires-python = ">=3.12"
 dependencies = ["cryptography>=44", "websockets>=17.4"]
 

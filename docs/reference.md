@@ -91,7 +91,7 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
 
 1. Owner: `init`; `add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds
    info,exec] [--relays ..] [--wait 10m]` (makes the owner key when there is none, local mode; the downloads are
-   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-<os>-<arch>`, with
+   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-<os>-<arch>`, with
    `.exe` on Windows and `darwin` for macOS, one per arch of the OS; without `--sha256` it reads each sha256 from
    `<URL>.sha256`, over https only; with an issuer a member who may add devices runs it too); `enroll <device>` (finish
    an `add` that stopped waiting); `remove <device>` (off the issuer's list and this machine's `known_devices`; the
@@ -212,7 +212,7 @@ the old `/usr/local/bin/device-access-node`); a cloud sender uses one `DEVICE_AC
 
 ## Status
 
-Pre-1.0: version 0.6.0, released on 2026-12-01 as the GitHub release `v0.6.0` ([`release.md`](release.md),
+Pre-1.0: version 0.7.0, released on 2026-12-01 as the GitHub release `v0.7.0` ([`release.md`](release.md),
 [`CHANGELOG.md`](../CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](../CONTRACT.md)). There has been no
 outside security audit ([`SECURITY.md`](../SECURITY.md), "Not covered"). What it has run on (the transcripts are not
 published, "Layout" 4):
@@ -234,8 +234,16 @@ published, "Layout" 4):
    `add` printed downloaded the v0.4.0 node and checked its sha256; `add` said ready after 87 s; a revoked pass was
    refused within 4 min; in the local mode and through an issuer project (add as the owner, a pass by rule with its
    renewal, a pass by approval, a revoke through the issuer refused after 2 min).
-7. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy. macOS and
-   Windows as a device: `.github/workflows/device-smoke.yml` adds, uses and removes one on GitHub's runners (Linux,
-   macOS, Windows), with no recorded run yet; armv7 and armv6 on a device. The lab flow of
-   the next release (members, the lab link, passes by rule without `request`) has run only against the fakes of
-   `cli/` and `supabase/functions/issuer/*.test.ts`, not against a Supabase project.
+7. On 2026-12-01, release v0.5.0, the lab flow through a Supabase issuer project as the owner signed in with Google:
+   the README's install lines, the Lima VM added by the one line, `check`, `exec` with a pass by rule, `info`, an
+   exit code passed through, a member outside the rule refused, `add` refused to a member without the right,
+   `remove`, `uninstall`. The issuer test I1-I9 (`-m issuer`) on a local `supabase start`, four runs, all passing
+   (CONTRIBUTING.md, "The issuer test on a local Supabase").
+8. On 2026-12-01, the macOS arm64 binary of release v0.6.0 as a user ran a command on the real Jetson (node 16b7710)
+   with a pass by rule from the issuer.
+9. On 2026-12-01, at commit 8da1806, `.github/workflows/device-smoke.yml` on GitHub's runners (ubuntu-24.04,
+   macos-latest, windows-latest): the one line `add --os` printed, run as root or Administrator, installed the node
+   as a systemd unit, a launchd daemon and a Windows service; `check`, `exec`, `info` through it, and
+   `uninstall --purge` left nothing behind, on all three.
+10. Not run: linux/amd64 on a real device (only the runner above), armv7 and armv6 on a device, a device behind a
+    captive portal or a proxy, a Mac or a Windows PC as a device outside GitHub's runners.

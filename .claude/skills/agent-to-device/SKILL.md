@@ -11,14 +11,14 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 ## Install
 
-1. No Go needed: the release `v0.6.0` of `github.com/litvak-daniil/agent-device-access` has
+1. No Go needed: the release `v0.7.0` of `github.com/litvak-daniil/agent-device-access` has
    `device-access-darwin-arm64` and `-darwin-amd64` (macOS), `device-access-linux-amd64`, `-linux-arm64`,
    `-linux-armv7` and `-linux-armv6`, and `device-access-windows-amd64.exe` and `-windows-arm64.exe`, each with its
    `.sha256` beside it. These lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS,
    `sha256sum -c` on Linux) and keep it as `device-access` only when it matches:
 
        f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
-       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/$f
+       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f
        curl -fsSLO "$u" -O "$u.sha256" &&
          if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
          chmod +x "$f" && mv "$f" device-access && ./device-access version
@@ -26,7 +26,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    On Windows, in PowerShell, the same with `Get-FileHash`, kept as `device-access.exe`:
 
        $f = "device-access-windows-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }).exe"
-       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/$f"
+       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f"
        curl.exe -fsSLO $u -O "$u.sha256"
        if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
@@ -38,7 +38,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
    `bin/device-access`.
 3. Elsewhere, with Go:
-   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.6.0`
+   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.7.0`
    (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
    PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
 

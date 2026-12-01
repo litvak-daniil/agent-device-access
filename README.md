@@ -16,13 +16,13 @@ The owner's Mac adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`.
    one the release publishes ([`docs/release.md`](docs/release.md) says what that check proves):
 
        f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
-       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/$f
+       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f
        curl -fsSLO "$u" -O "$u.sha256" && if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi && mkdir -p bin && chmod +x "$f" && mv "$f" bin/device-access
 
    On Windows, in PowerShell (`bin\device-access.exe` then stands for `bin/device-access` below):
 
        $f = "device-access-windows-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }).exe"
-       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/$f"
+       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f"
        curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { mkdir -Force bin > $null; Move-Item -Force $f bin\device-access.exe } else { "not kept: no download, or its sha256 differs" }
 
    Or build it in a clone of this repository with Go 1.27:
@@ -43,14 +43,14 @@ The owner's Mac adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`.
    Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they download the
    arm64 binary, `add --arch amd64` (or `armv7`, `armv6`) prints them for another, and they check nothing):
 
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-arm64
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-linux-arm64
        chmod +x d && sudo ./d join K7QM-3XRA-9TPW
 
    A Mac or a Windows PC is added the same way: `add lab-mac --os macos` prints the line for Terminal (it checks with
    `shasum` and installs a launchd daemon), `add lab-pc --os windows` the line for PowerShell run as Administrator (it
    checks with .NET's SHA-256 and installs a Windows service).
 
-   `add` ends with `jetson-1 is ready: node key <node key>, node v0.6.0, relays ...`. On the device, this prints one
+   `add` ends with `jetson-1 is ready: node key <node key>, node v0.7.0, relays ...`. On the device, this prints one
    `PASS` line each for the service, the node key, the direct port, the board record and the relays (on Windows, as
    Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`):
 
@@ -105,7 +105,7 @@ agent's environment as `DEVICE_ACCESS_BUNDLE` (a cloud agent's secret, or `expor
 ```console
 $ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
 $ device-access info jetson-1
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.6.0"}
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.7.0"}
 $ device-access exec jetson-1 -- df -h /
 device-access: jetson-1 refused the order: kind not in token
 ```
@@ -162,9 +162,9 @@ issuer https://<ref>.supabase.co (from the lab link in ~/.config/device-access/l
 member anna (anna@example.com): devices all; kinds info,exec; passes of up to 7 days; may add devices
 user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
 renews itself from 2026-12-02 01:10 UTC (half its life) with the same request to the issuer
-jetson-1  online (record published 12m0s ago, node v0.6.0)
+jetson-1  online (record published 12m0s ago, node v0.7.0)
 $ device-access devices
-jetson-1  node key <node key>  online (record published 12m0s ago, node v0.6.0)
+jetson-1  node key <node key>  online (record published 12m0s ago, node v0.7.0)
 ```
 
 Without an issuer (the local mode, a bundle), `status` has only the user and device lines, and `devices` lists the

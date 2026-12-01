@@ -46,7 +46,7 @@ from tests.flow.test_flow import Fakes, owner_environment
 from tests.flow.transcript import VM, Transcript
 from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device
 
-README_URL = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-linux-arm64"
+README_URL = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-linux-arm64"
 README_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
 

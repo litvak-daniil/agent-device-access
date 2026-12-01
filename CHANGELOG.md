@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.7.0 (2026-12-01)
 
 1. A device can now be a Mac or a Windows PC as well as Linux: `device-access add <name> --os macos|windows` prints
    one line to paste (sh with shasum on macOS, PowerShell with .NET's SHA-256 on Windows) that picks the release binary
