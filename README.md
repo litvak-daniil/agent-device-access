@@ -167,7 +167,8 @@ can be revoked alone.
    files elsewhere. Values reach `security` on stdin, never in a process argument.
 3. `XDG_CONFIG_HOME` (default `~/.config`): `device-access/known_devices` (the owner's enrolled devices) and
    `device-access/board-timestamps.json` (the highest timestamp verified per key: an older board record is never
-   taken).
+   taken). `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file (as in 16b7710);
+   `board-timestamps.json` then sits next to it.
 4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.

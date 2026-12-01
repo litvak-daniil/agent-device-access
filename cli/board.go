@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -150,7 +151,7 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return before, writeFileAtomic(b.floor, raw, 0o600)
+	return before, atomicfile.Write(b.floor, raw, 0o600)
 }
 
 func resultsText(results []pkarr.Result) string {

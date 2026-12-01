@@ -307,8 +307,9 @@ exits, on the channel and the direct port alike.
 
 1. **(v3)** Configuration by environment, all required: `NODE_NAME`, `OWNER_KEY`, `PKARR_GATEWAYS` (comma-separated
    `http(s)://` URLs), `NOSTR_RELAYS` (comma-separated `ws(s)://` URLs), `NODE_STATE_DIR`, `DIRECT_ADDR`,
-   `ALLOWED_KINDS`, `OWNER_RECORD_EVERY_S`, `REANNOUNCE_EVERY_S` (whole seconds, at least 1; join writes 300 and
-   3600, E9). `device-access run` reads them.
+   `ALLOWED_KINDS` (comma-separated kinds of "Kinds of command"; another value stops the node),
+   `OWNER_RECORD_EVERY_S`, `REANNOUNCE_EVERY_S` (whole seconds, at least 1; join writes 300 and 3600, E9).
+   `device-access run` reads them.
 2. On start: load or create the key, load the state, settle a cut order; ping the gateways, fetch the owner record,
    publish the device record, re-announce the owner record; open the relays; serve the direct port.
 3. Logging of failures that go on (each relay, answer delivery, the owner record fetch, the device record publish, the
@@ -392,7 +393,7 @@ temp file, fsynced, renamed, and the directory fsynced.
    the owner key does not check stops the node with an error naming it. **(v3)** No `outbox.jsonl` (E4), no
    `revocations.txt`.
 6. **(v3, E19)** `published.txt`: the timestamp of the device record the node wrote last; a node of 16b7710 never wrote
-   it, and a missing file is 0.
+   it, and a missing file is 0. A file that cannot be read or holds no timestamp stops the node with an error naming it.
 
 ## Senders
 

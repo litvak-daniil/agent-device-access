@@ -35,7 +35,10 @@ func TestTheNodeFollowsNoRedirectOfAGateway(t *testing.T) {
 		gateway, reached := redirecting(t, status)
 		r := newRig(t)
 		r.node.cfg.Gateways, r.node.cfg.Relays = []string{gateway}, []string{"wss://relay.example"}
-		board := newBoard(r.node)
+		board, err := newBoard(r.node)
+		if err != nil {
+			t.Fatal(err)
+		}
 		ctx := context.Background()
 		board.fetchOwner(ctx)
 		if published := board.publishOwn(ctx); published {

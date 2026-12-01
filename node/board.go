@@ -37,14 +37,18 @@ type Board struct {
 	publishOutage outageLog
 }
 
-func newBoard(node *Node) *Board {
+func newBoard(node *Node) (*Board, error) {
+	lastPublished, err := node.store.loadPublished()
+	if err != nil {
+		return nil, err
+	}
 	return &Board{
 		node:          node,
-		lastPublished: node.store.loadPublished(),
+		lastPublished: lastPublished,
 		client:        &pkarr.Client{Gateways: node.cfg.Gateways, HTTP: boardHTTP(), Observe: node.clock.Observe},
 		fetchOutage:   outageLog{what: "board: owner record fetch"},
 		publishOutage: outageLog{what: "board: device record publish"},
-	}
+	}, nil
 }
 
 // run pings the gateways (the clock's first samples), fetches the owner record and publishes the device record at

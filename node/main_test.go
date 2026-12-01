@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"syscall"
 	"testing"
 )
@@ -40,8 +39,6 @@ func runNoGrowthStep(step, dir string) int {
 	switch step {
 	case "key":
 		_, err = loadOrCreateKey(dir)
-	case "unit":
-		err = writeFileAtomic(filepath.Join(dir, "device-access-node.service"), []byte("new"), 0o644)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown step %q\n", step)
 		return 2

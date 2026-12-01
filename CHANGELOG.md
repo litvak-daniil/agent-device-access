@@ -11,6 +11,16 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    example passes one day and documents `use -`; it says that `add` signs with the owner key already in the Mac's
    store. `join` names `enroll` only for an `add` that stopped waiting, and the agent skill pins v0.3.0, says how to
    put the `go install` directory on PATH and that `info` exits 1 where `exec` exits 255.
+3. The node stops at start when `ALLOWED_KINDS` in `/etc/device-access/node.env` names a kind it does not know, or
+   none (`ALLOWED_KINDS=,`). The error names the value and lists `echo,exec,info,sleep`. Before, such a kind was
+   taken silently and every order of it refused. `join` writes only the invite's kinds, checked against the same
+   list, so a device installed by `join` (v0.3.0 included) keeps starting. A hand-edited `node.env` with a typo now
+   stops the node until it is fixed.
+4. The node stops at start when `published.txt` in its state directory cannot be read or holds no timestamp, with an
+   error naming it. Before, it started from 0. A missing file is still 0, so removing a damaged file lets the node
+   start again.
+5. The command line writes its files (the file store's items, `board-timestamps.json`) the way the node does: temp
+   file, fsync, rename, fsync of the directory. A write that fails leaves no `.tmp` behind.
 
 ## 0.3.0 (2026-12-01)
 

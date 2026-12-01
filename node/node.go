@@ -119,10 +119,6 @@ func (n *Node) now() float64 {
 	return float64(n.clock.Now().UnixNano()) / 1e9
 }
 
-func nowSeconds() float64 {
-	return float64(time.Now().UnixNano()) / 1e9
-}
-
 const (
 	reasonBadOrderID  = "bad order id"
 	reasonOrderIDUsed = "order id already used by another order"

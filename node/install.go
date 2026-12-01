@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/clock"
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/keys"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
@@ -109,7 +110,7 @@ func Join(inviteArg string, codeGateways []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeFileAtomic(unitFile, []byte(unitText), 0o644); err != nil {
+	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", unitFile, err)
 	}
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", unitName}, {"restart", unitName}} {
@@ -177,7 +178,7 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	if err := os.MkdirAll(paths.configDir, 0o700); err != nil {
 		return "", err
 	}
-	if err := writeFileAtomic(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
+	if err := atomicfile.Write(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
 		return "", fmt.Errorf("write %s: %w", paths.envFile, err)
 	}
 	// A restart between the write above and this removal finds a record OWNER_KEY does not check and stops loud
@@ -320,7 +321,7 @@ func Uninstall(purge bool) error {
 	if err := os.RemoveAll(configDir); err != nil {
 		return err
 	}
-	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (writeFileAtomic).
+	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (atomicfile.Write).
 	for _, path := range []string{installedBinary, installedBinary + ".tmp", unitFile + ".tmp", legacyBinary, legacyBinary + ".tmp"} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -363,7 +364,7 @@ func installBinary(target string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(target, data, 0o755)
+	return atomicfile.Write(target, data, 0o755)
 }
 
 func systemctl(args ...string) error {
