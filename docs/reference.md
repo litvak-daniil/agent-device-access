@@ -29,14 +29,14 @@ fresh VM ("Adding a device, in detail" says what it substitutes).
    Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they download the
    arm64 binary, `add --arch amd64` (or `armv7`, `armv6`) prints them for another, and they check nothing):
 
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-linux-arm64
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.8.0/device-access-linux-arm64
        chmod +x d && sudo ./d join K7QM-3XRA-9TPW
 
    A Mac or a Windows PC is added the same way: `add lab-mac --os macos` prints the line for Terminal (it checks with
    `shasum` and installs a launchd daemon), `add lab-pc --os windows` the line for PowerShell run as Administrator (it
    checks with .NET's SHA-256 and installs a Windows service).
 
-   `add` ends with `jetson-1 is ready: node key <node key>, node v0.7.0, relays ...`. On the device, this prints one
+   `add` ends with `jetson-1 is ready: node key <node key>, node v0.8.0, relays ...`. On the device, this prints one
    `PASS` line each for the service, the node key, the direct port, the board record and the relays (on Windows, as
    Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`):
 
@@ -146,7 +146,7 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
 
 1. Owner: `init`; `add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds
    info,exec] [--relays ..] [--wait 10m]` (makes the owner key when there is none, local mode; the downloads are
-   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-<os>-<arch>`, with
+   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.8.0/device-access-<os>-<arch>`, with
    `.exe` on Windows and `darwin` for macOS, one per arch of the OS; without `--sha256` it reads each sha256 from
    `<URL>.sha256`, over https only; with an issuer a member who may add devices runs it too); `enroll <device>` (finish
    an `add` that stopped waiting); `remove <device>` (off the issuer's list and this machine's `known_devices`; the
@@ -165,7 +165,7 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
    [--kinds info] [--days 1] [--agent NAME]` (defaults `--kinds info --days 1`; the same agent name again replaces the
    kept pass of that name). How a lab uses them: [`issuer.md`](issuer.md). With a pass that grants `exec`:
    `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m]` (by default this binary's
-   release, `v0.7.0`) and `rollback <device> [--wait 5m]` ("Updating and rolling back").
+   release, `v0.8.0`) and `rollback <device> [--wait 5m]` ("Updating and rolling back").
 4. Device, as root or Administrator: `join <code>|<invite>|- [--gateways ..]` (a code's record is read through the
    gateways compiled into the binary, or `--gateways`; `add` prints the flag when the owner's gateways are others),
    `check`, `run [--env-file PATH]` (what the service starts; launchd and the Windows service give node.env with
@@ -259,7 +259,7 @@ agent's environment as `DEVICE_ACCESS_BUNDLE` (a cloud agent's secret, or `expor
 ```console
 $ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
 $ device-access info jetson-1
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.7.0"}
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.8.0"}
 $ device-access exec jetson-1 -- df -h /
 device-access: jetson-1 refused the order: kind not in token
 ```
@@ -316,9 +316,9 @@ issuer https://<ref>.supabase.co (from the lab link in ~/.config/device-access/l
 member anna (anna@example.com): devices all; kinds info,exec; passes of up to 7 days; may add devices
 user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
 renews itself from 2026-12-02 01:10 UTC (half its life) with the same request to the issuer
-jetson-1  online (record published 12m0s ago, node v0.7.0)
+jetson-1  online (record published 12m0s ago, node v0.8.0)
 $ device-access devices
-jetson-1  node key <node key>  online (record published 12m0s ago, node v0.7.0)
+jetson-1  node key <node key>  online (record published 12m0s ago, node v0.8.0)
 ```
 
 Without an issuer (the local mode, a bundle), `status` has only the user and device lines, and `devices` lists the
@@ -409,7 +409,7 @@ the old `/usr/local/bin/device-access-node`); a cloud sender uses one `DEVICE_AC
 
 ## Status
 
-Pre-1.0: version 0.7.0, released on 2026-12-01 as the GitHub release `v0.7.0` ([`release.md`](release.md),
+Pre-1.0: version 0.8.0, released on 2026-12-01 as the GitHub release `v0.8.0` ([`release.md`](release.md),
 [`CHANGELOG.md`](../CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](../CONTRACT.md)). There has been no
 outside security audit ([`SECURITY.md`](../SECURITY.md), "Not covered"). What it has run on (the transcripts are not
 published, "Layout" 4):
@@ -442,6 +442,12 @@ published, "Layout" 4):
    macos-latest, windows-latest): the one line `add --os` printed, run as root or Administrator, installed the node
    as a systemd unit, a launchd daemon and a Windows service; `check`, `exec`, `info` through it, and
    `uninstall --purge` left nothing behind, on all three.
-10. Not run: linux/amd64 on a real device (only the runner above), armv7 and armv6 on a device, a device behind a
+10. On 2026-12-01, at commit 86b27ed, `update` and `rollback`: on GitHub's runners (ubuntu-24.04, macos-latest,
+    windows-latest) an update to another build, a rollback, and on Linux and macOS an update to a broken candidate
+    that rolled back by itself, each followed by `exec` (`device-smoke.yml` S6-S8); on the Lima VM
+    (`tests/flow/test_update.py`, U1-U6) from the layout of 16b7710 and from v0.7.0: update, rollback with the
+    binary, unit and env byte for byte as before, update again, a broken candidate rolled back by itself,
+    uninstall leaving nothing.
+11. Not run: linux/amd64 on a real device (only the runner above), armv7 and armv6 on a device, a device behind a
     captive portal or a proxy, a Mac or a Windows PC as a device outside GitHub's runners; `update` and `rollback`
     on any device (the unit tests run; S6-S8 of `device-smoke.yml` are written, not run yet).

@@ -136,9 +136,10 @@ func testUpdater(device deviceOrders) (updater, *bytes.Buffer) {
 	return updater{device: "jetson-1", orders: device, wait: 5 * time.Second, every: 0, out: &output{stdout: &bytes.Buffer{}, stderr: &stderr}}, &stderr
 }
 
-const (
-	runningStatus = `{"status":"running","action":"upgrade","from":"","to":"v0.7.0","started":"2026-12-01T10:00:00Z"}`
-	okStatus      = `{"status":"ok","action":"upgrade","from":"16b7710","to":"v0.7.0","started":"2026-12-01T10:00:00Z","finished":"2026-12-01T10:01:00Z","detail":"node v0.7.0 runs"}`
+// The statuses of an upgrade to this binary's release, the default target of update.
+var (
+	runningStatus = strings.ReplaceAll(`{"status":"running","action":"upgrade","from":"","to":"TAG","started":"2026-12-01T10:00:00Z"}`, "TAG", ReleaseTag)
+	okStatus      = strings.ReplaceAll(`{"status":"ok","action":"upgrade","from":"16b7710","to":"TAG","started":"2026-12-01T10:00:00Z","finished":"2026-12-01T10:01:00Z","detail":"node TAG runs"}`, "TAG", ReleaseTag)
 )
 
 // TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK: the node of 16b7710 on an aarch64 Jetson gets the release's arm64
@@ -146,7 +147,7 @@ const (
 // running, then ok) and ends when info says the new version.
 func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	fakeGitHubRelease(t)
-	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710", "v0.7.0"}, statuses: []string{runningStatus, "", runningStatus, okStatus}}
+	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710", ReleaseTag}, statuses: []string{runningStatus, "", runningStatus, okStatus}}
 	u, stderr := testUpdater(device)
 	target, err := newUpdateTarget("", "", "")
 	if err != nil {
@@ -162,10 +163,10 @@ func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	said := stderr.String()
 	for _, line := range []string{
 		"jetson-1: linux arm64, node 16b7710; updating it from " + ReleaseURL + asset,
-		"jetson-1: upgrade to v0.8.0 started outside the node's service",
-		"jetson-1: upgrade to v0.7.0: running",
+		"jetson-1: upgrade to " + ReleaseTag + " started outside the node's service",
+		"jetson-1: upgrade to " + ReleaseTag + ": running",
 		"jetson-1: no status (the node may be restarting): no answer within 50s",
-		"jetson-1: upgrade ok: node v0.7.0 runs",
+		"jetson-1: upgrade ok: node " + ReleaseTag + " runs",
 	} {
 		if !strings.Contains(said, line) {
 			t.Errorf("update did not say %q:\n%s", line, said)
@@ -204,7 +205,7 @@ func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 	u, stderr := testUpdater(device)
 	u.wait = 0
 	err := u.update(updateTarget{downloadURL: "https://dl.example/d", sha256: strings.Repeat("ab", 32)})
-	if err == nil || !strings.Contains(err.Error(), "jetson-1: no outcome of the upgrade within 0s; the last: upgrade to v0.7.0: running") {
+	if err == nil || !strings.Contains(err.Error(), "jetson-1: no outcome of the upgrade within 0s; the last: upgrade to "+ReleaseTag+": running") {
 		t.Fatalf("update: %v", err)
 	}
 	if !strings.Contains(stderr.String(), "  the last line\n") {
@@ -216,11 +217,11 @@ func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 // when the device took it.
 func TestUpdateRefusesAReleaseBinaryOfAnotherVersion(t *testing.T) {
 	fakeGitHubRelease(t)
-	other := strings.ReplaceAll(okStatus, `"to":"v0.7.0"`, `"to":"v0.7.1"`)
+	other := strings.ReplaceAll(okStatus, `"to":"`+ReleaseTag+`"`, `"to":"v0.0.1-other"`)
 	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710"}, statuses: []string{other}}
 	u, _ := testUpdater(device)
 	err := u.update(updateTarget{version: ReleaseTag})
-	if err == nil || err.Error() != "jetson-1 installed node v0.7.1, which is not v0.7.0: the release's binary says another version" {
+	if err == nil || err.Error() != "jetson-1 installed node v0.0.1-other, which is not "+ReleaseTag+": the release's binary says another version" {
 		t.Fatalf("update: %v", err)
 	}
 }

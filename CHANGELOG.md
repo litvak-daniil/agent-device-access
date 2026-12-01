@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.8.0 (2026-12-01)
 
 1. `logout` revokes the passes this machine got from the issuer (`POST /revoke`, a user's own), then deletes them and
    the session: logging in on another machine or in another config dir no longer leaves passes that hold places under

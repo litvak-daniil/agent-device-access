@@ -48,7 +48,7 @@ func serveRelease(t *testing.T, handler http.HandlerFunc) string {
 func githubRelease(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/download/v0.7.0/device-access-linux-arm64.sha256":
+		case "/download/v0.8.0/device-access-linux-arm64.sha256":
 			http.Redirect(w, r, "/assets/7?signature=x", http.StatusFound)
 		case "/assets/7":
 			fmt.Fprint(w, body)
@@ -73,7 +73,7 @@ func addAndJoin(t *testing.T, args ...string) (int, []string, string) {
 // GitHub's 302 to the asset host and prints the one line with that sha256 first, then the two short lines to type by
 // hand; the device joins and add exits 0.
 func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
-	url := serveRelease(t, githubRelease(testReleaseSHA+"  device-access-linux-arm64\n")) + "/download/v0.7.0/device-access-linux-arm64"
+	url := serveRelease(t, githubRelease(testReleaseSHA+"  device-access-linux-arm64\n")) + "/download/v0.8.0/device-access-linux-arm64"
 	code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
 	t.Logf("add printed on stdout:\n%s\nand on stderr:\n%s", strings.Join(lines, "\n"), stderr)
 	if code != 0 || len(lines) != 3 || !strings.Contains(stderr, "jetson-1 is ready") {
@@ -122,13 +122,13 @@ func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.
 		{"too long", githubRelease(testReleaseSHA + "  device-access-linux-arm64\n" + strings.Repeat("#", 512)), "holds more than 512 bytes"},
 		{"a redirect to http", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
-		}, "a redirect to " + plain.URL + "/download/v0.7.0/device-access-linux-arm64.sha256, which is not https"},
+		}, "a redirect to " + plain.URL + "/download/v0.8.0/device-access-linux-arm64.sha256, which is not https"},
 		{"a redirect loop", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, r.URL.Path, http.StatusFound)
 		}, "more than 5 redirects"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			url := serveRelease(t, c.release) + "/download/v0.7.0/device-access-linux-arm64"
+			url := serveRelease(t, c.release) + "/download/v0.8.0/device-access-linux-arm64"
 			code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
 			t.Logf("add said first: %s", strings.SplitN(stderr, "\n", 2)[0])
 			if code != 0 || !strings.Contains(stderr, "jetson-1 is ready") {

@@ -377,7 +377,7 @@ new file in `%TEMP%`, checks it with .NET's SHA-256 and gives join the invite on
 check and `sudo`; `printf` is a shell builtin, so the invite reaches join on stdin and stands in no process's
 arguments and in no sudo log (it stays in the shell's history). The download URL is `http(s)://<host>[:<port>][/<path>]`
 without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-<os>-<arch>`
-(`<tag>` is `ReleaseTag`, `v0.7.0`; `<os>` is `linux`, `darwin` or `windows` for `--os linux`, `macos` or `windows`,
+(`<tag>` is `ReleaseTag`, `v0.8.0`; `<os>` is `linux`, `darwin` or `windows` for `--os linux`, `macos` or `windows`,
 with `.exe` on Windows); without
 `--arch` the line first picks among the release's binaries of `--os` by `uname -m` (`%PROCESSOR_ARCHITECTURE%` in the
 PowerShell line for Windows), each with its own sha256. A server that serves another file than
