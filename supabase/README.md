@@ -129,19 +129,22 @@ In this order, right after each other (the migration's header says why):
 
 1. Check that no two devices share a node key, or the migration stops on its unique index and applies nothing:
    `select node_key, count(*) from public.devices group by 1 having count(*) > 1` in the SQL editor returns no row.
-2. `supabase db push --remote` applies `20261201200000_issuer_rules_only.sql`: it drops the table `requests` and the
-   approval functions, adds `via` and `email` to `passes` (filled from the audit's grant rows and from Auth), a unique
-   index on `devices.node_key`, and replaces the grant, revoke, import, member and device functions.
+2. `supabase db push --remote` applies `20261201200000_issuer_rules_only.sql`: it drops the approval functions, keeps
+   the table `requests` as it is with a comment that it is unused (its rows are history; a later release drops it),
+   adds `via` and `email` to `passes` (filled from the audit's grant rows and from Auth), a unique index on
+   `devices.node_key`, and replaces the grant, revoke, import, member and device functions.
 3. `supabase functions deploy issuer`. Between steps 2 and 3 the function of v0.8.0 grants no pass (500: the grant it
    calls is gone), answers `/requests`, `/approve` and member remove with 500, and takes a device refusal for done (add
    no device in that minute); revoke, import and member add work. Nothing is granted wrongly.
 4. No secret and no Auth setting changes. Members may keep their CLI of v0.8.0 (a request outside the rule then exits 1
    with the issuer's 403 instead of a request id); the new CLI also checks a pass before every order.
 
-Rollback: the function of v0.8.0 needs the old schema back first, in a new migration (the old functions' text is in
-`20261128215654_issuer.sql`, `20261130120000_issuer_live_pass_cap.sql` and `20261201120000_issuer_lab_members.sql`);
-then `supabase functions deploy issuer` from v0.8.0. Redeploying the old function alone leaves it failing as in step
-3. A pass granted in between keeps working either way.
+Rollback: the function of v0.8.0 needs its old SQL functions back first, in a new migration (`issuer_request`,
+`issuer_approve`, `issuer_pending` from `20261128215654_issuer.sql`, `issuer_grant` with `p_request_id` from
+`20261130120000_issuer_live_pass_cap.sql`, `issuer_member_remove(uuid, uuid)` from
+`20261201120000_issuer_lab_members.sql`; the table `requests` is still there); then `supabase functions deploy issuer`
+from v0.8.0. Redeploying the old function alone leaves it failing as in step 3. A pass granted in between keeps
+working either way.
 
 ### Updating a project of v0.4.0 to the member flow
 

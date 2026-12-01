@@ -1,12 +1,14 @@
 -- Passes only by rule, and room in the owner record that member remove can always use (docs/design/supabase-issuer.md
 -- §3.12). The four earlier migrations ran on live projects and stay as they are: everything here is a new or replaced
--- function, a new column, a new index, or a drop of what the approval path used.
+-- function, a new column, a new index, or a drop of the approval path's functions.
 --
 -- What changes, and why:
 -- 1. No approvals. A pass comes from the member's current rule (POST /pass without sub) or from the owner's own `pass`
---    (with sub); a request outside the rule is refused with the `member add` that would widen it. The table `requests`
---    and issuer_request, issuer_approve and issuer_pending are dropped: an approval never expired, and it outlived a
---    member remove and a narrowed rule. Their audit rows (actions 'pending', 'approve') stay as history.
+--    (with sub); a request outside the rule is refused with the `member add` that would widen it. issuer_request,
+--    issuer_approve and issuer_pending are dropped: an approval never expired, and it outlived a member remove and a
+--    narrowed rule. The table `requests` stays as it is, unused (nothing reads or writes it from here on): its rows are
+--    history, and dropping a table needs the owner's own yes; a later release drops it. The audit rows (actions
+--    'pending', 'approve') stay as history too.
 -- 2. issuer_grant checks the rule again under the user's lock (a grant read before a member remove or a narrowed rule
 --    gave a pass the rule no longer covers), counts only passes not granted via 'owner' toward the cap of 8, and keeps
 --    `via` and the holder's email on the pass.
@@ -32,14 +34,15 @@
 --
 -- Release order: `supabase db push --remote`, then `supabase functions deploy issuer` right after. Between the two the
 -- function deployed before (v0.8.0) fails loud and grants nothing: its grant calls issuer_grant with p_request_id
--- (dropped: 500), /requests and /approve read what is dropped (500), member remove calls issuer_member_remove(uuid,
--- uuid) (dropped: 500); its revoke, import and member add keep working, under the new limits; its POST /devices takes
+-- (dropped: 500), /requests, /approve and a request outside the rule call issuer_pending, issuer_approve and
+-- issuer_request (dropped: 500), member remove calls issuer_member_remove(uuid, uuid) (dropped: 500); nothing is
+-- written to `requests`; its revoke, import and member add keep working, under the new limits; its POST /devices takes
 -- an outcome 'key_taken' or 'full' for done (it does not read the outcome), so add no device in that minute. The new
 -- function before this migration fails loud too (500 on every grant: no issuer_grant with p_days).
 --
--- Rollback: the v0.8.0 function needs the old schema back first, in a new migration: the table requests and
--- issuer_request, issuer_approve, issuer_pending as 20261128215654_issuer.sql has them, issuer_grant with p_request_id
--- as 20261130120000_issuer_live_pass_cap.sql has it, issuer_member_remove(uuid, uuid) as
+-- Rollback: the v0.8.0 function needs its functions back first, in a new migration (the table `requests` is still
+-- there): issuer_request, issuer_approve, issuer_pending as 20261128215654_issuer.sql has them, issuer_grant with
+-- p_request_id as 20261130120000_issuer_live_pass_cap.sql has it, issuer_member_remove(uuid, uuid) as
 -- 20261201120000_issuer_lab_members.sql has it. The new columns, the index and the new functions may stay: the old
 -- function names the columns it reads and never calls the new functions. Then deploy the v0.8.0 function. A pass the
 -- new function granted keeps working either way.
@@ -50,7 +53,8 @@ drop function public.issuer_request(uuid, text, text[], text[], integer, text);
 drop function public.issuer_approve(uuid, uuid);
 drop function public.issuer_pending();
 drop function public.issuer_grant(uuid, uuid, text, text, text, jsonb, text[], bigint, text);
-drop table public.requests;
+-- Kept, unused: its rows are the history of the approvals, and a DROP TABLE waits for the owner's own yes.
+comment on table public.requests is 'unused since v0.9.0 (approvals removed); dropped in a later release';
 -- Replaced below by issuer_member_remove(uuid, uuid, text) and issuer_revoke_member: no overload stays to choose from.
 drop function public.issuer_member_remove(uuid, uuid);
 

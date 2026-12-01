@@ -65,6 +65,17 @@ test("issuer_import takes an exp at most as far ahead as POST /import does", () 
   assert.equal(sqlNumber(values[0]), IMPORT_EXP_AHEAD_S);
 });
 
+test("the approvals' functions are dropped and the table requests is kept, unused: no DROP TABLE without the owner", () => {
+  assert.doesNotMatch(RULES_ONLY_SQL, /^\s*drop table/im);
+  for (const name of ["issuer_request", "issuer_approve", "issuer_pending"]) {
+    assert.match(RULES_ONLY_SQL, new RegExp(`^drop function public\\.${name}\\(`, "m"), name);
+  }
+  assert.match(
+    RULES_ONLY_SQL,
+    /^comment on table public\.requests is 'unused since v0\.9\.0 \(approvals removed\); dropped in a later release';$/m,
+  );
+});
+
 test("issuer_upsert_device and issuer_add_device register at most MAX_DEVICES, the most one pass names", () => {
   const values = sqlConstants(RULES_ONLY_SQL, "c_max_devices");
   assert.equal(values.length, 2, "c_max_devices is declared in issuer_upsert_device and in issuer_add_device");

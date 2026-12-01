@@ -9,7 +9,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(50);
+select plan(52);
 
 -- ---- a clean slate in this transaction: the scenarios count every listed revoked pass of the database
 
@@ -72,7 +72,12 @@ insert into public.devices (name, node_key) values ('jetson', pg_temp.key('jetso
 
 -- ---- 1. the approval path is gone (finding 4)
 
-select hasnt_table('public', 'requests', 'the table requests is dropped');
+select has_table('public', 'requests', 'the table requests stays, its rows being history');
+select is(obj_description('public.requests'::regclass, 'pg_class'),
+          'unused since v0.9.0 (approvals removed); dropped in a later release', 'and says it is unused');
+select is((select count(*)::integer from pg_proc as p join pg_namespace as n on n.oid = p.pronamespace
+            where n.nspname = 'public' and p.prosrc ~* '\mrequests\M'), 0,
+          'no function of the issuer reads or writes requests');
 select hasnt_function('public', 'issuer_request', 'issuer_request is dropped');
 select hasnt_function('public', 'issuer_approve', 'issuer_approve is dropped');
 select hasnt_function('public', 'issuer_pending', 'issuer_pending is dropped');

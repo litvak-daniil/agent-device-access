@@ -185,7 +185,7 @@ The issuer is the owner's own Supabase project; nothing goes to the authors of t
    expiry, when it was issued and revoked, how it was granted, and the member's email at the grant, so that `member
    remove` finds the passes of a user deleted in the dashboard) and one row per step (`audit`: who, when, what was
    granted, refused, revoked or added; a refusal row keeps the refusal's text). Until 2026-12-01 the table `requests`
-   kept their requests outside the rule; the migration of that date drops it.
+   kept their requests outside the rule; it is kept as it was, unused, and a later release drops it.
 3. Not kept, because it never reaches the issuer: the member's private key, and the commands run on devices with
    their output (they travel encrypted between the member's machine and the device).
 4. Only the owner reads these rows (the project's dashboard) and the function `issuer`; the tables have row level

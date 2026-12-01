@@ -5,8 +5,8 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 ## Unreleased
 
 1. Passes from the issuer come only by the member's current rule: the approvals are gone. `device-access approve`,
-   `GET /requests`, `POST /approve` and the table `requests` are removed (an approval never expired, and it outlived a
-   member remove and a narrowed rule). A request outside the rule exits 1 with the issuer's 403, which names what is
+   `GET /requests`, `POST /approve` and their SQL functions are removed (an approval never expired, and it outlived a
+   member remove and a narrowed rule); the table `requests` stays, unused, as history, until a later release drops it. A request outside the rule exits 1 with the issuer's 403, which names what is
    outside and the `member add <your email> --devices .. --kinds .. --days ..` that would widen the rule. `request`
    stays, for a pass by the rule now: for an agent name of its own (`--agent`) or narrower than the rule.
 2. `member remove` deletes the rule and the devices the member added first, whatever the owner record holds, so no new

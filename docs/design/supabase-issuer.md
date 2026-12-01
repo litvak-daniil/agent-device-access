@@ -99,7 +99,8 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 1. `devices(name pk, node_key, updated_at)`.
 2. `rules(user_id pk → auth.users, sub unique ^[A-Za-z0-9-]{1,40}$, devices[] (names, or `{*}` since §3.11), kinds[],
    max_days 1..30, note, may_add_devices (§3.11))`; `devices` also has `added_by` (§3.11).
-3. `requests`: dropped by §3.12 (it held the requests outside a rule that waited for an approval).
+3. `requests`: unused since §3.12 (it held the requests outside a rule that waited for an approval); kept with its rows
+   as history, dropped in a later release once the owner agrees.
 4. `passes(jti pk, user_id, sub, sender_key, hosts jsonb, kinds[], exp, issued_at, revoked_at, revoked_by)`; since
    §3.12 also `via` (`owner`, `rule`, `approval` before §3.12) and `email` (the holder's, lowercase, at the grant).
 5. `owner_record(id = 1, rev_seq, timestamp_us)`.
@@ -260,8 +261,9 @@ wider than a narrowed rule. Binding since migration `20261201200000_issuer_rules
    [--no-add]", the whole rule widened (member add writes every field it is given or its default); without a rule a
    403 naming `member add`. The email is written as a placeholder: a refusal's text reaches the function's log line,
    which names no email. A device the rule does not name gets the same answer whether it is registered or not, so a
-   member learns nothing of other devices. The table `requests`, `issuer_request`, `issuer_approve`,
-   `issuer_pending`, the routes `/requests` and `/approve` and the CLI's `approve` are gone. `request` stays: a pass
+   member learns nothing of other devices. `issuer_request`, `issuer_approve`, `issuer_pending`, the routes
+   `/requests` and `/approve` and the CLI's `approve` are gone; the table `requests` stays, unused, its rows as history
+   (a DROP TABLE waits for the owner's own yes; a later release drops it). `request` stays: a pass
    by the rule now, for an agent name (a key of its own, `<sub>_<agent>` on the devices, revoked apart) or narrower
    than the rule (`--kinds info`); `info` and `exec` alone never give either.
 2. **The grant reads the rule again.** `issuer_grant(p_user_id, p_email, p_jti, p_sub, p_sender_key, p_hosts,
