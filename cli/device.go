@@ -10,11 +10,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The device's commands (Linux with systemd, macOS, Windows; as root or Administrator). None of them opens the owner's
-// store, the board or the issuer: a device has none of them configured, and e holds only the output.
-
-// runNode reads `run [--env-file PATH]`: launchd and the Windows service manager give the file, systemd sets the
-// environment itself.
+// launchd and the Windows service manager give the --env-file; systemd sets the environment itself.
 func runNode(_ *env, args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -26,9 +22,7 @@ func runNode(_ *env, args []string) error {
 	return nil
 }
 
-// runJoin reads `join [<invite>|<code>|-] [--gateways URL,..]`. Without the invite or the code it is read from stdin,
-// asked for when stdin is a terminal, so that the short code never stands in the process's arguments (readable by
-// every local user in /proc/<pid>/cmdline); "-" reads it from stdin without asking.
+// Without an argument the invite is read from stdin, so the short code never stands in /proc/<pid>/cmdline.
 func runJoin(e *env, args []string) error {
 	invite, gatewayList, err := parseJoin(args)
 	if err != nil {
@@ -46,8 +40,6 @@ func runJoin(e *env, args []string) error {
 	return node.Join(invite, codeGateways)
 }
 
-// parseJoin splits the arguments of join into the invite or code ("" when none is given, "-" for stdin) and the
-// value of --gateways. "-" is not a flag.
 func parseJoin(args []string) (invite, gateways string, err error) {
 	if len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) {
 		invite, args = args[0], args[1:]
@@ -61,7 +53,6 @@ func parseJoin(args []string) (invite, gateways string, err error) {
 	return invite, *list, nil
 }
 
-// inviteFromStdin asks for the code when stdin is a terminal; otherwise it returns "-", which node.Join reads from stdin.
 func inviteFromStdin(out *output) (string, error) {
 	if !stdinIsTerminal() {
 		return "-", nil
@@ -84,9 +75,7 @@ func runUninstall(_ *env, args []string) error {
 	return node.Uninstall(purge)
 }
 
-// runUpgrade reads `upgrade --binary PATH [--wait 2m] [--detach]` and `upgrade --rollback [--wait 2m] [--detach]`.
-// It exits 0 when the new install runs, 1 when it rolled back (or failed before it changed anything), and 2 when
-// the install that ran before did not come back either.
+// Exit 0: the new install runs; 1: it rolled back or failed before any change; 2: the old install did not come back.
 func runUpgrade(e *env, args []string) error {
 	flags := flag.NewFlagSet("upgrade", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)

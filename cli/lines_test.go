@@ -15,8 +15,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// TestTheReleaseNamesOneBinaryPerOSAndArch: the file names add downloads are the release's (release.yml builds them),
-// and each OS's archs start with the one the two short lines download by default.
 func TestTheReleaseNamesOneBinaryPerOSAndArch(t *testing.T) {
 	var names []string
 	for _, d := range deviceOSes {
@@ -41,7 +39,6 @@ func TestTheReleaseNamesOneBinaryPerOSAndArch(t *testing.T) {
 	}
 }
 
-// The downloads and the invite of the golden lines below.
 var (
 	goldenOne  = []download{{url: "https://dl.example/device-access", sha256: strings.Repeat("ab", 32)}}
 	goldenBlob = "eyJ2IjozfQ.c2ln"
@@ -63,8 +60,6 @@ func goldenRelease(t *testing.T, osName string) []download {
 	return downloads
 }
 
-// TestTheOneLineOfEachOS: the lines add prints, whole. A single download (--download-url or --arch) is taken whatever
-// the arch; the release's binaries are picked by `uname -m` or %PROCESSOR_ARCHITECTURE%, each with its own sha256.
 func TestTheOneLineOfEachOS(t *testing.T) {
 	const release = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-"
 	ones, twos, threes, fours := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)
@@ -115,8 +110,6 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 	}
 }
 
-// handlerTransport answers every request with handler, with no network: the release's https://github.com URLs land
-// on the test's release.
 type handlerTransport struct{ handler http.Handler }
 
 func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -125,8 +118,6 @@ func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return recorder.Result(), nil
 }
 
-// fakeGitHubRelease serves <file>.sha256 of every binary of the release but the missing ones, each sha256 being the
-// file's name repeated to 64 hex digits by sumOf, through a 302 to the asset host as GitHub does.
 func fakeGitHubRelease(t *testing.T, missing ...string) {
 	t.Helper()
 	before := checksumTransport
@@ -148,9 +139,6 @@ func fakeGitHubRelease(t *testing.T, missing ...string) {
 
 func sumOf(name string) string { return fmt.Sprintf("%x", []byte(name+strings.Repeat("-", 32)))[:64] }
 
-// TestAddPrintsTheLinesForTheDevicesOS: without --arch or --download-url, add reads the sha256 of every binary of the
-// release for --os and prints the one line that picks among them, then the two short lines of the OS for its first
-// arch; the device joins and add exits 0.
 func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
 	for _, c := range []struct {
 		os, head, tail, paste, short string
@@ -201,9 +189,6 @@ func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
 	}
 }
 
-// TestAddWithoutEveryReleaseSha256PrintsOnlyTheShortLines: when the release lacks the sha256 of one of the OS's
-// binaries, there is no one line (it would pick a binary it cannot check); add names the file and goes on with the
-// two short lines.
 func TestAddWithoutEveryReleaseSha256PrintsOnlyTheShortLines(t *testing.T) {
 	fakeGitHubRelease(t, "device-access-linux-armv6")
 	code, lines, stderr := addAndJoin(t, "--wait", "1m")
@@ -215,8 +200,6 @@ func TestAddWithoutEveryReleaseSha256PrintsOnlyTheShortLines(t *testing.T) {
 	}
 }
 
-// TestAddWithArchTakesOneBinaryOfTheRelease: --arch names one binary, whose sha256 the line checks whatever the
-// device's arch; --sha256 goes with it or with --download-url only.
 func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 	fakeGitHubRelease(t)
 	code, lines, stderr := addAndJoin(t, "--os", "windows", "--arch", "arm64", "--wait", "1m")
@@ -243,11 +226,7 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 	}
 }
 
-// fakeJoinEnv names the file where the test binary, run as the device's binary by the one line, writes its arguments
-// and its stdin; fakeJoin is that run. It takes what join takes: Windows PowerShell 5.1 pipes the invite with a byte
-// order mark before it and CRLF after it, and join drops whitespace and U+FEFF at both ends (node/install.go,
-// trimPasted, the same rule as here). It exits 0 only for `join -` with exactly goldenBlob left after that, and 5
-// otherwise, so that the line fails as it would with the real join.
+// fakeJoinEnv makes the test binary play the device's join: exit 0 only for join - with goldenBlob on stdin, else 5.
 const fakeJoinEnv = "DEVICE_ACCESS_TEST_FAKE_JOIN"
 
 func fakeJoin(out string) int {
@@ -265,9 +244,6 @@ func fakeJoin(out string) int {
 	return 0
 }
 
-// TestJoinTakesTheCodeAsAnArgumentOrFromStdin: join with no invite or code reads it from stdin (parseJoin returns
-// "" for it), so that the short lines need no code in the arguments, where every local user reads it; the argument
-// and "-" work as before, and anything else after them is a usage error.
 func TestJoinTakesTheCodeAsAnArgumentOrFromStdin(t *testing.T) {
 	gateways := strings.Join(wire.PublicGateways, ",")
 	for _, c := range []struct {
@@ -290,7 +266,6 @@ func TestJoinTakesTheCodeAsAnArgumentOrFromStdin(t *testing.T) {
 	}
 }
 
-// TestJoinReadsAPipedCodeFromStdin: a stdin that is a pipe is not asked for the code: join reads it as "-" does.
 func TestJoinReadsAPipedCodeFromStdin(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {

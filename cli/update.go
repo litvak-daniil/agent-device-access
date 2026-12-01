@@ -14,27 +14,18 @@ import (
 	"github.com/litvak-daniil/agent-device-access/node"
 )
 
-// update and rollback: the user's side of an upgrade on a device (node/upgrade.go is the device's). Both use only the
-// orders info and exec, which every node answers, the node of 16b7710 too: info says the device's OS, arch and node
-// version; one exec order downloads the binary, checks its sha256 and runs its `upgrade --binary <it> --detach`, which
-// starts the upgrade outside the node's service and returns at once; then exec orders read the upgrade's status.json
-// until it says how the upgrade ended, and info confirms the version. On a rollback, or when the wait runs out, the
-// device's upgrade log is printed, read with cat (type on Windows), which works whichever node runs by then.
+// update and rollback use only the orders info and exec, which every node answers, an old one too.
 
 const (
 	updateDefaultWait = 5 * time.Minute
-	// updatePollEvery spaces the orders that read the status: a few events a minute, well under what a relay takes
-	// from one address (docs/reference.md, "Known limits" 4).
-	updatePollEvery = 10 * time.Second
-	// updateStartTimeoutS bounds the exec order that downloads the binary and starts the upgrade.
+	// A few events a minute, well under what a relay takes from one address (docs/reference.md, "Known limits").
+	updatePollEvery     = 10 * time.Second
 	updateStartTimeoutS = 300
-	// updateReadTimeoutS bounds the exec orders that read the status and the log, and the one that starts a rollback.
-	updateReadTimeoutS = 20
-	updateLogLines     = 40
+	updateReadTimeoutS  = 20
+	updateLogLines      = 40
 )
 
-// releaseTagShape is a tag of this repository's releases: v0.7.0, or with a suffix such as v0.8.0-rc1. It goes into a
-// URL inside single quotes, so it holds nothing a shell reads there.
+// releaseTagShape goes into a URL inside single quotes, so it holds nothing a shell reads there.
 var releaseTagShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 func runUpdate(e *env, args []string) error {
@@ -68,14 +59,12 @@ func runRollback(e *env, args []string) error {
 	return u.rollback()
 }
 
-// updateTarget is the binary update installs: a release's, by its tag, or one the user names with its sha256.
 type updateTarget struct {
-	version     string // the release's tag; "" with a download URL, whose binary says its version on the device
+	version     string // "" with a download URL
 	downloadURL string
 	sha256      string
 }
 
-// newUpdateTarget reads --version, or --download-url with --sha256; neither is this binary's release.
 func newUpdateTarget(version, url, sum string) (updateTarget, error) {
 	if url == "" && sum == "" {
 		if version == "" {
@@ -101,22 +90,17 @@ func newUpdateTarget(version, url, sum string) (updateTarget, error) {
 	return updateTarget{downloadURL: url, sha256: sum}, nil
 }
 
-// deviceOrders are the two orders update and rollback send: through the channel (channelOrders), or to a fake device
-// in the tests.
 type deviceOrders interface {
 	info() (deviceFacts, error)
-	// exec runs the line in the device's shell; an error when the order got no answer or the device refused it.
 	exec(line string, timeoutS int) (output string, exitCode int, err error)
 }
 
-// deviceFacts is what update reads of the device's info (node/info.go).
 type deviceFacts struct {
 	OS          string  `json:"os"`
 	Arch        *string `json:"arch"`
 	NodeVersion string  `json:"node_version"`
 }
 
-// channelOrders sends the orders through the channel with the user's pass, as info and exec do.
 type channelOrders struct {
 	e      *env
 	sender string
@@ -150,16 +134,14 @@ func (c channelOrders) exec(line string, timeoutS int) (string, int, error) {
 	return answer.Output, *answer.ExitCode, nil
 }
 
-// updater sends one device the orders of update or rollback and waits for the outcome.
 type updater struct {
 	device string
 	orders deviceOrders
-	wait   time.Duration // for the outcome, from the order that started the upgrade
-	every  time.Duration // between two reads of the status
+	wait   time.Duration
+	every  time.Duration
 	out    *output
 }
 
-// onDevice is the device's OS as the release names it, and the paths of its install.
 type onDevice struct {
 	os    deviceOS
 	files node.DeviceFiles
@@ -217,7 +199,6 @@ func (u updater) rollback() error {
 	return u.waitForOutcome(on, "")
 }
 
-// start sends the exec order that starts the upgrade, and says what the device printed.
 func (u updater) start(line string, timeoutS int) error {
 	output, code, err := u.orders.exec(line, timeoutS)
 	if text := strings.TrimSpace(output); text != "" {
@@ -232,9 +213,6 @@ func (u updater) start(line string, timeoutS int) error {
 	return nil
 }
 
-// waitForOutcome reads the upgrade's status on the device until it says how the upgrade ended; on ok it waits until
-// info says the version the device installed. want is the release tag update asked for, "" when the device's status
-// says the version (a download URL, a rollback).
 func (u updater) waitForOutcome(on onDevice, want string) error {
 	said := ""
 	for deadline := time.Now().Add(u.wait); ; time.Sleep(u.every) {
@@ -267,8 +245,6 @@ func (u updater) waitForOutcome(on onDevice, want string) error {
 	}
 }
 
-// confirmOK checks that an upgrade that says ok installed what was asked for and that info on the device says the
-// same version; done is false, and said is what info said instead, while it does not yet.
 func (u updater) confirmOK(status node.UpgradeStatus, want string) (done bool, said string, err error) {
 	if want != "" && status.To != want {
 		return false, "", fmt.Errorf("%s installed node %s, which is not %s: the release's binary says another version", u.device, status.To, want)
@@ -314,7 +290,6 @@ func describeInfo(facts deviceFacts, err error) string {
 	return "node " + facts.NodeVersion
 }
 
-// showLog prints the last lines of the device's upgrade log.
 func (u updater) showLog(on onDevice) {
 	output, code, err := u.orders.exec(readScript(on.os.name, on.files.Log), updateReadTimeoutS)
 	if err != nil || code != 0 {
@@ -329,7 +304,6 @@ func (u updater) showLog(on onDevice) {
 	}
 }
 
-// deviceOSOf is the release's OS of a device whose info says os: Go's name (darwin), or add's (macos).
 func deviceOSOf(goos string) (deviceOS, error) {
 	for _, d := range deviceOSes {
 		if goos == d.goos || goos == d.name {
@@ -339,8 +313,7 @@ func deviceOSOf(goos string) (deviceOS, error) {
 	return deviceOS{}, fmt.Errorf("the device runs %q, an OS the release has no binary for", goos)
 }
 
-// releaseBinaryOf is the release's OS and arch of the binary for the device: its info's arch is what uname -m,
-// %PROCESSOR_ARCHITECTURE% or Go calls it (aarch64 and arm64, x86_64 and amd64 are one arch each).
+// uname -m, %PROCESSOR_ARCHITECTURE% and Go name an arch differently: aarch64 is arm64, x86_64 is amd64.
 func releaseBinaryOf(facts deviceFacts) (deviceOS, string, error) {
 	d, err := deviceOSOf(facts.OS)
 	if err != nil {
@@ -359,11 +332,8 @@ func releaseBinaryOf(facts deviceFacts) (deviceOS, string, error) {
 	return d, "", fmt.Errorf("the release has no %s binary for the arch %q, only for %s", d.name, machine, strings.Join(d.archNames(), ", "))
 }
 
-// startScript is the shell line of the exec order that starts an upgrade. It downloads the binary to a new temp file
-// (mktemp: 0600 and root's; on Windows a random name in SYSTEM's %TEMP%), checks its sha256 before anything runs it,
-// and runs its `upgrade --binary <the file> --detach`, which returns at once. The download stays in the temp
-// directory. The URL sits in single quotes and holds nothing a shell reads differently there (downloadURL); on
-// Windows the line is cmd.exe's (exec_windows.go), which hands PowerShell the script in double quotes, holding none.
+// The binary goes to a new mktemp file (0600, root's) and its sha256 is checked before anything runs it. The URL
+// sits in single quotes and holds nothing a shell reads there; cmd.exe hands PowerShell the script in double quotes.
 func startScript(osName, url, sum string) string {
 	if osName == "windows" {
 		script := "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
@@ -382,9 +352,7 @@ func startScript(osName, url, sum string) string {
 		`else echo "device-access: the download of %s does not match its sha256" >&2; rm -f "$f"; false; fi`, url, sum, checker, url)
 }
 
-// rollbackScript runs the installed binary's `upgrade --rollback --detach`. On Linux, after a rollback to the layout
-// of 16b7710, there is no installed binary of this layout, and the one of 16b7710 has no upgrade: then it runs the
-// copy the last upgrade ran from, which no restore touches. Windows has no earlier layout.
+// After a rollback to the older Linux layout no installed binary has upgrade: then it runs the last upgrade's copy.
 func rollbackScript(osName string, files node.DeviceFiles) string {
 	if osName == "windows" {
 		return `"` + files.Binary + `" upgrade --rollback --detach`
@@ -392,7 +360,7 @@ func rollbackScript(osName string, files node.DeviceFiles) string {
 	return fmt.Sprintf(`b='%s'; [ -x "$b" ] || b='%s'; "$b" upgrade --rollback --detach`, files.Binary, files.Supervisor)
 }
 
-// readScript prints a file of the upgrade with the shell's own command, which needs no device-access binary.
+// readScript uses the shell's own command, which works whichever node runs by then.
 func readScript(osName, path string) string {
 	if osName == "windows" {
 		return `type "` + path + `"`

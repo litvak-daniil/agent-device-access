@@ -10,8 +10,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/node"
 )
 
-// TestTheDevicesArchPicksTheReleaseBinary: info names the arch as uname -m, %PROCESSOR_ARCHITECTURE% or Go does, and
-// the OS as Go does (or as add's --os); each names one binary of the release.
 func TestTheDevicesArchPicksTheReleaseBinary(t *testing.T) {
 	for _, c := range []struct{ os, arch, asset string }{
 		{"linux", "aarch64", "device-access-linux-arm64"}, {"linux", "arm64", "device-access-linux-arm64"},
@@ -43,8 +41,6 @@ func TestTheDevicesArchPicksTheReleaseBinary(t *testing.T) {
 	}
 }
 
-// TestTheUpdateLinesOfEachOS: the exec orders, whole. The download goes to a new temp file and runs only when its
-// sha256 matches; the installed binary rolls back; the status and the log are read with the shell's own command.
 func TestTheUpdateLinesOfEachOS(t *testing.T) {
 	const url, sum = "https://dl.example/device-access", "abababababababababababababababababababababababababababababababab"
 	for _, c := range []struct{ os, want string }{
@@ -81,16 +77,14 @@ func TestTheUpdateLinesOfEachOS(t *testing.T) {
 	}
 }
 
-// upgradingDevice answers update's and rollback's orders: info with its OS and arch and the next of versions, the start
-// with startCode, each read of the status with the next of statuses ("" for an order that got no answer, as while
-// the node restarts), the log with log. The last version and the last status repeat.
+// upgradingDevice: a status "" is an order that got no answer, as while the node restarts; the last of each repeats.
 type upgradingDevice struct {
 	os, arch  string
 	versions  []string
 	startCode int
 	statuses  []string
 	log       string
-	lines     []string // every exec line, in order
+	lines     []string
 }
 
 func (f *upgradingDevice) info() (deviceFacts, error) {
@@ -113,7 +107,6 @@ func (f *upgradingDevice) exec(line string, _ int) (string, int, error) {
 	return "", 127, nil
 }
 
-// fakeFiles are the files of an install on the OS.
 func fakeFiles(t *testing.T, goos string) node.DeviceFiles {
 	t.Helper()
 	files, err := node.DeviceFilesOf(goos)
@@ -136,15 +129,11 @@ func testUpdater(device deviceOrders) (updater, *bytes.Buffer) {
 	return updater{device: "jetson-1", orders: device, wait: 5 * time.Second, every: 0, out: &output{stdout: &bytes.Buffer{}, stderr: &stderr}}, &stderr
 }
 
-// The statuses of an upgrade to this binary's release, the default target of update.
 var (
 	runningStatus = strings.ReplaceAll(`{"status":"running","action":"upgrade","from":"","to":"TAG","started":"2026-12-01T10:00:00Z"}`, "TAG", ReleaseTag)
 	okStatus      = strings.ReplaceAll(`{"status":"ok","action":"upgrade","from":"16b7710","to":"TAG","started":"2026-12-01T10:00:00Z","finished":"2026-12-01T10:01:00Z","detail":"node TAG runs"}`, "TAG", ReleaseTag)
 )
 
-// TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK: the node of 16b7710 on an aarch64 Jetson gets the release's arm64
-// binary with the sha256 the release serves; update reads the status through the node's restart (no answer, then
-// running, then ok) and ends when info says the new version.
 func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	fakeGitHubRelease(t)
 	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710", ReleaseTag}, statuses: []string{runningStatus, "", runningStatus, okStatus}}
@@ -177,8 +166,6 @@ func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	}
 }
 
-// TestUpdateSaysRolledBackWithTheDevicesLog: when the device rolled back, update fails saying so, after the last lines
-// of the device's upgrade log.
 func TestUpdateSaysRolledBackWithTheDevicesLog(t *testing.T) {
 	rolledBack := `{"status":"rolled-back","action":"upgrade","from":"16b7710","to":"broken","detail":"the upgrade to broken did not take; node 16b7710 runs again"}`
 	logLines := make([]string, 0, 50)
@@ -199,7 +186,6 @@ func TestUpdateSaysRolledBackWithTheDevicesLog(t *testing.T) {
 	}
 }
 
-// TestUpdateEndsWhenTheWaitRunsOut: a status that stays running ends update after --wait, with the device's log.
 func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710"}, statuses: []string{runningStatus}, log: "the last line\n"}
 	u, stderr := testUpdater(device)
@@ -213,8 +199,6 @@ func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 	}
 }
 
-// TestUpdateRefusesAReleaseBinaryOfAnotherVersion: a release binary whose version is not its tag is a failure, even
-// when the device took it.
 func TestUpdateRefusesAReleaseBinaryOfAnotherVersion(t *testing.T) {
 	fakeGitHubRelease(t)
 	other := strings.ReplaceAll(okStatus, `"to":"`+ReleaseTag+`"`, `"to":"v0.0.1-other"`)
@@ -226,8 +210,6 @@ func TestUpdateRefusesAReleaseBinaryOfAnotherVersion(t *testing.T) {
 	}
 }
 
-// TestUpdateStopsWhenTheDeviceDidNotStartIt: a start order that exits non-zero (a sha256 that does not match, an
-// upgrade running already) ends update at once.
 func TestUpdateStopsWhenTheDeviceDidNotStartIt(t *testing.T) {
 	device := &upgradingDevice{os: "darwin", arch: "arm64", versions: []string{"v0.7.0"}, startCode: 1, statuses: []string{okStatus}}
 	u, _ := testUpdater(device)
@@ -240,8 +222,6 @@ func TestUpdateStopsWhenTheDeviceDidNotStartIt(t *testing.T) {
 	}
 }
 
-// TestRollbackRunsTheInstalledBinary: on Windows the installed binary's upgrade --rollback, the status read with
-// type, and the end when info says the version the status names.
 func TestRollbackRunsTheInstalledBinary(t *testing.T) {
 	rolled := `{"status":"ok","action":"rollback","from":"v0.8.0","to":"v0.7.0","detail":"node v0.7.0 runs"}`
 	device := &upgradingDevice{os: "windows", arch: "AMD64", versions: []string{"v0.8.0", "v0.8.0", "v0.7.0"}, statuses: []string{rolled}}
@@ -262,7 +242,6 @@ func TestRollbackRunsTheInstalledBinary(t *testing.T) {
 	}
 }
 
-// TestUpdatesFlags: --version or --download-url with --sha256; the device's upgrade takes --binary or --rollback.
 func TestUpdatesFlags(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv(issuerEnv, "")

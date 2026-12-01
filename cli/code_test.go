@@ -11,9 +11,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/shortcode"
 )
 
-// TestWatchCodeFailsWhenNoGatewayAnswers: the guard against someone else's write under the code reads the code's
-// record back; when no gateway answers the read (here every one says 500) the guard cannot tell, and add stops
-// saying so, as the issuer's count of an answer does, instead of waiting on unguarded.
 func TestWatchCodeFailsWhenNoGatewayAnswers(t *testing.T) {
 	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "down", http.StatusInternalServerError)
@@ -31,7 +28,6 @@ func TestWatchCodeFailsWhenNoGatewayAnswers(t *testing.T) {
 	}
 }
 
-// TestWatchCodeAcceptsAGatewayThatHoldsNoRecord: a 404 is an answer, as in the board's reads: add waits on.
 func TestWatchCodeAcceptsAGatewayThatHoldsNoRecord(t *testing.T) {
 	empty := httptest.NewServer(http.NotFoundHandler())
 	defer empty.Close()

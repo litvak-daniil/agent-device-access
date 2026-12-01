@@ -12,14 +12,11 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// A member is a user the owner added with a rule (docs/design/supabase-issuer.md §3.11): the issuer's rules table is
-// the list of members. The owner adds one per person from his terminal; the member signs in with Google under that
-// email and gets passes by the rule without asking.
+// A member is a user the owner added with a rule; the member signs in with Google and gets passes by the rule.
 
-// allDevices is a rule's or a request's devices ["*"]: every device of the owner, present and future.
+// allDevices covers every device of the owner, present and future.
 const allDevices = "*"
 
-// ruleAnswer is a rule as the issuer answers it (GET /me, GET /members, POST /member-add).
 type ruleAnswer struct {
 	Sub           string   `json:"sub"`
 	Devices       []string `json:"devices"`
@@ -28,14 +25,12 @@ type ruleAnswer struct {
 	MayAddDevices bool     `json:"may_add_devices"`
 }
 
-// covers: the rule names the device, or every device.
 func (r ruleAnswer) covers(device string) bool {
 	return isAllDevices(r.Devices) || slices.Contains(r.Devices, device)
 }
 
 func isAllDevices(devices []string) bool { return len(devices) == 1 && devices[0] == allDevices }
 
-// devicesText is a rule's devices as the commands print them.
 func devicesText(devices []string) string {
 	if isAllDevices(devices) {
 		return "all"
@@ -43,7 +38,6 @@ func devicesText(devices []string) string {
 	return strings.Join(devices, ",")
 }
 
-// line is a member as member list and member add print it.
 func (r ruleAnswer) line(email string) string {
 	adds := "does not add devices"
 	if r.MayAddDevices {
@@ -53,15 +47,12 @@ func (r ruleAnswer) line(email string) string {
 		withoutControls(r.Sub), withoutControls(email), withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), r.MaxDays, adds)
 }
 
-// registeredDevice is a device the issuer holds: its name and the node key passes name.
 type registeredDevice struct {
 	Name    string `json:"name"`
 	NodeKey string `json:"node_key"`
 }
 
-// meAnswer is GET /me: the caller's email, whether he is the owner (ISSUER_ADMINS), his rule (nil without one), the
-// registered devices the rule covers now (the owner's too), every registered device for the owner only (AllDevices),
-// and the jtis of his passes that are neither revoked nor expired (Live; nil from a function deployed before it).
+// Live is nil from an issuer deployed before it; AllDevices is the owner's only.
 type meAnswer struct {
 	Email      string             `json:"email"`
 	Admin      bool               `json:"admin"`
@@ -71,7 +62,6 @@ type meAnswer struct {
 	Live       *[]string          `json:"live"`
 }
 
-// errNoMe: the issuer answered GET /me 404, a function deployed before the member flow (design §3.11.8).
 var errNoMe = errors.New("the issuer has no GET /me: its function was deployed before the member flow")
 
 func (c *issuer) me() (meAnswer, error) {
@@ -83,7 +73,6 @@ func (c *issuer) me() (meAnswer, error) {
 	return answer, err
 }
 
-// memberLine is status's line about the caller's membership, from GET /me.
 func memberLine(c *issuer) string {
 	loggedIn, err := c.loggedIn()
 	if err != nil {
@@ -113,7 +102,6 @@ func memberLine(c *issuer) string {
 		withoutControls(r.Sub), who, withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), r.MaxDays, adds, owner)
 }
 
-// memberBody is POST /member-add.
 type memberBody struct {
 	Email         string   `json:"email"`
 	Devices       []string `json:"devices"`
@@ -122,8 +110,7 @@ type memberBody struct {
 	MayAddDevices bool     `json:"may_add_devices"`
 }
 
-// memberAdded is the answer of POST /member-add, on 200 and, with Error, when the live passes the new rule no longer
-// covers were not revoked or not published (409, 502): the publication's fields (revokeAnswer) when some were revoked.
+// memberAdded is the answer on 200, and with Error on 409 and 502, when passes outside the new rule stayed live.
 type memberAdded struct {
 	ruleAnswer
 	revokeAnswer
@@ -137,9 +124,7 @@ type memberAdded struct {
 	} `json:"not_revoked"`
 }
 
-// memberRemoved is the answer of POST /member-remove, on 200 and, with Error, on the refusals after the rule was
-// deleted (409, 502): the publication's fields (revokeAnswer) when live passes were revoked, the member's, and the
-// owner's passes for the member's name, which member remove names and does not revoke.
+// memberRemoved is the answer on 200, and with Error on 409 and 502 after the rule was deleted.
 type memberRemoved struct {
 	revokeAnswer
 	Email          string   `json:"email"`
@@ -157,7 +142,6 @@ type memberRemoved struct {
 	} `json:"owner_passes"`
 }
 
-// runMember is the command member: add, list or remove (the owner, through the issuer).
 func runMember(e *env, args []string) error {
 	iss, out := e.iss, e.out
 	if len(args) == 0 {
@@ -247,8 +231,6 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 	return nil
 }
 
-// memberCall is POST of the member add or remove body: 200, and also 409 or 502 with the answer's fields (what was done
-// before the refusal); any other status is the issuer's error.
 func memberCall(iss *issuer, route string, body, answer any) (int, error) {
 	status, raw, err := iss.function(http.MethodPost, route, body)
 	if err != nil {
@@ -263,14 +245,12 @@ func memberCall(iss *issuer, route string, body, answer any) (int, error) {
 	return status, nil
 }
 
-// printResults prints what each gateway answered to the owner record, the issuer's text cleaned as errorText cleans it.
 func printResults(answer revokeAnswer, out *output) {
 	for _, result := range answer.Results {
 		out.print(fmt.Sprintf("%s  %s  %s", withoutControls(result.Gateway), withoutControls(fmt.Sprint(result.Status)), withoutControls(result.Detail)))
 	}
 }
 
-// stillLive names the passes the issuer could not revoke, each with its expiry, for an error: "" when none.
 func stillLive(passes []struct {
 	Jti string `json:"jti"`
 	Exp int64  `json:"exp"`
@@ -304,10 +284,7 @@ func memberList(iss *issuer, out *output) error {
 	return nil
 }
 
-// memberRemove deletes the member's rule and the devices they added, then revokes their live passes (design §3.12.4):
-// 200; 502 when the record was stored but not published, or the board could not be read; 409 when a newer record is
-// on the board or the passes do not fit the owner record now. The rule is deleted in every case the issuer answered.
-// The owner's own passes for the member's name are listed with the command that revokes each.
+// The rule is deleted in every case the issuer answered; the owner's own passes for the name are listed, not revoked.
 func memberRemove(iss *issuer, email string, out *output) error {
 	var answer memberRemoved
 	status, err := memberCall(iss, "/member-remove", map[string]string{"email": email}, &answer)

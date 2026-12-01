@@ -21,32 +21,22 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// login is OAuth 2.0 with PKCE (RFC 7636, S256) against the project's Supabase Auth, the browser coming back to a
-// redirect on the loopback (RFC 8252 §7.3). The authorize parameters are those of supabase-js `_getUrlForProvider`
-// (packages/core/auth-js/src/GoTrueClient.ts at f39eb72: provider, redirect_to, code_challenge,
-// code_challenge_method "s256") and of supabase/auth at 0725a1d internal/api/external.go
-// `GetExternalProviderRedirectURL` (reads exactly these; internal/models/flow_state.go takes "s256" or "plain").
+// login is OAuth 2.0 with PKCE (RFC 7636, S256) against Supabase Auth, redirecting to the loopback (RFC 8252 §7.3).
 const (
 	loginWait         = 5 * time.Minute
 	loginCallbackPath = "/callback"
-	// callbackQueue: the callbacks that may wait for the login at once; one more is answered 503 and changes nothing.
-	callbackQueue = 8
-	// maxStdinBytes bounds what the CLI reads from stdin: a bundle (`use -`) and the prompts' answers.
-	maxStdinBytes = 64 << 10
-	maxShownRunes = 300
+	callbackQueue     = 8
+	maxStdinBytes     = 64 << 10
+	maxShownRunes     = 300
 )
 
 var (
-	// loginPort is the fixed port of the redirect URL that the project's redirect allow list names (§3.2.5). Tests set
-	// 0, a free port; nothing else changes it.
-	loginPort = 53682
-	// openBrowser shows the URL in the user's browser; tests put a browser of their own here.
+	// The project's redirect allow list names this port; tests set 0.
+	loginPort      = 53682
 	openBrowser    = openInBrowser
 	loginProviders = map[string]bool{"google": true, "github": true}
 )
 
-// login opens the provider's login in the browser, waits for the redirect on 127.0.0.1, exchanges the code with this
-// process's verifier, asks the second factor (§3.8.4) and keeps the session in the store.
 func login(iss *issuer, provider string, p *prompt) error {
 	if !loginProviders[provider] {
 		return fmt.Errorf("--provider %q is not github or google", provider)
@@ -58,9 +48,7 @@ func login(iss *issuer, provider string, p *prompt) error {
 	return keepLogin(iss, session, p)
 }
 
-// oauthSession is the browser's part of the login: it ends with the session of the first code whose exchange works.
-// A callback that brings an error, or a code that Auth refuses, is said and the login keeps waiting, so that a web page
-// or a local process that reaches the loopback cannot end it (§3.8.6).
+// An error callback or a refused code does not end the login, so a page or process reaching the loopback cannot.
 func oauthSession(iss *issuer, provider string, out *output) (issuerSession, error) {
 	verifier, challenge, err := pkcePair()
 	if err != nil {
@@ -112,10 +100,6 @@ func oauthSession(iss *issuer, provider string, out *output) (issuerSession, err
 	}
 }
 
-// loginPassword signs in a user the owner created with an email and a password (§3.8.6): POST
-// /token?grant_type=password {email, password} (supabase/auth at 0725a1d internal/api/token.go PasswordGrantParams
-// {email, phone, password} and the "password" case of the grant switch; supabase-js GoTrueClient.ts at f39eb72
-// signInWithPassword posts {email, password} there), then the second factor as after the browser's login.
 func loginPassword(iss *issuer, email string, p *prompt) error {
 	if email == "" {
 		answer, err := p.line("email:")
@@ -145,7 +129,6 @@ func loginPassword(iss *issuer, email string, p *prompt) error {
 	return keepLogin(iss, session, p)
 }
 
-// keepLogin asks the second factor when the account has one, then keeps the session in the store.
 func keepLogin(iss *issuer, session issuerSession, p *prompt) error {
 	session, level, err := iss.secondFactor(session, p)
 	if err != nil {
@@ -162,8 +145,7 @@ func keepLogin(iss *issuer, session issuerSession, p *prompt) error {
 	return nil
 }
 
-// pkcePair is a code verifier of 43 characters from 32 random bytes and its challenge BASE64URL(SHA256(verifier))
-// (RFC 7636 §4.1, §4.2), as supabase/auth internal/security/pkce.go `VerifyPKCEChallenge` checks it.
+// pkcePair is a 43-character verifier and its S256 challenge (RFC 7636 §4.1, §4.2).
 func pkcePair() (string, string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
@@ -174,19 +156,12 @@ func pkcePair() (string, string, error) {
 	return verifier, wire.B64(sum[:]), nil
 }
 
-// callbackEvent is a request to the callback that carries something: a code, or the error Supabase Auth named, made
-// printable already.
 type callbackEvent struct {
 	code string
 	err  string
 }
 
-// callbackHandler answers only a request that carries a code (Supabase Auth adds ?code=<auth code>,
-// internal/api/verify.go `prepPKCERedirectURL`) and hands the code to the login. A request with
-// ?error=..&error_description=.. (internal/api/external.go `redirectErrors`) is refused with 400 and its text, made
-// printable, is handed on to be said; it ends nothing. No state parameter: a code is worth nothing without this
-// process's verifier, and RFC 9700 §2.1 says a client that ensured the server supports PKCE "MAY rely on the CSRF
-// protection provided by PKCE".
+// No state parameter: a code is worth nothing without this process's verifier (RFC 9700 §2.1).
 func callbackHandler(events chan<- callbackEvent) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+loginCallbackPath, func(w http.ResponseWriter, r *http.Request) {
@@ -217,8 +192,7 @@ func callbackHandler(events chan<- callbackEvent) http.Handler {
 	return mux
 }
 
-// prompt asks the person at the terminal on stderr and reads each answer as one line of stdin. golang.org/x/term is
-// not a dependency of this module, so nothing here turns the terminal's echo off; login --password says so.
+// golang.org/x/term is not a dependency, so nothing turns the terminal's echo off; login --password says so.
 type prompt struct {
 	in  *bufio.Reader
 	out *output
@@ -228,7 +202,6 @@ func newPrompt(out *output) *prompt {
 	return &prompt{in: bufio.NewReader(io.LimitReader(os.Stdin, maxStdinBytes)), out: out}
 }
 
-// line asks the question and returns the next line of stdin without its line end; stdin that ends first is an error.
 func (p *prompt) line(question string) (string, error) {
 	p.out.say("%s", question)
 	text, err := p.in.ReadString('\n')
@@ -244,16 +217,12 @@ func (p *prompt) line(question string) (string, error) {
 	return strings.TrimRight(text, "\r\n"), nil
 }
 
-// stdinIsTerminal: stdin is a character device, a terminal, not a pipe or a file.
 func stdinIsTerminal() bool {
 	info, err := os.Stdin.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-// printable is text from outside (the login's callback, an answer of Supabase Auth, the failure a renewal item keeps)
-// made safe to show on the terminal: control characters are removed, so an escape sequence cannot write to the screen
-// or the clipboard, and so are format characters, so a bidi override cannot reorder what is shown; it is cut at
-// maxShownRunes.
+// printable drops control characters (escape sequences) and format characters (bidi reordering), cut at maxShownRunes.
 func printable(text string) string {
 	shown := []rune(withoutControls(text))
 	if len(shown) > maxShownRunes {
@@ -262,9 +231,7 @@ func printable(text string) string {
 	return string(shown)
 }
 
-// withoutControls is text from outside with its control (Cc) and format (Cf) characters removed, at its full length:
-// for the issuer's and Auth's error texts and relayed gateway answers, which say which step failed and are bounded by
-// the issuer, so cutting them would hide the reason.
+// withoutControls keeps the full length: the issuer bounds these texts, and cutting them would hide the reason.
 func withoutControls(text string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
@@ -274,11 +241,8 @@ func withoutControls(text string) string {
 	}, text)
 }
 
-// openInBrowser hands the URL to the system's opener and does not wait for it: `open` on macOS; on Windows rundll32
-// with url.dll's FileProtocolHandler, which opens it in the default browser with no shell between, so the URL's & stay
-// as they are; `xdg-open` elsewhere, only in a desktop session (DISPLAY or WAYLAND_DISPLAY set): over ssh it would
-// find no browser, or start a text one in the terminal the login waits in. The URL holds only the code challenge,
-// which is public, so it may stand in a process's arguments.
+// On Windows rundll32 url.dll opens it with no shell between, so the URL's & stay; xdg-open only with a display, since
+// over ssh it would start a text browser in the login's terminal. The URL holds only the public code challenge.
 func openInBrowser(target string) error {
 	var cmd *exec.Cmd
 	switch {

@@ -9,10 +9,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// issuerMode is the owner key in the issuer (DEVICE_ACCESS_ISSUER set, docs/design/supabase-issuer.md §3): the issuer
-// signs the invites and passes, keeps the ledger of passes and the revocations, and publishes the owner record. The
-// local owner-key item is never read, and the passes and revocations items are never written; only import reads those
-// two, once, to hand them to the issuer.
+// issuerMode never reads the local owner key; only import reads the passes and revocations items, once.
 type issuerMode struct {
 	issuer *issuer
 	out    *output
@@ -22,7 +19,6 @@ func (m *issuerMode) init() error {
 	return fmt.Errorf("the owner key lives in the issuer (%s is set); init makes a local owner key only in the local mode", issuerEnv)
 }
 
-// ensureKey has nothing to make: the issuer holds the owner key.
 func (m *issuerMode) ensureKey() error { return nil }
 
 func (m *issuerMode) publicKey() (ed25519.PublicKey, error) { return m.issuer.ownerKey() }
@@ -31,8 +27,7 @@ func (m *issuerMode) signInvite(invite wire.Invite) (string, error) {
 	return m.issuer.signInvite(invite)
 }
 
-// registerDevice gives the issuer the pinned node key, which it puts in passes. It runs before add or enroll uses the
-// invite up, so that enroll can register the device again when this call fails.
+// It runs before the invite is used up, so that enroll can register the device again when this call fails.
 func (m *issuerMode) registerDevice(device, nodeKey string) error {
 	if err := m.issuer.registerDevice(device, nodeKey); err != nil {
 		return fmt.Errorf("%s is pinned (node key %s), but the issuer did not register it: %w; the invite is kept: run device-access enroll %s",
@@ -42,8 +37,6 @@ func (m *issuerMode) registerDevice(device, nodeKey string) error {
 	return nil
 }
 
-// signPass has the issuer sign the pass as the owner (POST /pass with "sub": an admin's pass, no rule applies); only
-// the sender's public key is sent. The issuer keeps the ledger of passes and finds the devices' keys.
 func (m *issuerMode) signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error) {
 	answer, err := m.issuer.requestPass(passRequest{SenderKey: wire.B64(sender.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Sub: user})
 	if err != nil {
@@ -59,13 +52,9 @@ func (m *issuerMode) signPass(user string, sender ed25519.PrivateKey, devices, k
 	return id.pass, id.token, nil
 }
 
-// revoke has the issuer revoke the pass (the owner any pass, a user his own) and publish the owner record, and prints
-// what each gateway answered.
 func (m *issuerMode) revoke(jti string) error {
 	status, answer, err := m.issuer.revoke(jti)
 	if status == http.StatusNotFound {
-		// The kept sign-in link sends revoke to its group's issuer: a pass of another group or of the local mode is not
-		// this issuer's.
 		return fmt.Errorf("%w; that is %s, which knows only the passes it granted or imported", err, m.issuer.identityText())
 	}
 	if err != nil {
@@ -82,10 +71,7 @@ func (m *issuerMode) revoke(jti string) error {
 	return nil
 }
 
-// importLedger sends this Mac's ledger to the issuer (POST /import, §3.8.5): the owner-record state and revoked passes
-// of the revocations item and the granted passes of the passes item, so that the issuer publishes above the Mac's
-// record and can revoke the Mac's passes. The owner key is never read. An exp is sent in whole seconds, rounded up: the
-// Python CLI of 16b7710 kept fractions, and a revoked pass then stays listed no shorter than the Mac listed it.
+// An exp is rounded up to whole seconds, so a revoked pass stays listed no shorter than the Mac listed it.
 func importLedger(iss *issuer, store Store, out *output) error {
 	passes, err := readJSON[map[string]float64](store, passesAccount)
 	if err != nil {
@@ -109,7 +95,7 @@ func importLedger(iss *issuer, store Store, out *output) error {
 	return nil
 }
 
-// wholeSeconds is {jti: exp} with each exp rounded up to whole seconds, never nil, so that it is sent as {}.
+// wholeSeconds is never nil, so that it is sent as {}.
 func wholeSeconds(exps map[string]float64) map[string]int64 {
 	whole := make(map[string]int64, len(exps))
 	for jti, exp := range exps {
@@ -118,8 +104,6 @@ func wholeSeconds(exps map[string]float64) map[string]int64 {
 	return whole
 }
 
-// removeDevice has the issuer take the device off its list (POST /device-remove): the owner any device, a member who may
-// add devices one he added.
 func (m *issuerMode) removeDevice(device string, _ bool) error {
 	var answer struct {
 		Removed string `json:"removed"`

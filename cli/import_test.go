@@ -16,14 +16,11 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey is §3.8.5: the body of POST /import is the revocations item's
-// rev_seq, timestamp_us and revoked, and the passes item, each exp in whole seconds rounded up; the owner key (a
-// directory here, which a read would fail on) is never read; the issuer's answer is printed.
 func TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	revokedJti, liveJti := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	// The exps as the Python CLI of 16b7710 kept them (store_test.go), and one as the Go CLI keeps them.
+	// One fractional exp, as the earlier Python CLI kept them.
 	if err := writeJSON(store, passesAccount, map[string]float64{revokedJti: 1795268000.25, liveJti: 1795300000}); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +47,6 @@ func TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey(t *testing.T) {
 	}
 }
 
-// TestImportOfAnEmptyLedgerFailsLoud: a store without passes and revocations is not the Mac's; nothing is sent, and the
-// maps of a body are {} when the items are missing.
 func TestImportOfAnEmptyLedgerFailsLoud(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -71,9 +66,6 @@ func TestImportOfAnEmptyLedgerFailsLoud(t *testing.T) {
 	}
 }
 
-// TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish is §3.8.2 on the Mac: the Mac's own record on the board lets
-// the next revoke go; a verified owner record newer than the Mac's state (the issuer's, after the move) stops the
-// revoke before anything is stored or published.
 func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -110,7 +102,7 @@ func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := ownerKey.Public().(ed25519.PublicKey)
-	f.publish(ownerKey, records.OwnerEntries(1, []string{strings.Repeat("f", 32)})) // the issuer's record, newer
+	f.publish(ownerKey, records.OwnerEntries(1, []string{strings.Repeat("f", 32)}))
 	foreign := f.gateway.Payload(pkarr.ZEncode(pub))
 	packet, err := pkarr.Open(pub, foreign)
 	if err != nil || packet.Timestamp <= before.TimestampUs {
@@ -132,7 +124,6 @@ func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 	if newest, _ := client.GetNewest(context.Background(), pub); newest == nil || newest.Timestamp != packet.Timestamp {
 		t.Fatal("the board's newest owner record is not the foreign one")
 	}
-	// The record left the board (a DHT item expires): the Mac verified it before, so it still does not write.
 	f.gateway.Forget()
 	if code, _, stderr := runMain("revoke", jtis[2]); code != 1 || !strings.Contains(stderr, want) {
 		t.Fatalf("revoke after the board forgot the foreign record: exit %d %s", code, stderr)
@@ -147,10 +138,6 @@ func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 	})
 }
 
-// TestALocalRevokeWithTheBoardDownStoresNothingSoItsRetryKeepsTheIssuersRevocations is §3.8.2 when no gateway answers
-// the read before the write: the issuer's newer record is on the board, which is down; the revoke stores and publishes
-// nothing, so the retry with the board up still compares the issuer's record with the Mac's last state and refuses,
-// and the issuer's revoked pass stays listed.
 func TestALocalRevokeWithTheBoardDownStoresNothingSoItsRetryKeepsTheIssuersRevocations(t *testing.T) {
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -186,7 +173,7 @@ func TestALocalRevokeWithTheBoardDownStoresNothingSoItsRetryKeepsTheIssuersRevoc
 	}
 	pub := ownerKey.Public().(ed25519.PublicKey)
 	issuerRevoked := strings.Repeat("e", 32)
-	f.publish(ownerKey, records.OwnerEntries(1, []string{issuerRevoked})) // the issuer's record after the move, newer
+	f.publish(ownerKey, records.OwnerEntries(1, []string{issuerRevoked}))
 	foreign := f.gateway.Payload(pkarr.ZEncode(pub))
 
 	f.gateway.Set(func(g *fakes.Gateway) { g.Down = true })

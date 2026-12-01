@@ -37,8 +37,7 @@ const (
 	testCreatedAt = "2026-11-28T10:00:00Z"
 )
 
-// The bodies of the contract (docs/design/supabase-issuer.md §3.3), as the fake decodes them: its own types, with
-// unknown fields refused, so that a wrong JSON name in the CLI fails here.
+// The contract's bodies as the fake decodes them, unknown fields refused, so a wrong JSON name in the CLI fails here.
 type (
 	contractPass struct {
 		SenderKey string   `json:"sender_key"`
@@ -109,18 +108,15 @@ const (
 	testPassword   = "correct horse battery staple"
 )
 
-// fakeJWT is an access token of the fake Supabase Auth: a JWT whose payload carries the aal claim; name tells one
-// token from another. The fake signs nothing: the CLI reads the claim without the signature, as supabase-js does.
+// fakeJWT signs nothing: the CLI reads the aal claim without the signature, as supabase-js does.
 func fakeJWT(name, aal string) string {
 	header := wire.B64([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	payload := wire.B64([]byte(fmt.Sprintf(`{"sub":%q,"aal":%q,"session_id":%q}`, testUserID, aal, name)))
 	return header + "." + payload + ".fake-signature-" + name
 }
 
-// fakeUUID is the n-th id of the fake Supabase Auth, in the shape of uuid.UUID.
 func fakeUUID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 
-// fakeFactor is a factor of the user, in the JSON of supabase/auth internal/models/factor.go.
 type fakeFactor struct {
 	ID           string `json:"id"`
 	Status       string `json:"status"`
@@ -128,9 +124,6 @@ type fakeFactor struct {
 	FactorType   string `json:"factor_type"`
 }
 
-// fakeIssuer is the issuer function and the Supabase Auth of the tests' own, on the loopback. It checks the headers
-// and the exact body of every call, signs passes and invites with a test owner key, and plays the device that joins
-// when it signs an invite.
 type fakeIssuer struct {
 	t       *testing.T
 	url     string
@@ -138,60 +131,53 @@ type fakeIssuer struct {
 	gateway *fakes.Gateway
 
 	mu            sync.Mutex
-	access        string // the access token every function call must carry
-	refresh       string // the refresh token the refresh grant takes
-	code          string // the auth code the pkce grant takes
-	challenge     string // the code challenge the browser took to /authorize
+	access        string
+	refresh       string
+	code          string
+	challenge     string
 	calls         []string
-	grantAtOnce   bool // a user's POST /pass is inside the rule whatever f.rule says; else f.rule decides
+	grantAtOnce   bool // a user's POST /pass ignores f.rule
 	passes        []contractPass
-	granted       map[string]*grantedPass // every pass the fake signed, by jti: GET /me answers the live ones
-	devices       map[string]string       // registered with POST /devices (or by the test): name, node key
-	joinOnSign    bool                    // a device joins under every invite the fake signs
-	joined        map[string]string       // the node key of the device that joined under the invite of each name
+	granted       map[string]*grantedPass
+	devices       map[string]string
+	joinOnSign    bool
+	joined        map[string]string
 	invites       []wire.Invite
-	devicesStatus int      // when not 0, what POST /devices answers
-	revokeStatus  int      // what POST /revoke answers: 200, 502 (stored, not published) or 409 (the users' list is full)
-	revoked       []string // the jti of every POST /revoke, in the order they came
-	tamper        string   // "invite": sign another invite seed; "jti": name another jti; "sender": sign for another key;
-	// "escapes": terminal escapes in the answer's jti and in the refusal of a request outside the rule
+	devicesStatus int
+	revokeStatus  int
+	revoked       []string
+	tamper        string // "invite", "jti", "sender" or "escapes"
 
-	aal        string // the level of every session the fake issues: aal1 until a factor is verified
-	password   string // the password the password grant takes; "" takes none
-	totpCode   string // the code every TOTP factor takes
+	aal        string
+	password   string
+	totpCode   string
 	factors    []fakeFactor
-	challenges map[string]string // challenge id: factor id
+	challenges map[string]string
 	logins     []contractPassword
 	enrolls    []contractEnroll
 	imports    []contractImport
 
-	noExpiresAt bool // the token answers lack expires_at (they still carry expires_in)
+	noExpiresAt bool
 
-	issuedAgo  time.Duration // a user's pass is signed as if granted this long ago: its exp is that much nearer
-	renamedSub string        // when set, the rule's sub in a user's pass instead of "anna" (the owner renamed the rule)
-	passStatus int           // when not 0, what POST /pass answers, with the platform's {"message"}
-	duringPass func()        // when set, runs as a user's pass is granted, before the answer: another command meanwhile
-	meStatus   int           // when not 0, what GET /me answers, with the platform's {"message"}
-	noLive     bool          // GET /me answers without "live", as a function deployed before it
+	issuedAgo  time.Duration
+	renamedSub string
+	passStatus int
+	duringPass func()
+	meStatus   int
+	noLive     bool
 
-	// The member flow (design §3.11). admin: the caller is the owner (true unless a test plays a member); rule: the caller's
-	// rule, which grants a user's POST /pass inside it and which GET /me answers (nil: no rule).
-	admin          bool
-	rule           *ruleAnswer
-	members        map[string]contractMember // by email, POST /member-add
-	memberRequests []contractMember
-	liveOfMember   []string // the jtis POST /member-remove revokes
-	// removeStatus and removeFields: what POST /member-remove answers instead of 200, and fields its answer adds.
-	removeStatus int
-	removeFields map[string]any
-	revokedByAdd []string // the jtis POST /member-add revokes: the member's live passes the new rule does not cover
-	removed      []string // the devices POST /device-remove took off
-	// withoutMemberRoutes: the function of v0.4.0, which answers 404 to the routes the member flow added.
+	admin               bool
+	rule                *ruleAnswer
+	members             map[string]contractMember
+	memberRequests      []contractMember
+	liveOfMember        []string
+	removeStatus        int
+	removeFields        map[string]any
+	revokedByAdd        []string
+	removed             []string
 	withoutMemberRoutes bool
 }
 
-// newIssuerTest makes a machine of the test's own (a file store and the config in a temp dir, a fake gateway) in
-// issuer mode against a fake issuer.
 func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	gateway := fakes.NewGateway()
 	t.Cleanup(gateway.Stop)
@@ -223,7 +209,6 @@ func (f *fakeIssuer) with(do func()) {
 	do()
 }
 
-// loggedIn stores a session as login would, with an hour left, and makes the fake take its access token.
 func (f *fakeIssuer) loggedIn(t *testing.T, store Store) {
 	t.Helper()
 	session := issuerSession{AccessToken: fakeJWT("access-1", "aal1"), RefreshToken: "refresh-1", ExpiresAt: time.Now().Add(time.Hour).Unix(), UserID: testUserID, Email: testEmail}
@@ -270,7 +255,7 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body contractRevoke
 		if decode(f.t, w, r, &body) {
 			f.revoked = append(f.revoked, body.Jti)
-			if f.revokeStatus == http.StatusConflict { // handlers.ts revokeFullText: nothing was stored
+			if f.revokeStatus == http.StatusConflict {
 				reply(w, http.StatusConflict, map[string]any{"error": "the owner record has no room for this revoke: 17 revoked passes would be listed, over the 16 a revoke may list"})
 				return
 			}
@@ -288,7 +273,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer := map[string]any{"rev_seq": 3, "timestamp_us": int64(1795187811500246), "results": results,
 				"read_back": []map[string]any{{"gateway": "https://pkarr.pubky.app", "timestamp_us": nil}}}
 			if f.revokeStatus == http.StatusBadGateway {
-				// The issuer's text when a gateway took the record but none serves it back (handlers.ts, §3.8.3).
 				answer["error"] = "published but not read back: no gateway serves timestamp 1795187811500246; rev_seq 3 is stored: revoke " + body.Jti + " again to publish it\x1b]52;c;x\x07"
 			}
 			reply(w, f.revokeStatus, answer)
@@ -336,8 +320,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// auth is the fake Supabase Auth: /token without a bearer, and with the session's bearer GET /user and the factor
-// routes of supabase/auth internal/api/api.go and mfa.go.
 func (f *fakeIssuer) auth(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, "/auth/v1")
 	if path == "/token" {
@@ -353,7 +335,7 @@ func (f *fakeIssuer) auth(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && path == "/user":
 		user := map[string]any{"id": testUserID, "aud": "authenticated", "email": testEmail}
-		if len(f.factors) > 0 { // `json:"factors,omitempty"`
+		if len(f.factors) > 0 {
 			user["factors"] = f.factors
 		}
 		reply(w, http.StatusOK, user)
@@ -413,7 +395,6 @@ func (f *fakeIssuer) factor(id string) *fakeFactor {
 	return nil
 }
 
-// session answers Supabase Auth's AccessTokenResponse for a new session of the fake's level, and takes its tokens.
 func (f *fakeIssuer) session(w http.ResponseWriter, name, refresh string) {
 	f.access, f.refresh = fakeJWT(name, f.aal), refresh
 	answer := map[string]any{
@@ -426,8 +407,6 @@ func (f *fakeIssuer) session(w http.ResponseWriter, name, refresh string) {
 	reply(w, http.StatusOK, answer)
 }
 
-// token is Supabase Auth's POST /auth/v1/token: no Authorization header, the grant in the query. A sign-in (pkce,
-// password) starts an aal1 session; a refresh keeps the session's level.
 func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 	if got := r.Header.Get("Authorization"); got != "" {
 		f.t.Errorf("the token call carries Authorization %q", got)
@@ -478,20 +457,16 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// grantedPass is a pass the fake signed: GET /me lists it as live until it is revoked or expires.
 type grantedPass struct {
 	exp     float64
 	revoked bool
 }
 
-// The refusals of handlers.ts passRoute that the CLI prints.
 const (
 	fakeNoRule      = "you have no rule in this group, so no pass: ask the owner to add you with device-access member add <your email>"
 	fakeOutsideRule = "outside your rule; a pass comes only from your rule, so ask the owner to widen it: device-access member add <your email>"
 )
 
-// pass grants an admin's pass for its sub and a user's inside the rule (§3.3.2, §3.12.1), and refuses any other with
-// the issuer's 403.
 func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	var body contractPass
 	if !decode(f.t, w, r, &body) {
@@ -506,7 +481,7 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.passStatus, map[string]any{"message": "the function is not available"})
 		return
 	}
-	if isAllDevices(body.Devices) { // every device registered now (that the rule covers), by name
+	if isAllDevices(body.Devices) {
 		body.Devices = nil
 		for _, name := range slices.Sorted(maps.Keys(f.devices)) {
 			if body.Sub != nil || f.rule == nil || f.rule.covers(name) {
@@ -564,8 +539,6 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub, "via": via})
 }
 
-// insideRule: the caller's rule covers every device and kind of the request, for at most its days (handlers.ts
-// outsideRule finds none).
 func (f *fakeIssuer) insideRule(body contractPass) bool {
 	if f.rule == nil || body.Days > f.rule.MaxDays {
 		return false
@@ -583,7 +556,6 @@ func (f *fakeIssuer) insideRule(body contractPass) bool {
 	return true
 }
 
-// adderRefused answers 403 to a caller who is neither the owner nor a member who may add devices (requireAdder).
 func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
 	if f.admin || (f.rule != nil && f.rule.MayAddDevices) {
 		return false
@@ -592,7 +564,6 @@ func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
 	return true
 }
 
-// me is GET /me: the caller's rule, the registered devices it covers, every device for the owner, and the live passes.
 func (f *fakeIssuer) me(w http.ResponseWriter) {
 	if f.meStatus != 0 {
 		reply(w, f.meStatus, map[string]any{"message": "the function is not available"})
@@ -622,7 +593,6 @@ func (f *fakeIssuer) me(w http.ResponseWriter) {
 	reply(w, http.StatusOK, answer)
 }
 
-// member is GET /members, POST /member-add and POST /member-remove, for the owner only.
 func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string) {
 	if !f.admin {
 		reply(w, http.StatusForbidden, map[string]any{"error": route + " is for the owner (ISSUER_ADMINS) only"})
@@ -685,7 +655,6 @@ func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string
 	}
 }
 
-// userSub is the name in a user's pass: the rule's sub, "anna" unless renamedSub, and "_<agent>" when one is named.
 func (f *fakeIssuer) userSub(body contractPass) string {
 	sub := "anna"
 	if f.renamedSub != "" {
@@ -697,8 +666,6 @@ func (f *fakeIssuer) userSub(body contractPass) string {
 	return sub
 }
 
-// signInvite checks what §3.3.6 lists and signs; with joinOnSign a device joins under the invite at once: its
-// enrollment record under the invite key and its device record under its node key reach the gateway.
 func (f *fakeIssuer) signInvite(w http.ResponseWriter, r *http.Request) {
 	var body contractSignInvite
 	if !decode(f.t, w, r, &body) {
@@ -744,7 +711,6 @@ func (f *fakeIssuer) publish(key ed25519.PrivateKey, entries []string) {
 	f.publishAt(key, entries, time.Now())
 }
 
-// publishAt puts a record on the fake gateway with the timestamp at: a record published then.
 func (f *fakeIssuer) publishAt(key ed25519.PrivateKey, entries []string, at time.Time) {
 	pub := key.Public().(ed25519.PublicKey)
 	v, err := pkarr.BuildRecord(pub, entries)
@@ -763,7 +729,6 @@ func (f *fakeIssuer) publishAt(key ed25519.PrivateKey, entries []string, at time
 	}
 }
 
-// decode reads the body strictly: one JSON object of the contract's fields only.
 func decode(t *testing.T, w http.ResponseWriter, r *http.Request, out any) bool {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -792,12 +757,9 @@ func randomKey() string {
 	return wire.B64(pub)
 }
 
-// localOwnerItems are the store items of the local mode's owner, which no command reads or writes in issuer mode.
 var localOwnerItems = []string{ownerKeyAccount, passesAccount, revocationsAccount}
 
-// plantLocalOwnerItems puts a directory where each account's file would be: a command that reads the item fails, one
-// that writes it fails too (its rename over a directory does), and one that deletes it removes the directory. A
-// directory, not a file of mode 0: Windows has no such mode, and root reads such a file.
+// A directory, not a file of mode 0: Windows has no such mode, and root reads such a file.
 func plantLocalOwnerItems(t *testing.T, store fileStore, accounts []string) {
 	t.Helper()
 	for _, account := range accounts {
@@ -818,15 +780,11 @@ func checkLocalOwnerItemsUntouched(t *testing.T, store fileStore, accounts []str
 	}
 }
 
-// browserVisit is one request the test's browser sends to the CLI's redirect: the query it adds to the redirect_to URL
-// and the status the CLI must answer.
 type browserVisit struct {
 	query  string
 	status int
 }
 
-// useTestBrowser stands in for the user's browser: it checks the authorize URL, keeps the code challenge for the fake
-// Supabase Auth, and sends the visits, one after the other, to the CLI's listener.
 func useTestBrowser(t *testing.T, f *fakeIssuer, wantProvider string, visits ...browserVisit) <-chan struct{} {
 	t.Helper()
 	port, opener := loginPort, openBrowser
@@ -868,9 +826,6 @@ func useTestBrowser(t *testing.T, f *fakeIssuer, wantProvider string, visits ...
 	return done
 }
 
-// TestLoginExchangesTheCodeWithThisProcesssVerifier: the browser comes back to 127.0.0.1 with the code, which the CLI
-// exchanges with the verifier of the challenge it sent; an account without a second factor keeps its aal1 session, and
-// the CLI says that the owner's commands need one.
 func TestLoginExchangesTheCodeWithThisProcesssVerifier(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.with(func() { f.code = "auth-code-1" })
@@ -896,8 +851,6 @@ func TestLoginExchangesTheCodeWithThisProcesssVerifier(t *testing.T) {
 	}
 }
 
-// TestAnExpiredSessionIsRefreshedOnceBeforeTheCall: the refresh token buys a new session, which is stored before the
-// call that uses it; a refresh token the server no longer takes is a loud error.
 func TestAnExpiredSessionIsRefreshedOnceBeforeTheCall(t *testing.T) {
 	f, store := newIssuerTest(t)
 	expired := issuerSession{AccessToken: "access-old", RefreshToken: "refresh-1", ExpiresAt: time.Now().Add(-time.Minute).Unix(), UserID: testUserID, Email: testEmail}
@@ -930,7 +883,6 @@ func TestAnExpiredSessionIsRefreshedOnceBeforeTheCall(t *testing.T) {
 	}
 }
 
-// TestTheIssuerTokenStandsInForTheSession: DEVICE_ACCESS_ISSUER_TOKEN is the bearer; no session is read or refreshed.
 func TestTheIssuerTokenStandsInForTheSession(t *testing.T) {
 	f, _ := newIssuerTest(t)
 	t.Setenv(issuerTokenEnv, "ci-token")
@@ -945,9 +897,6 @@ func TestTheIssuerTokenStandsInForTheSession(t *testing.T) {
 	})
 }
 
-// TestARequestOutsideTheRuleIsRefusedAndNothingIsKept is §3.12.1: nothing waits on the owner; the issuer's 403 names
-// the member add that widens the rule, request exits 1 with it, and no pass or default user is kept. Inside the rule
-// the same request gets the pass for the key made on the first one.
 func TestARequestOutsideTheRuleIsRefusedAndNothingIsKept(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -970,7 +919,7 @@ func TestARequestOutsideTheRuleIsRefusedAndNothingIsKept(t *testing.T) {
 			t.Fatalf("a refused request kept %s", account)
 		}
 	}
-	f.with(func() { f.rule.Devices, f.rule.MaxDays = []string{"*"}, 3 }) // the owner widened the rule
+	f.with(func() { f.rule.Devices, f.rule.MaxDays = []string{"*"}, 3 })
 	code, stdout, stderr = runMain(args...)
 	if code != 0 || !strings.HasPrefix(stdout, "pass of anna_claude: jti ") || !strings.Contains(stderr, "it is the default user now") {
 		t.Fatalf("request inside the widened rule: exit %d %q %s", code, stdout, stderr)
@@ -995,8 +944,6 @@ func TestARequestOutsideTheRuleIsRefusedAndNothingIsKept(t *testing.T) {
 	}
 }
 
-// TestARequestInsideTheRuleIsKeptAsTheDefaultUserWithOneKeyPerAgent: the defaults (--kinds info, --days 1, no agent),
-// the same key on the next request, another key for another agent name.
 func TestARequestInsideTheRuleIsKeptAsTheDefaultUserWithOneKeyPerAgent(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1023,9 +970,6 @@ func TestARequestInsideTheRuleIsKeptAsTheDefaultUserWithOneKeyPerAgent(t *testin
 	}
 }
 
-// TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice: the invite names the issuer's owner key and is
-// signed there; the invite key is made here; the device that joined is pinned and registered; the local owner items
-// are never touched.
 func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1064,8 +1008,6 @@ func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
-// TestIssuerModeEnrollRegistersADeviceThatAddCouldNot: when the issuer does not take the device, the invite is kept,
-// and enroll registers the pinned key.
 func TestIssuerModeEnrollRegistersADeviceThatAddCouldNot(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1093,8 +1035,6 @@ func TestIssuerModeEnrollRegistersADeviceThatAddCouldNot(t *testing.T) {
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
-// TestIssuerModePassHasTheIssuerSignForTheNamedUser: the sender key is made here and only its public half is sent,
-// with "sub"; the bundle printed is the one `use` takes; the issuer's 404 is the CLI's error.
 func TestIssuerModePassHasTheIssuerSignForTheNamedUser(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1130,7 +1070,6 @@ func TestIssuerModePassHasTheIssuerSignForTheNamedUser(t *testing.T) {
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
-// TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt, and init refuses: the owner key is in the issuer.
 func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1148,7 +1087,6 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 	if code, _, stderr := runMain("init"); code != 1 || !strings.Contains(stderr, "the owner key lives in the issuer") {
 		t.Fatalf("init exit %d: %s", code, stderr)
 	}
-	// A jti the issuer does not know is not this issuer's: the error says which issuer was asked (the kept link's).
 	f.with(func() { f.revokeStatus = http.StatusNotFound })
 	code, _, stderr = runMain("revoke", jti)
 	if code != 1 || !strings.Contains(stderr, "is not a pass this issuer granted or imported; that is the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER), which knows only the passes it granted or imported") {
@@ -1162,8 +1100,6 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
-// TestAnIssuerErrorReachesTheTerminalWithoutItsEscapes: the error text of a 4xx answer is shown without its control
-// characters, so an OSC 52 sequence in it cannot write to the clipboard.
 func TestAnIssuerErrorReachesTheTerminalWithoutItsEscapes(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1177,7 +1113,6 @@ func TestAnIssuerErrorReachesTheTerminalWithoutItsEscapes(t *testing.T) {
 	}
 }
 
-// TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes: the jti an answer names is shown without its control characters.
 func TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1189,8 +1124,6 @@ func TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes(t *testing.T) {
 	}
 }
 
-// TestTheCLITakesOnlyThePassAndTheInviteItAskedFor: an issuer that signs another invite seed, names another pass than
-// it signed, or signs a pass for another key is refused before anything is published or kept.
 func TestTheCLITakesOnlyThePassAndTheInviteItAskedFor(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -1212,7 +1145,6 @@ func TestTheCLITakesOnlyThePassAndTheInviteItAskedFor(t *testing.T) {
 	}
 }
 
-// TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin: nothing reaches the issuer.
 func TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin(t *testing.T) {
 	f, _ := newIssuerTest(t)
 	t.Setenv(issuerKeyEnv, "")
@@ -1237,8 +1169,6 @@ func TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin(t *testing.T) {
 	})
 }
 
-// TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables: without DEVICE_ACCESS_ISSUER, init, pass and revoke
-// use the local owner key, passes and revocations as before; the issuer's commands say they need it; logout works.
 func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) {
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -1270,8 +1200,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if err != nil || state.RevSeq != 1 || state.Revoked[id.token.Jti] != id.token.Exp {
 		t.Fatalf("revocations %+v %v", state, err)
 	}
-	// Finding 2: --days is 1 to 30 in the local mode too, checked before anything is signed; 30 days is an exp 30 days
-	// ahead, in seconds (a time.Duration of 106752 days and more overflowed to an exp in 1989).
+	// 106752 days overflowed a time.Duration to an exp in 1989.
 	for _, days := range []string{"0", "31", "106752"} {
 		if code, _, stderr := runMain("pass", "alice", "--devices", "jetson-1", "--days", days); code != 1 || !strings.Contains(stderr, "--days "+days+" is not a whole number from 1 to 30") {
 			t.Fatalf("pass --days %s exit %d: %s", days, code, stderr)
@@ -1282,8 +1211,6 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if want := float64(time.Now().Add(30 * day).Unix()); code != 0 || err != nil || month.token.Exp < want-60 || month.token.Exp > want+60 {
 		t.Fatalf("pass --days 30 exit %d: %s; exp %v, want about %v (%v)", code, stderr, month.token.Exp, want, err)
 	}
-	// Finding 13: a pass that expired over a day ago is not listed any more: its revoke is refused as an unknown one,
-	// and nothing is stored or published.
 	old := strings.Repeat("0", 31) + "1"
 	ledger, _ := readJSON[map[string]float64](store, passesAccount)
 	ledger[old] = float64(time.Now().Add(-2 * day).Unix())

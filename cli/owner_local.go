@@ -14,8 +14,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// localMode is the owner key on this machine (DEVICE_ACCESS_ISSUER unset): the store holds the owner key, the ledger
-// of passes and the revocations, and the CLI signs and publishes everything itself.
 type localMode struct {
 	store Store
 	known knownDevices
@@ -34,7 +32,7 @@ func (m *localMode) key() (ed25519.PrivateKey, error) {
 	return wire.Seed(seed)
 }
 
-// init makes the owner key; an existing one is never replaced.
+// An existing owner key is never replaced.
 func (m *localMode) init() error {
 	_, found, err := m.store.Read(ownerKeyAccount)
 	if err != nil {
@@ -54,7 +52,6 @@ func (m *localMode) init() error {
 	return nil
 }
 
-// ensureKey runs init when the store holds no owner key, so that add works without init.
 func (m *localMode) ensureKey() error {
 	_, found, err := m.store.Read(ownerKeyAccount)
 	if err != nil || found {
@@ -79,11 +76,9 @@ func (m *localMode) signInvite(invite wire.Invite) (string, error) {
 	return wire.Sign(key, invite)
 }
 
-// registerDevice has nothing to do: signPass reads the node keys from known_devices, where the device is pinned.
+// Nothing to do: signPass reads the node keys from known_devices, where the device is pinned.
 func (m *localMode) registerDevice(string, string) error { return nil }
 
-// signPass signs the pass with the owner key for the devices pinned in known_devices, and keeps its id and expiry in
-// the ledger of passes for revoke.
 func (m *localMode) signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error) {
 	ownerKey, err := m.key()
 	if err != nil {
@@ -128,8 +123,7 @@ func (m *localMode) recordPass(jti string, exp float64) error {
 	return writeJSON(m.store, passesAccount, current(passes))
 }
 
-// revoke adds the jti to the owner record, publishes it through every gateway and reads it back. The new state is
-// stored before it is published: when no gateway takes it, the same revoke run again publishes it once more.
+// The new state is stored before it is published, so the same revoke run again publishes it once more.
 func (m *localMode) revoke(jti string) error {
 	ownerKey, err := m.key()
 	if err != nil {
@@ -147,8 +141,7 @@ func (m *localMode) revoke(jti string) error {
 	if !known {
 		exp, known = passes[jti]
 	}
-	// A pass that expired over a day ago is not listed any more (current drops it), so revoking it would list nothing:
-	// refused as an unknown one, before anything is stored or published.
+	// A pass expired over a day ago is no longer listed (current): revoking it would list nothing, so it is refused.
 	if _, listed := current(map[string]float64{jti: exp})[jti]; !known || !listed {
 		return fmt.Errorf("%s is not a pass this owner granted, or it expired over a day ago (then every device refuses it as expired)", jti)
 	}
@@ -193,15 +186,8 @@ func (m *localMode) revoke(jti string) error {
 	return nil
 }
 
-// checkNoNewerOwnerRecord keeps the Mac from writing over an owner record it did not publish (§3.8.2, one writer of the
-// owner record): before anything is stored or published, the newest owner record is read from every gateway and its
-// signature checked with the owner key, as the read-back after the write does, and it is taken together with the
-// highest timestamp verified under the owner key before (board-timestamps.json). One newer than the Mac's last state
-// was published by another writer, the issuer after the move: a record built from the Mac's state alone would carry a
-// higher timestamp and drop every pass that writer revoked. A board older than seen before is left to the read-back;
-// a board that serves no owner record and none seen before lets the write go. A read no gateway answered stops the
-// revoke before anything is stored: a state stored then would be the last state the next try compares with, above the
-// other writer's record, and that try would publish over it.
+// One writer of the owner record: one newer than the Mac's last state came from another writer (the issuer), and
+// writing the Mac's state over it would drop every pass that writer revoked. A read no gateway answered stops here.
 func (m *localMode) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, jti string) error {
 	highest, answered, results, err := m.board.highest(pub)
 	if err != nil {
@@ -217,7 +203,6 @@ func (m *localMode) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, 
 	return nil
 }
 
-// removeDevice has nothing to do beyond the unpin owner.remove makes, but the device must be pinned here.
 func (m *localMode) removeDevice(device string, pinned bool) error {
 	if !pinned {
 		return fmt.Errorf("no device %s in %s: device-access devices lists them", device, m.known.path)

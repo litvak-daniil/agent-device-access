@@ -28,8 +28,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// renewalItem is the store item renewal:<name> as docs/issuer.md, "Renewal", documents it. The tests read it
-// strictly, so that a renamed or an added field fails here.
+// renewalItem is read strictly, so a renamed or added field of the item fails here.
 type renewalItem struct {
 	Jti       string   `json:"jti"`
 	SenderKey string   `json:"sender_key"`
@@ -71,9 +70,7 @@ func writeRenewalItem(t *testing.T, store fileStore, name string, item renewalIt
 	}
 }
 
-// requestGranted runs `request` against the fake inside the rule (every device, info and exec, 7 days, unless the
-// test set another), with the pass signed as if granted ago and the stored grant time moved back as much: the store
-// then looks as it would ago after a real grant. It returns the user the pass was kept for.
+// requestGranted backdates the pass and its stored grant time by ago, as if granted then.
 func requestGranted(t *testing.T, f *fakeIssuer, store fileStore, ago time.Duration, args ...string) identity {
 	t.Helper()
 	f.with(func() {
@@ -103,7 +100,6 @@ func requestGranted(t *testing.T, f *fakeIssuer, store fileStore, ago time.Durat
 	return id
 }
 
-// halfLifeText is when the CLI renews the pass the item describes, as status prints it.
 func halfLifeText(item renewalItem, exp float64) string {
 	return passExpiry(float64(item.Granted + (int64(exp)-item.Granted)/2))
 }
@@ -120,7 +116,6 @@ func passRequests(f *fakeIssuer) []contractPass {
 	return passes
 }
 
-// downIssuerURL is a loopback URL where nothing listens: the issuer cannot be reached.
 func downIssuerURL(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -132,9 +127,7 @@ func downIssuerURL(t *testing.T) string {
 	return url
 }
 
-// refusal is what this system says when a dial to the port of downIssuerURL's URL is refused, as a failed renewal
-// repeats it: "connect: connection refused" on Unix, Windows's own sentence after "connectex:" (in the language of
-// the system).
+// The text is the system's: "connect: connection refused" on Unix, a localized sentence after "connectex:" on Windows.
 func refusal(t *testing.T, downURL string) string {
 	t.Helper()
 	_, err := net.Dial("tcp", strings.TrimPrefix(downURL, "http://"))
@@ -145,7 +138,6 @@ func refusal(t *testing.T, downURL string) string {
 	return dialErr.Err.Error()
 }
 
-// itemFile is the content of the store item's file, to show that a command did not write it.
 func itemFile(t *testing.T, store fileStore, account string) string {
 	t.Helper()
 	path, err := store.path(account)
@@ -159,16 +151,14 @@ func itemFile(t *testing.T, store fileStore, account string) string {
 	return string(raw)
 }
 
-// fakeDevice is a device of the test's own: its record on the fake gateway names a fake relay of its own; it opens
-// every order sealed to it, keeps the pass the order carried, and answers "accepted", signed by its node key. It
-// checks nothing on the order: the device's checks are the contract suite's (contract/).
+// fakeDevice checks nothing on the order: the device's checks are the contract suite's (contract/).
 type fakeDevice struct {
 	nodeKey   ed25519.PrivateKey
 	transport keys.Transport
 
 	mu       sync.Mutex
 	conn     *nostr.Conn
-	passes   []string // the pass of every order, in the order they came
+	passes   []string
 	problems []string
 }
 
@@ -177,7 +167,6 @@ func newFakeDevice(t *testing.T, f *fakeIssuer, name string) *fakeDevice {
 	return newFakeDeviceAt(t, f, name, time.Now())
 }
 
-// newFakeDeviceAt is newFakeDevice whose device record was published at: an old one makes the device look offline.
 func newFakeDeviceAt(t *testing.T, f *fakeIssuer, name string, at time.Time) *fakeDevice {
 	t.Helper()
 	relay := fakes.NewRelay()
@@ -250,7 +239,6 @@ func (d *fakeDevice) answer(e nostr.Event) {
 		problem("reply_x25519", err)
 		return
 	}
-	// info prints the output and a newline, exec the output as it is: both print "ran with pass <jti>\n".
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: order.OrderID, Host: order.Host, Decision: "accepted",
 		Sender: &token.Sub, Output: "ran with pass " + token.Jti}
 	if order.Kind == "exec" {
@@ -284,7 +272,6 @@ func (d *fakeDevice) answer(e nostr.Event) {
 	}
 }
 
-// received is the pass of every order the device got so far.
 func (d *fakeDevice) received(t *testing.T) []string {
 	t.Helper()
 	d.mu.Lock()
@@ -295,8 +282,6 @@ func (d *fakeDevice) received(t *testing.T) []string {
 	return slices.Clone(d.passes)
 }
 
-// holdRenewalLock takes the lock docs/issuer.md names, <config dir>/renewal.lock, as another device-access command renewing a
-// pass would; the returned function lets it go.
 func holdRenewalLock(t *testing.T) func() {
 	t.Helper()
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "device-access", "renewal.lock")
@@ -316,15 +301,12 @@ func holdRenewalLock(t *testing.T) func() {
 	return release
 }
 
-// renewedLine is the start of the stderr line of a pass got by the rule in place of another, for that reason.
 func renewedLine(name, why string) string {
 	return "device-access: got a pass of " + name + " by your rule through the issuer (" + why + "): "
 }
 
 const pastHalfLife = "the old one was past half its life"
 
-// (1) A pass past half its life is renewed with what it was asked for, by the rule, on the same key; the new pass is stored and the
-// order goes out with it; the old pass is not revoked; the default user stays.
 func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -370,8 +352,6 @@ func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T)
 	}
 }
 
-// (2) A pass with more than half its life left, live and naming the device's key: one GET /me before each order, no
-// POST /pass, no store write, nothing on stderr.
 func TestAGoodPassIsCheckedWithTheIssuerAndNotRenewed(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -399,8 +379,6 @@ func TestAGoodPassIsCheckedWithTheIssuerAndNotRenewed(t *testing.T) {
 	}
 }
 
-// (3) The issuer cannot be reached and the pass is still valid: the order goes out with it, and one stderr line says it
-// was not checked; once the issuer is back, the next command renews it.
 func TestAnIssuerThatIsDownLeavesTheValidPassInUse(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -426,9 +404,6 @@ func TestAnIssuerThatIsDownLeavesTheValidPassInUse(t *testing.T) {
 	}
 }
 
-// (3b) The issuer answers GET /me but refuses the renewal of a good pass (here a 503 of POST /pass, as at the cap of live
-// passes): the order goes out with the old pass, one stderr line names the failure, and within the hour no command
-// asks for a new pass again (only GET /me); after it, the next one does.
 func TestARefusedRenewalOfAGoodPassIsAskedAgainOnlyAfterAnHour(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -449,7 +424,7 @@ func TestARefusedRenewalOfAGoodPassIsAskedAgainOnlyAfterAnHour(t *testing.T) {
 		!strings.Contains(stdout, "; the next try is after "+passExpiry(float64(item.FailedAt+3600))) {
 		t.Fatalf("status after the failure: exit %d %q", code, stdout)
 	}
-	f.with(func() { f.passStatus = 0 }) // the issuer would grant now, but within the hour nobody asks it
+	f.with(func() { f.passStatus = 0 })
 	passes, itemBefore := len(passRequests(f)), itemFile(t, store, "renewal:anna")
 	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" {
 		t.Fatalf("exec within the hour: exit %d %q %q", code, stdout, stderr)
@@ -457,7 +432,7 @@ func TestARefusedRenewalOfAGoodPassIsAskedAgainOnlyAfterAnHour(t *testing.T) {
 	if len(passRequests(f)) != passes || itemFile(t, store, "renewal:anna") != itemBefore {
 		t.Fatal("within the hour after a failure a pass was asked for or the item written")
 	}
-	item.FailedAt -= 3601 // the hour has passed
+	item.FailedAt -= 3601
 	writeRenewalItem(t, store, "anna", item)
 	code, stdout, stderr = runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
@@ -472,8 +447,6 @@ func TestARefusedRenewalOfAGoodPassIsAskedAgainOnlyAfterAnHour(t *testing.T) {
 	}
 }
 
-// (4) The issuer cannot be reached and the pass has run out: an error that names the failure and the fix, and no order
-// goes out. Once the issuer is back, the next command works.
 func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -508,9 +481,6 @@ func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) 
 	}
 }
 
-// (5) Findings 5 and 6: the owner narrows the rule and the issuer revokes the passes wider than it. The next command sees
-// the pass is no longer live (GET /me) and, before the order, gets a pass by the new rule: the request the old pass
-// was got with, cut to what the rule covers now (one device, one kind, at most max_days), on the same key.
 func TestARevokedPassIsReplacedByAPassByTheNarrowedRule(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -520,7 +490,7 @@ func TestARevokedPassIsReplacedByAPassByTheNarrowedRule(t *testing.T) {
 	f.with(func() {
 		f.grantAtOnce = false
 		f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"jetson-1"}, Kinds: []string{"info"}, MaxDays: 1}
-		f.granted[old.token.Jti].revoked = true // member add revoked it: wider than the new rule
+		f.granted[old.token.Jti].revoked = true
 	})
 	code, stdout, stderr := runMain("info", "jetson-1")
 	fresh, _ := loadIdentity(store, "anna")
@@ -536,7 +506,6 @@ func TestARevokedPassIsReplacedByAPassByTheNarrowedRule(t *testing.T) {
 	if got := device.received(t); len(got) != 1 || got[0] != fresh.pass {
 		t.Fatalf("the device got %d orders, not with the new pass", len(got))
 	}
-	// A rule that no longer covers the device at all: the command stops and names the member add to ask for.
 	f.with(func() { f.rule.Devices, f.granted[fresh.token.Jti].revoked = []string{"pi-2"}, true })
 	code, _, stderr = runMain("exec", "jetson-1", "--", "true")
 	if code != execFailed || !strings.Contains(stderr, "the pass of anna cannot carry this order (the issuer no longer lists it as live: it was revoked), and the issuer gave no new one: your rule now covers none of the devices jetson-1") {
@@ -544,15 +513,12 @@ func TestARevokedPassIsReplacedByAPassByTheNarrowedRule(t *testing.T) {
 	}
 }
 
-// (5b) Finding 3: the device was removed and added again, so it has a new node key under the same name. The pass names
-// the old key; GET /me names the new one; the next command gets a pass by the rule that names the new key and sends
-// the order to the device that runs now.
 func TestAPassForAPairedAgainDeviceIsReplacedBeforeTheOrder(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	before := newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, time.Hour, "jetson-1")
-	after := newFakeDevice(t, f, "jetson-1") // paired again: the issuer holds its key now
+	after := newFakeDevice(t, f, "jetson-1")
 	code, stdout, stderr := runMain("info", "jetson-1")
 	fresh, _ := loadIdentity(store, "anna")
 	if code != 0 || fresh.token.Jti == old.token.Jti || stdout != "ran with pass "+fresh.token.Jti+"\n" || hostKey(fresh, "jetson-1") != after.key() ||
@@ -567,14 +533,12 @@ func TestAPassForAPairedAgainDeviceIsReplacedBeforeTheOrder(t *testing.T) {
 	}
 }
 
-// (6) Two commands at once with a pass past half its life send one request to the issuer: the second waits for the
-// lock, looks again and takes the pass the first one stored.
 func TestTwoCommandsAtHalfLifeAskTheIssuerOnce(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	release := holdRenewalLock(t) // both commands look, find the pass due, and wait for the lock
+	release := holdRenewalLock(t)
 	type result struct {
 		code           int
 		stdout, stderr string
@@ -605,8 +569,6 @@ func TestTwoCommandsAtHalfLifeAskTheIssuerOnce(t *testing.T) {
 	}
 }
 
-// (6c) Two commands at once with a run-out pass and a failing issuer try once: the second, after the lock, finds the
-// first one's failure and stops with it instead of asking again.
 func TestTwoCommandsWithARunOutPassTryTheFailingIssuerOnce(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -636,8 +598,6 @@ func TestTwoCommandsWithARunOutPassTryTheFailingIssuerOnce(t *testing.T) {
 	}
 }
 
-// (6d) A manual request takes the renewal lock before it asks the issuer, so that its two writes never interleave
-// with a renewal's, and a lock it cannot take costs no pass: it waits while the lock is held, then asks and stores.
 func TestARequestTakesTheRenewalLockBeforeItAsks(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -668,8 +628,6 @@ func TestARequestTakesTheRenewalLockBeforeItAsks(t *testing.T) {
 	}
 }
 
-// (6b) A command that cannot get the lock within a few seconds goes on with its still-valid pass and asks for no pass;
-// a command whose pass cannot carry the order waits longer, and says to run it again (finding 13).
 func TestACommandThatCannotTakeTheLockGoesOnWithTheValidPass(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -679,7 +637,6 @@ func TestACommandThatCannotTakeTheLockGoesOnWithTheValidPass(t *testing.T) {
 	passes := len(passRequests(f))
 	started := time.Now()
 	code, stdout, stderr := runMain("info", "jetson-1")
-	// It waited for the lock (so it found the pass due) and gave up after about 5 s.
 	if took := time.Since(started); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" || took < 5*time.Second || took > 20*time.Second {
 		t.Fatalf("info with the lock held: exit %d %q %q after %v", code, stdout, stderr, took)
 	}
@@ -691,8 +648,6 @@ func TestACommandThatCannotTakeTheLockGoesOnWithTheValidPass(t *testing.T) {
 	}
 }
 
-// (7) A bundle the owner's local `pass` printed is never renewed and prints nothing new: kept with `use`, in
-// DEVICE_ACCESS_BUNDLE, and kept with `use` over a pass that `request` got and that is due.
 func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 	f, store := newIssuerTest(t)
 	device := newFakeDevice(t, f, "jetson-1")
@@ -724,8 +679,6 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 		t.Fatal("use wrote a renewal item")
 	}
 
-	// Issuer mode: a pass of anna that request got and that is due; a bundle in the environment or kept with `use`
-	// over it is not renewed.
 	t.Setenv(issuerEnv, f.url)
 	f.loggedIn(t, store)
 	requestGranted(t, f, store, 13*time.Hour, "jetson-1")
@@ -752,15 +705,11 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 	if code, stdout, _ := runMain("status"); code != 0 || strings.Contains(stdout, "renew") {
 		t.Fatalf("status of a bundle kept over a requested pass: exit %d %q", code, stdout)
 	}
-	// status asks GET /me for its membership line; nothing else reached the issuer.
 	if got := slices.DeleteFunc(issuerCalls(f), func(call string) bool { return call == "GET /functions/v1/issuer/me" }); !slices.Equal(got, calls) {
 		t.Fatalf("a bundle was renewed: %v", got[len(calls):])
 	}
 }
 
-// (8) The store a renewal leaves is what a v0.3.0 CLI reads: `sender:<name>` is still `<seed>:<pass>` (v0.3.0
-// loadIdentity cuts at the first ":"), `default-sender` stays, and the only new items are renewal:<name> and
-// issuer-passes (both passes, for logout), in the Keychain's alphabet.
 func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -770,7 +719,7 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	stored, _, _ := store.Read(senderAccount("anna_claude"))
-	seed, pass, _ := strings.Cut(stored, ":") // v0.3.0 cli/user.go loadIdentity
+	seed, pass, _ := strings.Cut(stored, ":")
 	renewed, err := identityFrom("anna_claude", seed, pass, "the store")
 	item, _ := readRenewalItem(t, store, "anna_claude")
 	if err != nil || renewed.token.Jti != item.Jti {
@@ -801,16 +750,13 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	}
 }
 
-// (8b) A store left half-written keeps renewing: the item of a new pass beside the old pass in sender:<name> (a crash
-// or a failed write between the two, or a v0.3.0 `request` that stored a pass of the same key over a newer item). The
-// item belongs to the key, not to one jti, so a run-out pass under it is renewed before the order, not sent as it is.
 func TestAHalfWrittenStoreStillRenews(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
-	old := requestGranted(t, f, store, 25*time.Hour, "jetson-1") // ran out an hour ago
+	old := requestGranted(t, f, store, 25*time.Hour, "jetson-1")
 	item, _ := readRenewalItem(t, store, "anna")
-	item.Jti, item.Granted = strings.Repeat("a", 32), time.Now().Unix() // the item of a pass that was never stored
+	item.Jti, item.Granted = strings.Repeat("a", 32), time.Now().Unix()
 	writeRenewalItem(t, store, "anna", item)
 	code, stdout, stderr := runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
@@ -819,9 +765,6 @@ func TestAHalfWrittenStoreStillRenews(t *testing.T) {
 	}
 }
 
-// (8c) Finding 13: `use` takes the renewal lock, so a bundle kept while a renewal waits for the issuer is stored after
-// the renewal stored its pass, never under it: the renewal's order goes with the renewed pass, and the bundle is the
-// pass kept afterwards.
 func TestABundleKeptDuringARenewalIsStoredAfterIt(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -842,7 +785,7 @@ func TestABundleKeptDuringARenewalIsStoredAfterIt(t *testing.T) {
 				code, _, stderr := runMain("use", strings.TrimSpace(ownerBundle))
 				used <- fmt.Sprintf("exit %d: %s", code, stderr)
 			}()
-			time.Sleep(500 * time.Millisecond) // use waits for the lock the renewal holds
+			time.Sleep(500 * time.Millisecond)
 		}
 	})
 	code, stdout, stderr := runMain("info", "jetson-1")
@@ -861,8 +804,6 @@ func TestABundleKeptDuringARenewalIsStoredAfterIt(t *testing.T) {
 	}
 }
 
-// (9) The issuer grants the fresh pass under another name (the owner removed the member and added them again, so the
-// rule's name changed): the pass is kept under its own name, becomes the default user, and the order goes with it.
 func TestARenewalUnderAnotherNameKeepsThePassUnderThatName(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -883,8 +824,6 @@ func TestARenewalUnderAnotherNameKeepsThePassUnderThatName(t *testing.T) {
 	}
 }
 
-// (10) An item an earlier device-access wrote for a pass from the owner's approval ("via": "approval", "off" set) renews
-// by the rule like any other: approvals are gone, and the pass's rule is what counts now.
 func TestAnItemOfAPassFromAnApprovalRenewsByTheRule(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -901,7 +840,7 @@ func TestAnItemOfAPassFromAnApprovalRenewsByTheRule(t *testing.T) {
 	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
 		t.Fatalf("info with an item of a pass from an approval: exit %d %q %q", code, stdout, stderr)
 	}
-	if _, found := readRenewalItem(t, store, "anna"); !found { // read strictly: no via, no off left
+	if _, found := readRenewalItem(t, store, "anna"); !found {
 		t.Fatal("no item after the renewal")
 	}
 }

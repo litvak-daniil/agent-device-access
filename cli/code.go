@@ -15,26 +15,21 @@ import (
 )
 
 const (
-	// keepCodeEvery: add writes the short code's record again while it waits, since a BEP44 item may leave the DHT
-	// 2 hours after its last put.
-	keepCodeEvery = time.Hour
-	// checkCodeEvery: how often add reads the code's record back while it waits, to see a write of someone else.
+	// A BEP44 item may leave the DHT 2 hours after its last put, so add writes the code's record again while it waits.
+	keepCodeEvery  = time.Hour
 	checkCodeEvery = 15 * time.Second
 )
 
-// published is a short code of one device and the record add wrote under it last.
 type published struct {
 	device    string
 	code      shortcode.Code
 	entries   []string
-	v         []byte // the record's DNS packet
+	v         []byte
 	timestamp uint64
 	put       time.Time
 	checked   time.Time
 }
 
-// publishCode draws a short code and publishes the invite sealed under it through every gateway (CONTRACT.md, "Short
-// code").
 func (o *owner) publishCode(device, blob string) (*published, error) {
 	code, err := shortcode.New()
 	if err != nil {
@@ -48,8 +43,7 @@ func (o *owner) publishCode(device, blob string) (*published, error) {
 	return p, o.putCode(p)
 }
 
-// putCode writes p.entries under the code with a timestamp above the last one; one 2xx is enough. The code and the
-// timestamp are stored first, so that enroll can clear the record if add stops waiting.
+// The code and the timestamp are stored first, so that enroll can clear the record if add stops waiting.
 func (o *owner) putCode(p *published) error {
 	key := p.code.RecordKey()
 	v, err := pkarr.BuildRecord(key.Public().(ed25519.PublicKey), p.entries)
@@ -71,9 +65,7 @@ func (o *owner) putCode(p *published) error {
 	return nil
 }
 
-// watchCode runs while add waits. Whoever knows the code can sign under its key: a newer record than add's, or
-// another one with its timestamp, is someone else's, and a device that reads it joins the invite in it, of another
-// owner key. add stops there and says so. Every keepCodeEvery the record is written again.
+// Whoever knows the code can sign under its key: a record that is not add's is someone else's, and add stops.
 func (o *owner) watchCode(p *published) error {
 	if time.Since(p.checked) >= checkCodeEvery {
 		p.checked = time.Now()
@@ -92,7 +84,6 @@ func (o *owner) watchCode(p *published) error {
 	return nil
 }
 
-// storedCode is the code add stored for the device, and the timestamp of the record written under it last.
 func (o *owner) storedCode(device string) (*published, bool, error) {
 	stored, found, err := o.store.Read(shortCodeAccount(device))
 	if err != nil || !found {
@@ -110,9 +101,7 @@ func (o *owner) storedCode(device string) (*published, bool, error) {
 	return &published{device: device, code: code, timestamp: timestamp}, true, nil
 }
 
-// clearCode publishes the used-up record under the device's short code, so that the code reads as used, and forgets
-// the code: once the device is pinned, and when add makes a new code for the same device. A failure to publish is
-// said, not returned: the invite in the old record is used up or replaced, so the owner no longer reads its enrollment.
+// A failure to publish is said, not returned: the invite in the old record is already used up or replaced.
 func (o *owner) clearCode(device string) error {
 	p, found, err := o.storedCode(device)
 	if err != nil || !found {

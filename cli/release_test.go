@@ -12,12 +12,9 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// testReleaseSHA is the sha256 the test release serves for device-access-linux-arm64.
 const testReleaseSHA = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
-// TestMain keeps the package's tests off the network: a test that serves no release of its own gets a refused fetch
-// of the checksum, never an answer of github.com. With fakeJoinEnv set, the test binary plays the device's
-// device-access that the one line downloads and runs (lines_windows_test.go).
+// TestMain keeps the tests off the network; with fakeJoinEnv set, the test binary plays the device's device-access.
 func TestMain(m *testing.M) {
 	if out := os.Getenv(fakeJoinEnv); out != "" {
 		os.Exit(fakeJoin(out))
@@ -32,7 +29,6 @@ func (offline) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("the tests reach no network (%s)", r.URL)
 }
 
-// serveRelease serves the test's release over TLS; the checksum fetch trusts the server's certificate.
 func serveRelease(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
 	server := httptest.NewTLSServer(handler)
@@ -43,8 +39,6 @@ func serveRelease(t *testing.T, handler http.HandlerFunc) string {
 	return server.URL
 }
 
-// githubRelease answers the download of the checksum with a 302 to the asset host, as GitHub answers a release
-// download, and the asset with body.
 func githubRelease(body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -58,8 +52,6 @@ func githubRelease(body string) http.HandlerFunc {
 	}
 }
 
-// addAndJoin runs add for jetson-1 in issuer mode, where the fake issuer plays a device that joins at once, so that
-// add exits 0 unless something else fails; it returns the exit code, the lines on stdout and stderr.
 func addAndJoin(t *testing.T, args ...string) (int, []string, string) {
 	t.Helper()
 	f, store := newIssuerTest(t)
@@ -69,9 +61,6 @@ func addAndJoin(t *testing.T, args ...string) (int, []string, string) {
 	return code, strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"), stderr
 }
 
-// TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease: without --sha256, add reads <download URL>.sha256 through
-// GitHub's 302 to the asset host and prints the one line with that sha256 first, then the two short lines to type by
-// hand; the device joins and add exits 0.
 func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	url := serveRelease(t, githubRelease(testReleaseSHA+"  device-access-linux-arm64\n")) + "/download/v0.9.0/device-access-linux-arm64"
 	code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
@@ -96,10 +85,6 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	}
 }
 
-// TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy: a checksum that is missing, holds no sha256sum
-// line for the download's file, is longer than 512 bytes, or comes through a redirect to http or more than 5
-// redirects leaves the two short lines alone on stdout and one line on stderr saying why; add goes on and exits as
-// it would have. The http target of a redirect is never called.
 func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.T) {
 	var reached atomic.Int32
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,8 +132,6 @@ func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.
 	}
 }
 
-// TestParseChecksumTakesTheLineOfTheFile: the format of sha256sum and shasum -a 256, in text or binary mode, alone or
-// among the lines of other files; two different sums for the file, or none, are a failure.
 func TestParseChecksumTakesTheLineOfTheFile(t *testing.T) {
 	other := strings.Repeat("0", 64)
 	for _, c := range []struct{ text, want string }{
@@ -170,8 +153,6 @@ func TestParseChecksumTakesTheLineOfTheFile(t *testing.T) {
 	}
 }
 
-// TestAddFetchesNoChecksumGivenSha256OrAnHTTPDownload: --sha256 goes into the one line as given; a download URL over
-// plain http gets no fetch, only the two short lines and why. Neither calls the release host.
 func TestAddFetchesNoChecksumGivenSha256OrAnHTTPDownload(t *testing.T) {
 	var reached atomic.Int32
 	count := func(w http.ResponseWriter, r *http.Request) {

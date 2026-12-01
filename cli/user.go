@@ -21,20 +21,17 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// bundleEnv holds a user's bundle: b64 of JSON {"v":3,"typ":"bundle","sender","seed","pass"}. A secret like an API key.
+// bundleEnv holds a user's bundle, a secret like an API key.
 const bundleEnv = "DEVICE_ACCESS_BUNDLE"
 
-// blobShape is a signed blob: base64url parts joined by one ".", nothing else.
 var blobShape = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
 
 const (
 	infoPatience      = 30 * time.Second
-	execPatienceExtra = 30 * time.Second // beyond the command's own timeout: delivery and a device restart on the way
+	execPatienceExtra = 30 * time.Second // for delivery and a device restart on the way
 	// onlineWithin: a node publishes its record at start and every hour, so a newer one means it ran within the hour.
 	onlineWithin = 70 * time.Minute
 )
-
-// The users' commands (a Claude, a Codex, a person).
 
 func runUse(e *env, args []string) error {
 	if len(args) != 1 {
@@ -71,7 +68,6 @@ func runInfo(e *env, args []string) error {
 	return nil
 }
 
-// runExec ends with the device's exit code, or execFailed when the device refused or cut the order.
 func runExec(e *env, args []string) error {
 	flags := flag.NewFlagSet("exec", flag.ContinueOnError)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
@@ -111,10 +107,8 @@ func runLogout(e *env, args []string) error {
 	return logout(e.store, e.iss, e.out)
 }
 
-// runLogin reads `login [<sign-in link>] [--provider google|github]` (the browser) or `login [<sign-in link>] --password
-// [--email E]`. A sign-in link is kept for the later commands (issuerFromLink).
 func runLogin(e *env, args []string) error {
-	iss := e.iss // a sign-in link given here names the issuer instead
+	iss := e.iss
 	link := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		link, args = args[0], args[1:]
@@ -147,7 +141,6 @@ func runLogin(e *env, args []string) error {
 	return login(iss, *provider, newPrompt(e.out))
 }
 
-// runRequest reads `request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]`: a pass by the user's rule now.
 func runRequest(e *env, args []string) error {
 	flags := flag.NewFlagSet("request", flag.ContinueOnError)
 	kinds := flags.String("kinds", "info", "")
@@ -176,7 +169,6 @@ func bundleText(sender, seed, pass string) string {
 	return wire.B64(raw)
 }
 
-// identity is a user's key and pass, and where they came from.
 type identity struct {
 	name      string
 	key       ed25519.PrivateKey
@@ -198,7 +190,7 @@ func identityFromBundle(text, source string) (identity, error) {
 	return identityFrom(b.Sender, b.Seed, b.Pass, source)
 }
 
-// identityFrom reads the user's own pass without the owner key, but it must be the pass of this name and seed.
+// identityFrom checks the pass without the owner key, but it must be the pass of this name and seed.
 func identityFrom(name, seed, pass, source string) (identity, error) {
 	key, err := wire.Seed(seed)
 	var token wire.Token
@@ -221,11 +213,9 @@ func identityFrom(name, seed, pass, source string) (identity, error) {
 	return identity{name: name, key: key, pass: pass, token: token, transport: transport, source: source}, nil
 }
 
-// errNoUser: no bundle, no --sender and no default user: nothing was kept on this machine yet.
 var errNoUser = errors.New("no user")
 
-// loadIdentity: DEVICE_ACCESS_BUNDLE when it is set; else the store's item sender:<name>, where the name is --sender
-// (or DEVICE_ACCESS_SENDER) or the user `use` stored last.
+// DEVICE_ACCESS_BUNDLE wins; else sender:<name>, the name from --sender, DEVICE_ACCESS_SENDER or the last use.
 func loadIdentity(store Store, name string) (identity, error) {
 	if text := os.Getenv(bundleEnv); text != "" {
 		id, err := identityFromBundle(text, bundleEnv)
@@ -255,10 +245,7 @@ func loadIdentity(store Store, name string) (identity, error) {
 	return identityFrom(name, seed, pass, store.Where()+" item "+senderAccount(name))
 }
 
-// use keeps a bundle in the store and makes it the default user; "-" reads it from stdin, so that it stands in no
-// process's arguments (readable by every local user) and in no shell history. It writes under the renewal lock, as
-// every command that stores a pass does: a renewal that checked the stored pass and then writes its own never writes
-// over a bundle kept meanwhile (cli/renewal.go).
+// "-" reads stdin, so the bundle stands in no process's arguments or shell history; it writes under the renewal lock.
 func use(store Store, text string, out *output) error {
 	if text == "-" {
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes))
@@ -279,7 +266,6 @@ func use(store Store, text string, out *output) error {
 	return keep(store, id, out)
 }
 
-// keep stores the user's key and pass and makes the user the default one.
 func keep(store Store, id identity, out *output) error {
 	if err := storePass(store, id); err != nil {
 		return err
@@ -291,13 +277,10 @@ func keep(store Store, id identity, out *output) error {
 	return nil
 }
 
-// storePass writes the user's item sender:<name>, `<seed>:<pass>`.
 func storePass(store Store, id identity) error {
 	return store.Write(senderAccount(id.name), wire.B64(id.key.Seed())+":"+id.pass)
 }
 
-// status says which issuer is in use and from where, the membership there, who I am, what my pass allows, and whether
-// each device in it is online.
 func status(store Store, b *board, iss *issuer, name string, out *output) error {
 	if iss != nil {
 		out.print(fmt.Sprintf("issuer %s (from %s)", iss.base, iss.source))
@@ -331,12 +314,10 @@ func status(store Store, b *board, iss *issuer, name string, out *output) error 
 	return nil
 }
 
-// passExpiry is a pass's exp (unix seconds, wire.Token.Exp) as the commands print it, in UTC to the minute.
 func passExpiry(exp float64) string {
 	return time.Unix(int64(exp), 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// deviceState is "online" when the device's newest record is younger than onlineWithin, with its age and version.
 func deviceState(b *board, nodeKey string) string {
 	key, err := wire.PublicKey(nodeKey)
 	if err != nil {
@@ -361,9 +342,7 @@ func deviceState(b *board, nodeKey string) string {
 	return fmt.Sprintf("%s (record published %v ago, node %s)", state, age, record.NodeVersion)
 }
 
-// ask sends one order to one device: the pass (userFor: renewed when due, or a new one by the rule), the device's key
-// from it, its record from the board, then the channel. A record older than onlineWithin is said on stderr before the
-// wait, and the order still goes: the record may be late while the device is up.
+// An old record is said on stderr, and the order still goes: the record may be late while the device is up.
 func ask(store Store, b *board, iss *issuer, name, device, kind string, args map[string]any, patience time.Duration, out *output) (wire.Answer, error) {
 	id, err := userFor(store, iss, name, device, out)
 	if err != nil {
@@ -433,8 +412,8 @@ func orderMessage(id identity, device, kind string, args map[string]any) (wire.O
 	return wire.OrderMessage{Token: id.pass, Order: signed}, order.OrderID, err
 }
 
-// checkedAnswer takes an answer only when the node key from the pass signed it for this order and host. An answer
-// with sender null is not a refusal to rely on: the node keeps no answer to an order whose token it could not check.
+// checkedAnswer takes an answer only when the pass's node key signed it for this order and host. sender null is no
+// refusal to rely on: the node keeps no answer to an order whose token it could not check.
 func checkedAnswer(blob string, nodeKey ed25519.PublicKey, device, orderID string) (wire.Answer, error) {
 	var answer wire.Answer
 	if wire.Open(nodeKey, blob, &answer) != nil || answer.V != wire.Version || answer.Typ != "answer" {

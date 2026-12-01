@@ -12,18 +12,14 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
-// The sign-in link (docs/issuer.md): the issuer's project URL and its publishable key in one string, `<url>#<key>`, both
-// public. `login <sign-in link>` keeps it in <config dir>/sign-in-link, and every later command reads the issuer from there;
-// DEVICE_ACCESS_ISSUER, when set, wins over it (openIssuer). `link` prints it from whatever is configured.
+// The sign-in link is `<url>#<key>`, both public; DEVICE_ACCESS_ISSUER wins over the kept one (openIssuer).
 const signInLinkFile = "sign-in-link"
 
-// publishableKey: a project key as Supabase gives it (sb_publishable_..., or a legacy anon JWT with its dots).
+// sb_publishable_..., or a legacy anon JWT with its dots.
 var publishableKey = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
-// signInLink is the link of an issuer: its URL and its key, joined by "#".
 func signInLink(base, key string) string { return base + "#" + key }
 
-// parseSignInLink splits a sign-in link into the project URL (checked as DEVICE_ACCESS_ISSUER is) and the publishable key.
 func parseSignInLink(text string) (string, string, error) {
 	base, key, found := strings.Cut(strings.TrimSpace(text), "#")
 	base = strings.TrimRight(base, "/")
@@ -36,8 +32,6 @@ func parseSignInLink(text string) (string, string, error) {
 	return base, key, nil
 }
 
-// checkIssuerURL: the project URL https://<ref>.supabase.co, without a path; http:// only on the loopback (a local
-// Supabase). what names where the URL came from.
 func checkIssuerURL(base, what string) error {
 	u, err := url.Parse(base)
 	secure := err == nil && (u.Scheme == "https" || (u.Scheme == "http" && isLoopback(u.Hostname())))
@@ -52,7 +46,6 @@ func signInLinkPath() (string, error) {
 	return filepath.Join(dir, signInLinkFile), err
 }
 
-// storedSignInLink is the link login kept: its URL, its key and the file's path; found is false when there is none.
 func storedSignInLink() (base, key, path string, found bool, err error) {
 	path, err = signInLinkPath()
 	if err != nil {
@@ -72,7 +65,6 @@ func storedSignInLink() (base, key, path string, found bool, err error) {
 	return base, key, path, true, nil
 }
 
-// keepSignInLink stores the link for the later commands, written as the file store writes its items.
 func keepSignInLink(base, key string) (string, error) {
 	path, err := signInLinkPath()
 	if err != nil {
@@ -84,9 +76,7 @@ func keepSignInLink(base, key string) (string, error) {
 	return path, atomicfile.Write(path, []byte(signInLink(base, key)+"\n"), 0o600)
 }
 
-// issuerFromLink is the issuer of the sign-in link login was given, kept for the later commands. With DEVICE_ACCESS_ISSUER
-// set (configured, which wins over the link) the link must name the same project: it is kept, and the environment's
-// issuer serves this login.
+// With DEVICE_ACCESS_ISSUER set, the link must name the same project: it is kept, and the environment's issuer serves.
 func issuerFromLink(link string, configured *issuer, store Store, out *output) (*issuer, error) {
 	base, key, err := parseSignInLink(link)
 	if err != nil {
@@ -106,7 +96,6 @@ func issuerFromLink(link string, configured *issuer, store Store, out *output) (
 	return newIssuer(base, key, "the sign-in link in "+path, false, store), nil
 }
 
-// printLink is the command link: the sign-in link of the issuer in use, on stdout.
 func printLink(iss *issuer, out *output) error {
 	if iss == nil {
 		return needIssuer("link")

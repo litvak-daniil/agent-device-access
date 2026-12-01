@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// TestTheKeychainStoreKeepsReplacesAndDeletes: the macOS Keychain through security -i, in a service of the test's own
-// that it deletes at the end.
 func TestTheKeychainStoreKeepsReplacesAndDeletes(t *testing.T) {
 	raw := make([]byte, 4)
 	_, _ = rand.Read(raw)

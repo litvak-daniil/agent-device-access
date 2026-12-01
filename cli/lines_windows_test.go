@@ -20,20 +20,12 @@ var (
 	whitespace = regexp.MustCompile(`\s+`)
 )
 
-// readable is what PowerShell said, its errors out of the CLIXML that -EncodedCommand writes them in when stderr is
-// a pipe, on one line: PowerShell wraps a long message at the console width.
+// PowerShell writes errors as CLIXML when stderr is a pipe and wraps long messages at the console width.
 func readable(said string) string {
 	said = strings.ReplaceAll(said, "_x000D__x000A_", " ")
 	return whitespace.ReplaceAllString(clixmlTag.ReplaceAllString(said, ""), " ")
 }
 
-// TestTheOneLineRunsInWindowsPowerShellAndPwsh runs the Windows one line, as add prints it, in Windows PowerShell 5.1
-// and, where it is installed, PowerShell 7, with the environment `go test` has: in CI that is pwsh's, whose
-// PSModulePath keeps 5.1 from loading the script functions of its own modules (Get-FileHash among them). The binary
-// it downloads over HTTP is this test binary, which plays join (fakeJoin): it must get `join -` and on stdin the
-// invite, with nothing around it that join would not drop (5.1 puts a byte order mark before it and CRLF after it);
-// what join exits with must stop the line. A wrong sha256 runs nothing and says so; a release without a binary for
-// this arch says that.
 func TestTheOneLineRunsInWindowsPowerShellAndPwsh(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {

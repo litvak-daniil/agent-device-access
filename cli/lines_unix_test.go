@@ -13,11 +13,6 @@ import (
 	"testing"
 )
 
-// TestTheOneLineRunsInEveryShellHere runs the one line of this machine's OS, as add prints it for the release, in
-// every POSIX shell installed here (sh, bash, zsh, dash): it picks the binary of `uname -m`, checks its sha256 with
-// the OS's own tool, and runs it through sudo with `join -` and the invite on stdin. The release is file:// URLs of
-// fake binaries (shell scripts that write what they got), sudo a script that runs its arguments. A sha256 that does
-// not match runs nothing; an arch the release lacks stops the line saying so.
 func TestTheOneLineRunsInEveryShellHere(t *testing.T) {
 	osName := map[string]string{"linux": "linux", "darwin": "macos"}[runtime.GOOS]
 	target, err := findDeviceOS(osName)

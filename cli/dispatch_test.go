@@ -19,7 +19,7 @@ const (
 type dispatchCase struct {
 	args   []string
 	code   int
-	stderr string // a part of stderr; usageStart for the usage
+	stderr string
 }
 
 func checkDispatch(t *testing.T, cases []dispatchCase) {
@@ -32,8 +32,6 @@ func checkDispatch(t *testing.T, cases []dispatchCase) {
 	}
 }
 
-// TestTheDeviceCommandsOpenNoStoreAndNoIssuer: on a device neither the owner's store nor the issuer is configured, so
-// version and the device commands' usage and flag errors come before any of them is opened.
 func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
@@ -54,9 +52,6 @@ func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
 	})
 }
 
-// TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage: every command that is not a device's, an unknown one too,
-// opens the store, then the issuer, before it reads its arguments: a bad configuration is the error (exit 1, 255 for
-// exec), not the usage (exit 2); the store's comes before the issuer's.
 func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
 	newIssuerTest(t)
 	checkDispatch(t, []dispatchCase{{[]string{"bogus"}, 2, usageStart}, {[]string{"use"}, 2, usageStart}})
@@ -78,9 +73,6 @@ func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
 	})
 }
 
-// TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand: without DEVICE_ACCESS_ISSUER, login, mfa enroll
-// and request say a usage or flag error first, and only then that they need the issuer; request refuses before it
-// checks its devices and days.
 func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -105,12 +97,10 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 		{[]string{"import", "now"}, 2, usageStart},
 		{[]string{"member", "remove", "-x"}, 2, usageStart},
 		{[]string{"member", "remove", "a", "b"}, 2, usageStart},
-		// approve is gone with the approvals (design §3.12.1): an unknown command now.
 		{[]string{"approve"}, 2, usageStart},
 	})
 }
 
-// TestExecExits255WhenDeviceAccessFails, as ssh does; its usage is still exit 2, and info exits 1.
 func TestExecExits255WhenDeviceAccessFails(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -124,8 +114,6 @@ func TestExecExits255WhenDeviceAccessFails(t *testing.T) {
 	})
 }
 
-// usageCommands is what the usage text names under each role's heading ("owner (...):" is the role owner): the first
-// word of every line that starts with two spaces and a lowercase letter.
 func usageCommands() map[string][]string {
 	named := map[string][]string{}
 	role := ""
@@ -144,8 +132,6 @@ func usageCommands() map[string][]string {
 	return named
 }
 
-// TestABadFlagReachesOnlyTheCLIsOwnStderr: a command given a flag it does not know says the usage on its own stderr;
-// package flag's error and help never reach the process's stderr past it. run is left out: it starts the node.
 func TestABadFlagReachesOnlyTheCLIsOwnStderr(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
@@ -175,7 +161,6 @@ func TestABadFlagReachesOnlyTheCLIsOwnStderr(t *testing.T) {
 	if code, _, stderr := runMain("status", "--nope"); code != 2 || stderr != usage {
 		t.Fatalf("status --nope: exit %d, stderr %q", code, stderr)
 	}
-	// A device name is no argument of status: it would show the default user, not the one asked for.
 	if code, _, stderr := runMain("status", "jetson-1", "--sender", "claude"); code != 2 || stderr != usage {
 		t.Fatalf("status jetson-1 --sender claude: exit %d, stderr %q", code, stderr)
 	}
@@ -185,9 +170,6 @@ func sameNames(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-// TestUsageAndTheRouterNameTheSameCommands: under each role's heading usage names exactly the commands the table
-// gives that role. dispatch runs whatever the table names, so every command usage names is reachable, and the
-// router takes no command usage does not name.
 func TestUsageAndTheRouterNameTheSameCommands(t *testing.T) {
 	table := map[string][]string{}
 	for name, c := range commands {

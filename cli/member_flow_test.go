@@ -13,15 +13,10 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The member flow (docs/issuer.md, design §3.11) through the command entry points, against the fake issuer and the file
-// store of newIssuerTest.
-
-// everyDevice is a member's rule as member add makes it by default: every device, info and exec, 7 days, may add.
 func everyDevice() *ruleAnswer {
 	return &ruleAnswer{Sub: "anna", Devices: []string{"*"}, Kinds: []string{"info", "exec"}, MaxDays: 7, MayAddDevices: true}
 }
 
-// withoutIssuerVariables unsets DEVICE_ACCESS_ISSUER and its key: only a kept sign-in link can name the issuer.
 func withoutIssuerVariables(t *testing.T) {
 	t.Setenv(issuerEnv, "")
 	t.Setenv(issuerKeyEnv, "")
@@ -31,13 +26,10 @@ func signInLinkFilePath() string {
 	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "device-access", "sign-in-link")
 }
 
-// postPasses is how many POST /pass reached the issuer.
 func postPasses(f *fakeIssuer) int {
 	return len(slices.DeleteFunc(issuerCalls(f), func(call string) bool { return call != "POST /functions/v1/issuer/pass" }))
 }
 
-// TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable: `login <sign-in link>` keeps the link in the config dir;
-// status, link and exec then reach the issuer without DEVICE_ACCESS_ISSUER; logout keeps the link.
 func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 	f, store := newIssuerTest(t)
 	withoutIssuerVariables(t)
@@ -74,8 +66,6 @@ func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T)
 	}
 }
 
-// TestTheEnvironmentWinsOverAKeptSignInLink: DEVICE_ACCESS_ISSUER names the issuer when set, status says so, and login
-// refuses a link of another project; a damaged link file stops every command, naming it.
 func TestTheEnvironmentWinsOverAKeptSignInLink(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -111,9 +101,6 @@ func TestTheEnvironmentWinsOverAKeptSignInLink(t *testing.T) {
 	}
 }
 
-// TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt: a member who is logged in and holds no pass gets one by
-// the rule (every device, the rule's kinds, one day, this machine's key), kept as request keeps one; the order goes out
-// with it; the next command asks nothing.
 func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -146,7 +133,7 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	if code, stdout, stderr := runMain("info", "jetson-1"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || stderr != "" {
 		t.Fatalf("info exit %d: %q %q", code, stdout, stderr)
 	}
-	if postPasses(f) != 1 { // the second command asked GET /me only
+	if postPasses(f) != 1 {
 		t.Fatalf("the second command asked the issuer: %v", issuerCalls(f))
 	}
 	code, stdout, _ = runMain("status")
@@ -156,8 +143,6 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	}
 }
 
-// TestAPassThatDoesNotNameTheDeviceIsReplaced: a pass from request that names jetson-1 only, and a device added
-// later: exec there gets a pass by the rule that names both, under the same name and key, and sends the order with it.
 func TestAPassThatDoesNotNameTheDeviceIsReplaced(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -181,8 +166,6 @@ func TestAPassThatDoesNotNameTheDeviceIsReplaced(t *testing.T) {
 	}
 }
 
-// TestARuleThatDoesNotCoverTheDeviceStopsAndAsksNothing: a rule of other devices, no rule, a device the issuer does
-// not hold, no login: the command stops with what to run, and no POST /pass is sent, so nothing waits on the owner.
 func TestARuleThatDoesNotCoverTheDeviceStopsAndAsksNothing(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -216,8 +199,6 @@ func TestARuleThatDoesNotCoverTheDeviceStopsAndAsksNothing(t *testing.T) {
 	}
 }
 
-// TestABundleIsNeverReplaced: a bundle in DEVICE_ACCESS_BUNDLE or kept with `use` that does not name the device is the
-// error it always was; the issuer is not asked, though the user is logged in and the rule covers the device.
 func TestABundleIsNeverReplaced(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -244,7 +225,6 @@ func TestABundleIsNeverReplaced(t *testing.T) {
 	}
 }
 
-// TestMemberAddListAndRemove: the owner's commands, the bodies they send and what they print.
 func TestMemberAddListAndRemove(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -306,8 +286,6 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	}
 }
 
-// TestMemberRemoveSaysWhatWentAndWhatStays: the devices the member added, the owner's own passes for the member's name
-// (named with their revoke command, not revoked), and a refusal after the rule went: the passes that stay valid.
 func TestMemberRemoveSaysWhatWentAndWhatStays(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -340,8 +318,6 @@ func sameMember(a, b contractMember) bool {
 	return a.Email == b.Email && slices.Equal(a.Devices, b.Devices) && slices.Equal(a.Kinds, b.Kinds) && a.MaxDays == b.MaxDays && a.MayAddDevices == b.MayAddDevices
 }
 
-// TestAMemberWhoMayAddDevicesAddsOne: add as a member goes through the same issuer routes as the owner's; without the
-// flag the issuer's refusal is the error.
 func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -364,8 +340,6 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	}
 }
 
-// TestRemoveTakesADeviceOffTheList: in the issuer mode the issuer's list and this machine's pin; in the local mode the
-// pin; a device that is not there is the error.
 func TestRemoveTakesADeviceOffTheList(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -406,8 +380,6 @@ func TestRemoveTakesADeviceOffTheList(t *testing.T) {
 	}
 }
 
-// TestDevicesInTheIssuerModeListsWhatTheRuleCovers: a member sees the devices of the issuer that the rule covers, with
-// the board's state, though this machine enrolled none.
 func TestDevicesInTheIssuerModeListsWhatTheRuleCovers(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -420,7 +392,6 @@ func TestDevicesInTheIssuerModeListsWhatTheRuleCovers(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online (record published 0s ago, node v-test)") || strings.Count(stdout, "\n") != 1 {
 		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
 	}
-	// The owner sees every device, whatever his rule names (finding 11: his registered list follows his rule).
 	f.with(func() { f.admin = true })
 	code, stdout, stderr = runMain("devices")
 	if code != 0 || !strings.Contains(stdout, "jetson-1  node key ") || !strings.Contains(stdout, "\npi-2  node key ") {
@@ -428,8 +399,6 @@ func TestDevicesInTheIssuerModeListsWhatTheRuleCovers(t *testing.T) {
 	}
 }
 
-// TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits: a record older than status calls online is said on stderr,
-// and the order still goes out.
 func TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -442,16 +411,12 @@ func TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits(t *testing.T) {
 	}
 }
 
-// TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow: against the function of v0.4.0 (no /me, no member routes) what
-// existed works: exec with a pass that names the device asks nothing new, status still answers, devices lists this
-// machine's pins as before and says why; the new commands fail naming the 404.
 func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.withoutMemberRoutes = true })
 	device := newFakeDevice(t, f, "jetson-1")
 	id := requestGranted(t, f, store, time.Hour, "jetson-1", "--kinds", "info,exec")
-	// The pass cannot be checked (no GET /me): it carries the order as it is, and one stderr line says so.
 	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" ||
 		!strings.Contains(stderr, "device-access: the pass of anna was not checked with the issuer (GET /me failed: the issuer has no GET /me") {
 		t.Fatalf("exec exit %d: %q %q", code, stdout, stderr)

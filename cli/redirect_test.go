@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// A gateway or the issuer answering 302 is not followed: the target of the redirect is never called, and the
-// caller sees the 302 itself.
 func TestTheCLIFollowsNoRedirectOfAGatewayOrTheIssuer(t *testing.T) {
 	var reached atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

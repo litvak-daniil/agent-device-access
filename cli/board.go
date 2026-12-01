@@ -29,14 +29,12 @@ func gateways() []string { return listFromEnv("DEVICE_ACCESS_GATEWAYS", wire.Pub
 
 func relays() []string { return listFromEnv("DEVICE_ACCESS_RELAYS", wire.PublicRelays) }
 
-// board is the gateways plus the highest timestamp this client verified per key (CONTRACT.md, "Board" 3), kept in
-// <config dir>/board-timestamps.json, so that no later call takes an older record.
+// board keeps the highest timestamp verified per key (CONTRACT.md, "Board" 3), so no later call takes an older record.
 type board struct {
 	client *pkarr.Client
 	floor  string
 }
 
-// openBoard keeps the floor next to the known_devices file, where the CLI of 16b7710 kept it too.
 func openBoard() (*board, error) {
 	known, err := openKnownDevices()
 	if err != nil {
@@ -59,7 +57,6 @@ func (b *board) put(key ed25519.PrivateKey, entries []string, timestamp uint64) 
 	return b.client.PutAll(context.Background(), pub, packet), nil
 }
 
-// verified is every packet a gateway serves under the key whose signature checks.
 func (b *board) verified(key ed25519.PublicKey) ([]pkarr.Packet, []pkarr.Result) {
 	var packets []pkarr.Packet
 	results := make([]pkarr.Result, len(b.client.Gateways))
@@ -74,8 +71,7 @@ func (b *board) verified(key ed25519.PublicKey) ([]pkarr.Packet, []pkarr.Result)
 	return packets, results
 }
 
-// newest is the verified packet with the highest timestamp, or nil. One older than a timestamp verified before is an
-// error, and a newer one raises the floor.
+// newest: a packet older than one verified before is an error, and a newer one raises the floor.
 func (b *board) newest(key ed25519.PublicKey) (*pkarr.Packet, []pkarr.Result, error) {
 	packet, results := b.client.GetNewest(context.Background(), key)
 	if packet == nil {
@@ -93,12 +89,7 @@ func (b *board) newest(key ed25519.PublicKey) (*pkarr.Packet, []pkarr.Result, er
 	return packet, results, nil
 }
 
-// highest is the highest timestamp verified under the key: that of the newest packet the gateways serve now (its
-// signature checked) or the highest seen before, whichever is higher; 0 when there is neither. It raises the floor as
-// newest does, but a packet older than one seen before is no error here: the caller compares, and a write's read-back
-// reports a stale board. answered is false when no gateway answered the read, as the issuer counts an answer
-// (answered, handlers.ts): none served a packet whose signature checks and none said it holds no record (404); the
-// results say why.
+// Unlike newest, an older packet is no error here: the caller compares, and a write's read-back reports a stale board.
 func (b *board) highest(key ed25519.PublicKey) (timestamp uint64, answered bool, results []pkarr.Result, err error) {
 	packet, results := b.client.GetNewest(context.Background(), key)
 	var served uint64
@@ -109,19 +100,15 @@ func (b *board) highest(key ed25519.PublicKey) (timestamp uint64, answered bool,
 	return max(seen, served), gatewaysAnswered(packet, results), results, err
 }
 
-// gatewaysAnswered is whether a read of the board got an answer, as the issuer counts one: a packet whose signature checks,
-// or a gateway that said it holds no record under the key.
+// As the issuer counts an answer (handlers.ts): a packet whose signature checks, or a gateway's 404 for the key.
 func gatewaysAnswered(packet *pkarr.Packet, results []pkarr.Result) bool {
 	return packet != nil || slices.ContainsFunc(results, holdsNoRecord)
 }
 
-// holdsNoRecord: the gateway answered that it holds no record under the key.
 func holdsNoRecord(result pkarr.Result) bool {
 	return result.Err == nil && result.Status == http.StatusNotFound
 }
 
-// lockBeside takes the exclusive lock of path+".lock", which a read-modify-write of path holds, since two CLI
-// processes may run at once. The returned function lets it go.
 func lockBeside(path string) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -137,8 +124,6 @@ func lockBeside(path string) (unlock func(), err error) {
 	return func() { unlockFile(lock); lock.Close() }, nil
 }
 
-// raiseFloor returns the highest timestamp seen for the name before this call, and raises it to timestamp. The file
-// is locked, since two CLI processes may run at once.
 func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 	unlock, err := lockBeside(b.floor)
 	if err != nil {
@@ -168,7 +153,6 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 // knownDevices is the owner's enrolled devices, like ssh's known_hosts: one line `<device> <node key>`.
 type knownDevices struct{ path string }
 
-// openKnownDevices: the file DEVICE_ACCESS_KNOWN_DEVICES names (as in 16b7710), else <config dir>/known_devices.
 func openKnownDevices() (knownDevices, error) {
 	if path := os.Getenv("DEVICE_ACCESS_KNOWN_DEVICES"); path != "" {
 		return knownDevices{path: path}, nil
@@ -202,7 +186,7 @@ func (k knownDevices) pinned() (map[string]string, error) {
 	return pins, scanner.Err()
 }
 
-// pin appends the device's line; pin and unpin hold the file's lock, so one never loses the other's change.
+// pin and unpin hold the file's lock, so one never loses the other's change.
 func (k knownDevices) pin(device, key string) error {
 	unlock, err := lockBeside(k.path)
 	if err != nil {
@@ -220,7 +204,6 @@ func (k knownDevices) pin(device, key string) error {
 	return file.Sync()
 }
 
-// unpin drops the device's line, writing the file as the store writes its items.
 func (k knownDevices) unpin(device string) error {
 	unlock, err := lockBeside(k.path)
 	if err != nil {

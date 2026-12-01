@@ -22,19 +22,14 @@ import (
 const (
 	inviteTTL = 24 * time.Hour
 	day       = 24 * time.Hour
-	// revokedKeptAfterExpiry: a revoked pass leaves the owner record a day after it expired; a node refuses it as
-	// expired by then, also with a clock a day behind.
+	// A node refuses a pass this long past its exp anyway, even with a clock a day behind.
 	revokedKeptAfterExpiry = day
 	pollEvery              = 5 * time.Second
-	// maxPassDays: the longest pass, in both modes and for a member's rule: the issuer's MAX_DAYS
-	// (supabase/functions/issuer/lib.ts). A local pass that ends further away would block `import`, which takes an
-	// exp at most 31 days ahead.
-	maxPassDays = 30
-	// revokeTakesEffect: what a revoke says once the owner record that lists the pass is published, in both modes.
+	// The issuer's MAX_DAYS (supabase/functions/issuer/lib.ts); a longer local pass would block import (31 days max).
+	maxPassDays       = 30
 	revokeTakesEffect = "devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back"
 )
 
-// checkDays: --days is a whole number from 1 to maxPassDays.
 func checkDays(days int) error {
 	if days < 1 || days > maxPassDays {
 		return fmt.Errorf("--days %d is not a whole number from 1 to %d", days, maxPassDays)
@@ -42,44 +37,33 @@ func checkDays(days int) error {
 	return nil
 }
 
-// downloadURL: a scheme, a host and a path, nothing a shell would read differently inside single quotes.
+// downloadURL admits nothing a shell would read differently inside single quotes.
 var (
 	downloadURL = regexp.MustCompile(`^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%+/-]*)?$`)
 	sha256Hex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// owner runs the owner's commands. The open invites, the short codes and the enrolled devices are on this machine in
-// both modes; what depends on where the owner key lives is the mode's.
 type owner struct {
 	store Store
 	known knownDevices
 	board *board
 	out   *output
 	mode  ownerMode
-	iss   *issuer // nil in the local mode; devices reads the issuer through it
+	iss   *issuer // nil in the local mode
 }
 
-// ownerMode is what the owner's commands do differently where the owner key lives: on this machine (localMode,
-// owner_local.go) or in the issuer (issuerMode, owner_issuer.go).
 type ownerMode interface {
-	// init is the command init: the local mode makes the owner key, the issuer mode refuses.
 	init() error
-	// ensureKey makes the owner key when there is none, before add's first invite.
 	ensureKey() error
 	publicKey() (ed25519.PublicKey, error)
 	signInvite(invite wire.Invite) (string, error)
-	// registerDevice runs once add or enroll pinned the device, before the invite is used up.
 	registerDevice(device, nodeKey string) error
-	// signPass signs the user's pass for the sender key made here.
 	signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error)
-	// revoke revokes a checked pass id and publishes the owner record that lists it.
 	revoke(jti string) error
-	// removeDevice takes the device off the list passes are signed for; pinned: this machine's known_devices has it.
+	// pinned: this machine's known_devices has the device.
 	removeDevice(device string, pinned bool) error
 }
 
-// openOwner is the one place that chooses the owner's mode: e.iss is openIssuer's client, nil in the local mode (no
-// DEVICE_ACCESS_ISSUER and no kept sign-in link).
 func openOwner(e *env) *owner {
 	o := &owner{store: e.store, known: e.known, board: e.board, out: e.out, iss: e.iss}
 	if e.iss == nil {
@@ -90,9 +74,6 @@ func openOwner(e *env) *owner {
 	return o
 }
 
-// The owner's commands (on his Mac). member is in member.go.
-
-// runInit takes no arguments and ignores any it is given.
 func runInit(e *env, _ []string) error { return openOwner(e).mode.init() }
 
 func runEnroll(e *env, args []string) error {
@@ -199,16 +180,14 @@ Revoke it with: device-access revoke %[6]s`,
 type addOptions struct {
 	device      string
 	os          deviceOS
-	arch        string // "": every arch of the release, the one line picks; or one, as --download-url
-	downloadURL string // "": the release's
-	sha256      string // "" when the owner gave none: then add reads the one of <download URL>.sha256
+	arch        string
+	downloadURL string
+	sha256      string
 	kinds       []string
 	relays      []string
 	wait        time.Duration
 }
 
-// downloads are the binaries the one line may fetch: the one of --download-url or --arch, or else every one of the
-// release for the OS; and the URL of the two short lines.
 func (opts addOptions) downloads() ([]download, string) {
 	if opts.downloadURL != "" {
 		return []download{{url: opts.downloadURL, sha256: opts.sha256}}, opts.downloadURL
@@ -224,8 +203,6 @@ func (opts addOptions) downloads() ([]download, string) {
 	return downloads, downloads[0].url
 }
 
-// readChecksums fills in the sha256 the owner did not give from <download URL>.sha256; the first that cannot be read
-// is the error.
 func readChecksums(downloads []download) error {
 	for i := range downloads {
 		if downloads[i].sha256 != "" {
@@ -240,10 +217,6 @@ func readChecksums(downloads []download) error {
 	return nil
 }
 
-// add makes a one-time invite for the device, publishes it sealed under a short code, prints the one line to paste on
-// the device for its OS (given a sha256 of each download: the owner's, or the one beside it) and the two short lines
-// to type instead, and waits until the device's enrollment record and device record are on the board; then the
-// device is pinned and ready. Without every sha256 it prints the two short lines alone and says why.
 func (o *owner) add(opts addOptions) error {
 	if !wire.NamePattern.MatchString(opts.device) {
 		return fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", opts.device)
@@ -324,8 +297,6 @@ func (o *owner) add(opts addOptions) error {
 	return nil
 }
 
-// codeGateways are the owner's gateways for the short line, where join reads the code's record, when they are not the
-// ones compiled into the binary; "" when they are.
 func (o *owner) codeGateways() string {
 	if slices.Equal(o.board.client.Gateways, wire.PublicGateways) {
 		return ""
@@ -333,8 +304,6 @@ func (o *owner) codeGateways() string {
 	return strings.Join(o.board.client.Gateways, ",")
 }
 
-// invite stores the invite's public key and expiry and returns the invite the mode signed and its public key. The
-// invite key is made here in both modes.
 func (o *owner) invite(opts addOptions, ownerPub ed25519.PublicKey) (string, ed25519.PublicKey, error) {
 	invitePub, invitePriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -388,8 +357,7 @@ func (o *owner) openInvite(device string) (ed25519.PublicKey, error) {
 
 var errNotJoined = errors.New("not joined yet")
 
-// enrollment is the one enrollment record under the invite key. Records that name different devices are a failure:
-// anyone who saw the install line holds the invite key until enroll, and could publish a record of his own.
+// Records naming different devices fail: anyone who saw the install line holds the invite key and could publish one.
 func (o *owner) enrollment(device string, invitePub ed25519.PublicKey) (records.Enrollment, error) {
 	packets, results := o.board.verified(invitePub)
 	if len(packets) == 0 {
@@ -416,7 +384,6 @@ func (o *owner) enrollment(device string, invitePub ed25519.PublicKey) (records.
 	return found[0], nil
 }
 
-// waitForEnrollment polls the gateways for the enrollment record; watch runs at every poll.
 func (o *owner) waitForEnrollment(device string, invitePub ed25519.PublicKey, deadline time.Time, watch func() error) (records.Enrollment, error) {
 	for {
 		record, err := o.enrollment(device, invitePub)
@@ -475,7 +442,6 @@ func (o *owner) pinAndUseUp(device string, record records.Enrollment) error {
 	return o.clearCode(device)
 }
 
-// pass makes a user's key pair here, in both modes, has the mode sign the user's pass for it and returns the bundle.
 func (o *owner) pass(user string, devices, kinds []string, days int) (string, wire.Token, error) {
 	if !wire.NamePattern.MatchString(user) {
 		return "", wire.Token{}, fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", user)
@@ -500,14 +466,12 @@ func (o *owner) pass(user string, devices, kinds []string, days int) (string, wi
 	return bundleText(user, wire.B64(senderKey.Seed()), signed), token, nil
 }
 
-// revocations is the owner record last published.
 type revocations struct {
 	RevSeq      int64              `json:"rev_seq"`
 	TimestampUs uint64             `json:"timestamp_us"`
 	Revoked     map[string]float64 `json:"revoked"`
 }
 
-// revoke checks the pass id and has the mode revoke the pass and publish the owner record that lists it.
 func (o *owner) revoke(jti string) error {
 	if !wire.IDPattern.MatchString(jti) {
 		return fmt.Errorf("%q is not a pass id (32 lowercase hex characters)", jti)
@@ -515,8 +479,7 @@ func (o *owner) revoke(jti string) error {
 	return o.mode.revoke(jti)
 }
 
-// remove takes a device off the list passes are signed for: the issuer's in the issuer mode, and this machine's
-// known_devices. The device itself keeps running, and a pass granted before keeps working on it until it expires.
+// The device keeps running, and a pass granted before keeps working on it until it expires.
 func (o *owner) remove(device string) error {
 	if !wire.NamePattern.MatchString(device) {
 		return fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", device)
@@ -546,8 +509,6 @@ func (o *owner) remove(device string) error {
 	return nil
 }
 
-// devices lists the devices with their board records: in the issuer mode the ones the caller's rule covers as the
-// issuer holds them (GET /me; every one for the owner, all_devices), in the local mode the ones enrolled on this machine.
 func (o *owner) devices() error {
 	if o.iss != nil {
 		return o.issuerDevices()
@@ -580,7 +541,7 @@ func (o *owner) issuerDevices() error {
 	}
 	shown, whose := me.Registered, "that your rule covers"
 	if me.Admin && me.AllDevices != nil {
-		shown, whose = me.AllDevices, "(you are the owner: every device)" // the owner sees every device, rule or not
+		shown, whose = me.AllDevices, "(you are the owner: every device)"
 	}
 	if len(shown) == 0 {
 		o.out.print(fmt.Sprintf("no device in the issuer %s %s", o.iss.base, whose))
@@ -592,7 +553,6 @@ func (o *owner) issuerDevices() error {
 	return nil
 }
 
-// current drops the passes that expired more than revokedKeptAfterExpiry ago.
 func current(passes map[string]float64) map[string]float64 {
 	cutoff := float64(time.Now().Add(-revokedKeptAfterExpiry).Unix())
 	kept := map[string]float64{}
@@ -604,7 +564,7 @@ func current(passes map[string]float64) map[string]float64 {
 	return kept
 }
 
-// readJSON reads an item written by writeJSON. A missing item reads as {}: a map comes back empty, not nil.
+// A missing item reads as {}: a map comes back empty, not nil.
 func readJSON[T any](store Store, account string) (T, error) {
 	var value T
 	text, found, err := store.Read(account)

@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// TestPinAndUnpinHoldTheLockOfKnownDevices: pin and unpin read and write known_devices under the same lock as the
-// board's floor, since two CLI processes may run at once: while another holder has the lock, neither returns.
 func TestPinAndUnpinHoldTheLockOfKnownDevices(t *testing.T) {
 	known := knownDevices{path: filepath.Join(t.TempDir(), "known_devices")}
 	if err := known.pin("jetson-1", randomKey()); err != nil {

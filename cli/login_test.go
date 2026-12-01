@@ -12,7 +12,6 @@ import (
 	"unicode"
 )
 
-// useStdin makes the text the process's stdin for the rest of the test, as a pipe from a password manager would be.
 func useStdin(t *testing.T, text string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "stdin")
@@ -31,8 +30,6 @@ func useStdin(t *testing.T, text string) {
 	})
 }
 
-// TestATokenAnswerWithoutExpiresAtIsAnError: Supabase Auth sets expires_at on every token answer; one without it is
-// an error that names the call, no expiry is made up from expires_in, and no session is stored.
 func TestATokenAnswerWithoutExpiresAtIsAnError(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.with(func() { f.password, f.noExpiresAt = testPassword, true })
@@ -46,7 +43,6 @@ func TestATokenAnswerWithoutExpiresAtIsAnError(t *testing.T) {
 	}
 }
 
-// verifiedFactor gives the fake's user a verified TOTP factor and returns its id.
 func (f *fakeIssuer) verifiedFactor() string {
 	id := fakeUUID(1)
 	f.with(func() {
@@ -64,8 +60,6 @@ func storedSession(t *testing.T, store Store) issuerSession {
 	return session
 }
 
-// TestTheLoginCallbackEndsOnlyWithACodeThatWorks is §3.8.6: a callback with an error does not end the login, and its
-// control bytes never reach the terminal; a code that Auth refuses keeps the login waiting; the next good code ends it.
 func TestTheLoginCallbackEndsOnlyWithACodeThatWorks(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.with(func() { f.code = "auth-code-1" })
@@ -97,7 +91,7 @@ func TestTheLoginCallbackEndsOnlyWithACodeThatWorks(t *testing.T) {
 			t.Fatalf("stderr carries the control or format character %U: %q", r, stderr)
 		}
 	}
-	for _, escape := range []byte{0x1b, 0x07, 0x9b} { // ESC, BEL, and the byte of C1 CSI; invalid UTF-8 is shown as U+FFFD
+	for _, escape := range []byte{0x1b, 0x07, 0x9b} { // ESC, BEL, C1 CSI
 		if strings.IndexByte(stderr, escape) >= 0 {
 			t.Fatalf("stderr carries the byte %#x: %q", escape, stderr)
 		}
@@ -113,8 +107,6 @@ func TestTheLoginCallbackEndsOnlyWithACodeThatWorks(t *testing.T) {
 	})
 }
 
-// TestLoginRaisesTheSessionToAAL2WithTheCodeOfAVerifiedFactor is §3.8.4: the browser's login gives an aal1 session;
-// the account has a verified TOTP factor, so the CLI asks the code, challenges and verifies, and keeps the aal2 session.
 func TestLoginRaisesTheSessionToAAL2WithTheCodeOfAVerifiedFactor(t *testing.T) {
 	f, store := newIssuerTest(t)
 	factorID := f.verifiedFactor()
@@ -138,8 +130,6 @@ func TestLoginRaisesTheSessionToAAL2WithTheCodeOfAVerifiedFactor(t *testing.T) {
 	})
 }
 
-// TestLoginWithPasswordReadsStdinThenAsksTheSecondFactor is §3.8.6: the email and the password from stdin, the password
-// grant, then the code; the password is never shown. A wrong password and a wrong code store nothing.
 func TestLoginWithPasswordReadsStdinThenAsksTheSecondFactor(t *testing.T) {
 	f, store := newIssuerTest(t)
 	factorID := f.verifiedFactor()
@@ -187,8 +177,6 @@ func TestLoginWithPasswordReadsStdinThenAsksTheSecondFactor(t *testing.T) {
 	}
 }
 
-// TestMFAEnrollVerifiesOneCodeAndKeepsTheAAL2Session is §3.8.4: POST /factors for TOTP, the URI and the secret on
-// stdout, one code, challenge and verify; the aal2 session is stored and its refresh keeps it.
 func TestMFAEnrollVerifiesOneCodeAndKeepsTheAAL2Session(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -222,8 +210,6 @@ func TestMFAEnrollVerifiesOneCodeAndKeepsTheAAL2Session(t *testing.T) {
 	}
 }
 
-// TestMFAEnrollWithAWrongCodeStoresNothing: Auth's 422 is the CLI's error, the factor stays unverified, and the aal1
-// session stays as it was.
 func TestMFAEnrollWithAWrongCodeStoresNothing(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -242,7 +228,6 @@ func TestMFAEnrollWithAWrongCodeStoresNothing(t *testing.T) {
 		}
 		f.password = testPassword
 	})
-	// The unverified factor is no second factor: a login asks no code and stays aal1.
 	useStdin(t, testPassword+"\n")
 	code, _, stderr = runMain("login", "--password", "--email", testEmail)
 	if code != 0 || strings.Contains(stderr, "type the code") || !strings.Contains(stderr, "logged in as "+testEmail+" (aal1)") {
@@ -253,7 +238,6 @@ func TestMFAEnrollWithAWrongCodeStoresNothing(t *testing.T) {
 	}
 }
 
-// TestPrintableRemovesControlAndFormatCharacters: what the terminal must never get from outside.
 func TestPrintableRemovesControlAndFormatCharacters(t *testing.T) {
 	for in, want := range map[string]string{
 		"a\x1b[31mb\x07c":          "a[31mbc",
@@ -267,9 +251,6 @@ func TestPrintableRemovesControlAndFormatCharacters(t *testing.T) {
 	}
 }
 
-// TestAnErrorTextKeepsItsFullLengthWithoutItsEscapes: the issuer's and Auth's error texts name the failed step and
-// each gateway's answer, so errorText removes control and format characters but cuts nothing, unlike the login's
-// callback text.
 func TestAnErrorTextKeepsItsFullLengthWithoutItsEscapes(t *testing.T) {
 	reason := "no gateway answered the read of the owner record (" + strings.Repeat("https://gateway.example timeout; ", 20) + ")"
 	got := errorText([]byte(`{"error":"` + reason + `\u001b]52;c;eA==\u0007‮"}`))
