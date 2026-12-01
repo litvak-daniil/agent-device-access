@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.9.0 (2026-12-01)
 
 1. Passes from the issuer come only by the member's current rule: the approvals are gone. `device-access approve`,
    `GET /requests`, `POST /approve` and their SQL functions are removed (an approval never expired, and it outlived a

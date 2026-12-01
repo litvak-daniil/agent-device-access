@@ -101,7 +101,7 @@ func (f *upgradingDevice) exec(line string, _ int) (string, int, error) {
 	f.lines = append(f.lines, line)
 	switch {
 	case strings.Contains(line, "upgrade --"):
-		return "upgrade to v0.8.0 started outside the node's service (the systemd unit device-access-upgrade)\n", f.startCode, nil
+		return "upgrade to " + ReleaseTag + " started outside the node's service (the systemd unit device-access-upgrade)\n", f.startCode, nil
 	case strings.Contains(line, "status.json"):
 		if status := next(&f.statuses); status != "" {
 			return status + "\n", 0, nil
