@@ -26,7 +26,9 @@ the field `relays` of `/health`. A device installed from 16b7710 works with this
 2. **Sender** (Claude, Codex, a cloud agent, a person): holds one Ed25519 key; its public key is named in its token.
    Signs every order. **(v3, D8, D10)** Its name, seed and token travel as one **bundle** (`DEVICE_ACCESS_BUNDLE`,
    b64 of JSON `{"v":3,"typ":"bundle","sender","seed","pass"}`), a secret like an API key, or are kept by
-   `device-access use` in the Keychain (macOS) or a 0600 file.
+   `device-access use` in the Keychain (macOS) or a 0600 file. On Windows the 0600 is not an access list: the file
+   takes that of its directory, `%AppData%\device-access\secrets` unless `XDG_CONFIG_HOME` is set, which by default
+   lets in the user, SYSTEM and the Administrators.
 3. **Node** (the device's program): knows the owner public key and its own name; makes its own Ed25519 key on first
    start and keeps it in a file. Signs every answer and, **(v3)**, its device record.
 4. **(v3) Gateways** (Pkarr HTTPS gateways) and **relays** (Nostr relays): carry bytes. They may drop, delay, repeat,
@@ -67,7 +69,7 @@ the field `relays` of `/health`. A device installed from 16b7710 works with this
 4. Answer (signed by the node's key):
    `{"v":3,"typ":"answer","order_id":"<id>","host":"<node>","decision":"accepted"|"refused"|"interrupted","reason":"<code or empty>","sender":"<sub or null>","output":"<text>","exit_code":<int or null>}`.
    `exit_code` is the exit status of an accepted `exec`, `null` in every other answer. `output` is `""` in a refusal,
-   except `cannot start /bin/sh`.
+   except `cannot start /bin/sh` (`cannot start cmd.exe` on a Windows device).
 5. Invite (signed by the owner):
    `{"v":3,"typ":"invite","name":"<node>","owner_key":"<b64 pub>","invite_seed":"<b64 32 bytes>","gateways":["<url>",...],"relays":["<url>",...],"kinds":["<kind>",...],"exp":<t>}`.
    **(v3, D2)** `invite_seed` is the seed of the one-time invite key: the invite is a secret until the owner enrolls
@@ -87,16 +89,22 @@ Unchanged from v2.
 2. `sleep`, args `{"seconds": <n>}`, 0–3600: waits n seconds; output `slept <n>s`.
 3. `info`, args `{}` (ignored), read-only: output is JSON text with exactly `hostname`, `os`, `arch`, `kernel`,
    `uptime_s`, `load1`, `mem_total_mb`, `mem_available_mb`, `root_free_mb` (what `df` shows as Avail), `node_version`.
-   A fact that cannot be read is `null`; on macOS (contract suite only) the four `/proc` facts are `null`.
+   A fact that cannot be read is `null`; on macOS (contract suite only) the four `/proc` facts are `null`. On a
+   Windows device `arch` is the machine as Windows names it (`AMD64`, `ARM64`), `kernel` the version
+   `<major>.<minor>.<build>`, `root_free_mb` the space on the system drive, and `load1` is `null`.
 4. `exec`, args `{"cmd": "<non-empty string>", "timeout_s": <int 1..600>}`; `timeout_s` may be absent (then 60).
-   1. `/bin/sh -c <cmd>` as the node's user, in `/`, in its own process group, stdin `/dev/null`. **The installed
-      node runs as root: a token that grants `exec` on a host is root on that host.**
+   1. `/bin/sh -c <cmd>` as the node's user, in `/`, in its own process group, stdin `/dev/null`. On a Windows
+      device `cmd.exe /S /C "<cmd>"` (cmd.exe runs `<cmd>` exactly as given), in the system drive's root (`C:\`), in
+      a job object of its own, stdin `NUL`. **The installed node runs as root: a token that grants `exec` on a host
+      is root on that host.**
    2. Output is stdout and stderr combined; longer than 65536 bytes keeps the last 65536 under a first line
       `[device-access: output cut to its last 65536 of <N> bytes]`; non-UTF-8 bytes become U+FFFD.
    3. `accepted` with `exit_code` = the shell's status, or 128 + the signal number.
-   4. At `timeout_s` the whole group is killed: `interrupted`, reason `timed out`, output so far, `exit_code` null.
+   4. At `timeout_s` the whole group is killed (on Windows the job: the shell and every process it started):
+      `interrupted`, reason `timed out`, output so far, `exit_code` null.
    5. A background process loses its output pipe 1 s after the shell exits unless its output is redirected.
-   6. `/bin/sh` cannot start: `refused`, reason `cannot start /bin/sh`, the error as output.
+   6. `/bin/sh` cannot start: `refused`, reason `cannot start /bin/sh` (`cannot start cmd.exe` on Windows), the
+      error as output.
    7. One order runs at a time on a node.
 
 ## Node checks, in this order; the first failure refuses the order with that reason

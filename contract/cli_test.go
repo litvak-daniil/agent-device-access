@@ -239,14 +239,14 @@ func TestTheOwnerAddsADeviceAndTwoUsersReachIt(t *testing.T) {
 		t.Fatalf("known_devices %q; the invite is not used up", known)
 	}
 	alice, bob := c.bundle("alice", "info,exec"), c.bundle("bob", "info,exec")
-	first := c.run(with(alice), "exec", nodeName, "--", "echo hi; echo oops >&2; exit 3")
-	if first.code != 3 || first.stdout != "hi\noops\n" || first.stderr != "" {
+	first := c.run(with(alice), "exec", nodeName, "--", outErrExit3)
+	if first.code != 3 || first.stdout != outErrPrinted || first.stderr != "" {
 		t.Fatalf("alice's exec: %+v", first)
 	}
 	if got := c.runWithStdin(bob+"\n", nil, "use", "-"); got.code != 0 || !strings.Contains(got.stderr, "it is the default user now") {
 		t.Fatalf("use: %+v", got)
 	}
-	if got := c.run(nil, "exec", nodeName, "--", "true"); got.code != 0 {
+	if got := c.run(nil, "exec", nodeName, "--", succeed); got.code != 0 {
 		t.Fatalf("bob's exec from the store: %+v", got)
 	}
 	status := c.run(nil, "status")
@@ -398,11 +398,12 @@ func TestOrdersAndTheirRefusals(t *testing.T) {
 		t.Fatalf("info: %+v", info)
 	}
 	started := time.Now()
-	cut := c.run(with(claude), "exec", nodeName, "--timeout-s", "1", "--", "echo started; sleep 30")
-	if cut.code != 255 || cut.stdout != "started\n" || !strings.Contains(cut.stderr, "interrupted the order: timed out") || time.Since(started) > 10*time.Second {
+	cut := c.run(with(claude), "exec", nodeName, "--timeout-s", "1", "--", startedThenSleep)
+	if cut.code != 255 || cut.stdout != startedPrinted || !strings.Contains(cut.stderr, "interrupted the order: timed out") || time.Since(started) > 10*time.Second {
 		t.Fatalf("timeout: %+v", cut)
 	}
-	if long := c.run(with(claude), "exec", nodeName, "--", "head -c 61440 /dev/zero | tr '\\000' c"); long.stdout != strings.Repeat("c", 61440) {
+	command, printed := sixtyKiBOf("c")
+	if long := c.run(with(claude), "exec", nodeName, "--", command); long.stdout != printed {
 		t.Fatalf("a long answer: %d bytes, %s", len(long.stdout), long.stderr)
 	}
 	for _, bad := range []struct {
@@ -474,14 +475,14 @@ func TestRevokeAndTheBoard(t *testing.T) {
 	c := newCLIStand(t)
 	claude := c.bundle("claude", "exec")
 	jti := passID(t, claude)
-	if got := c.run(with(claude), "exec", nodeName, "--", "true"); got.code != 0 {
+	if got := c.run(with(claude), "exec", nodeName, "--", succeed); got.code != 0 {
 		t.Fatalf("before revoke: %+v", got)
 	}
 	if got := c.run(nil, "revoke", jti); got.code != 0 || !strings.Contains(got.stderr, "revoked "+jti) {
 		t.Fatalf("revoke: %+v", got)
 	}
 	if !waitFor(10*time.Second, func() bool {
-		return strings.Contains(c.run(with(claude), "exec", nodeName, "--", "true").stderr, "token revoked")
+		return strings.Contains(c.run(with(claude), "exec", nodeName, "--", succeed).stderr, "token revoked")
 	}) {
 		t.Fatal("the revoked pass still runs")
 	}

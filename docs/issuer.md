@@ -11,11 +11,11 @@ a pass from the issuer".
 
 1. `device-access login <lab link>` (the owner gives the link): opens Google in the browser and keeps the session in
    this machine's store. The link, `<project URL>#<publishable key>` (both public), is kept in
-   `$XDG_CONFIG_HOME/device-access/lab-link` (default `~/.config/device-access/lab-link`), so later commands need no
-   variable; `login` without the link logs in again. `--provider github` signs in with GitHub where the owner turned
-   it on; `--password --email <email>` with an email and password, the password read as one line of stdin (on a
-   terminal it shows as you type: pipe it in). The Google or GitHub account's verified email must be the one the owner
-   added.
+   `$XDG_CONFIG_HOME/device-access/lab-link` (default `~/.config/device-access/lab-link`, on Windows
+   `%AppData%\device-access\lab-link`), so later commands need no variable; `login` without the link logs in again.
+   `--provider github` signs in with GitHub where the owner turned it on; `--password --email <email>` with an email
+   and password, the password read as one line of stdin (on a terminal it shows as you type: pipe it in). The Google
+   or GitHub account's verified email must be the one the owner added.
 2. `device-access exec <device> -- <command>` (and `info <device>`): when you have no pass yet, or your pass from the
    issuer does not name the device, the command first asks the issuer what your rule covers (`GET /me`) and, when it
    covers the device, gets a pass for every device it covers now (`*` when it covers every device), its kinds, for one

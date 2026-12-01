@@ -7,18 +7,28 @@ commands below on GitHub's runner, attests the build provenance of each file and
 `GOTOOLCHAIN=go1.27.4` (the `toolchain` line of `go.mod` is only a minimum: a newer local Go would build with itself),
 `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false` and the tag as the version,
 `-X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0`, so the same commit gives the same bytes on any
-machine: run the commands yourself and compare the sha256 with the release's. Two binaries for Linux (the devices, and
-users on Linux), one for Macs (the owner's and the users' commands), each with its `.sha256` in the format of
-`sha256sum` (`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same), and the third-party notices:
+machine: run the commands yourself and compare the sha256 with the release's. Eight binaries: four for Linux (the
+devices, and users on Linux; `armv7` and `armv6` are 32-bit ARM, `GOARM=7` and `GOARM=6`, the latter for a Raspberry
+Pi Zero or 1), two for macOS (Apple silicon and Intel) and two for Windows, for the owner's and the users' commands
+and the node run in the foreground (`device-access run`); each with its `.sha256` in the format of `sha256sum`
+(`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same), and the third-party notices:
 
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-linux-arm64 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-linux-amd64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-linux-arm64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-linux-armv7 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-linux-armv6 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-darwin-arm64 ./cmd/device-access
-    (cd dist && for f in device-access-linux-arm64 device-access-linux-amd64 device-access-darwin-arm64; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-darwin-amd64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-windows-amd64.exe ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.5.0" -o dist/device-access-windows-arm64.exe ./cmd/device-access
+    (cd dist && for f in device-access-linux-amd64 device-access-linux-arm64 device-access-linux-armv7 device-access-linux-armv6 device-access-darwin-arm64 device-access-darwin-amd64 device-access-windows-amd64.exe device-access-windows-arm64.exe; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
 
 ## Checking a downloaded binary
 
-The release serves the seven files and the provenance bundle `device-access-v0.5.0.intoto.jsonl` as its assets, at
+On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerShell's `-eq` ignores the case), and
+`gh attestation verify` works there as below.
+
+The release serves the seventeen files and the provenance bundle `device-access-v0.5.0.intoto.jsonl` as its assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/<file>`; GitHub answers that
 URL with a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-linux-<arch>` there and
 reads its `.sha256` for the one line, which checks that sha256 on the device before anything runs. That sha256 is the

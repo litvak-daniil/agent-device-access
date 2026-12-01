@@ -1,9 +1,12 @@
+//go:build unix
+
 package node
 
 import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
 	"testing"
 )
@@ -56,5 +59,23 @@ func runWithoutFileGrowth(t *testing.T, step, dir string) {
 	child.Env = append(os.Environ(), noGrowthStep+"="+step, noGrowthDir+"="+dir)
 	if output, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("step %s under RLIMIT_FSIZE 0: %v\n%s", step, err, output)
+	}
+}
+
+// TestAKeyWriteCutShortLeavesNoKeyFile: a node key whose write fails leaves no node-key.txt, so the next start makes
+// a key instead of failing forever on an empty file.
+func TestAKeyWriteCutShortLeavesNoKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	runWithoutFileGrowth(t, "key", dir)
+	if _, err := os.Stat(filepath.Join(dir, nodeKeyFile)); !os.IsNotExist(err) {
+		t.Fatalf("a cut write left %s: %v", nodeKeyFile, err)
+	}
+	priv, err := loadOrCreateKey(dir)
+	if err != nil {
+		t.Fatalf("the next start: %v", err)
+	}
+	again, err := loadOrCreateKey(dir)
+	if err != nil || !again.Equal(priv) {
+		t.Fatalf("the key is not kept: %v", err)
 	}
 }

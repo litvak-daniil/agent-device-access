@@ -37,6 +37,29 @@ jobs:
       - name: issuer vectors match the Go packages
         run: go test -count=1 ./internal/issuervectors
 
+  # The same packages on the other desktop systems the release builds for: the owner's and the users' commands, and
+  # the node in the foreground, run there too. Without -race, which the job above runs. .gitattributes keeps the
+  # Windows checkout's line ends LF, as the tests compare files of this tree byte for byte.
+  go-other-os:
+    name: Go on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4" # the release toolchain, docs/release.md
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -count=1 ./...
+
   typescript:
     name: TypeScript (issuer function)
     runs-on: ubuntu-24.04

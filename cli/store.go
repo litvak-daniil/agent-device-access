@@ -83,17 +83,24 @@ func openStore() (Store, error) {
 	return nil, fmt.Errorf("DEVICE_ACCESS_STORE is %q; it is keychain or file", kind)
 }
 
-// configDir is $XDG_CONFIG_HOME/device-access, or ~/.config/device-access.
+// configDir is $XDG_CONFIG_HOME/device-access when XDG_CONFIG_HOME is set; else ~/.config/device-access on macOS and
+// Linux, and %AppData%\device-access on Windows (os.UserConfigDir), where a user's settings go.
 func configDir() (string, error) {
-	base := os.Getenv("XDG_CONFIG_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
+	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
+		return filepath.Join(base, "device-access"), nil
+	}
+	if runtime.GOOS == "windows" {
+		appData, err := os.UserConfigDir()
 		if err != nil {
 			return "", err
 		}
-		base = filepath.Join(home, ".config")
+		return filepath.Join(appData, "device-access"), nil
 	}
-	return filepath.Join(base, "device-access"), nil
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "device-access"), nil
 }
 
 // keychain is the macOS login Keychain through /usr/bin/security. A value never enters a process argument: writes go
@@ -168,7 +175,9 @@ func (k keychain) Delete(account string) error {
 	return nil
 }
 
-// fileStore keeps one 0600 file per item in a 0700 directory.
+// fileStore keeps one 0600 file per item in a 0700 directory. Windows has no such modes (Go keeps only the read-only
+// bit): there a file gets the access list of its directory, which for %AppData% by default lets in the user, SYSTEM
+// and the Administrators.
 type fileStore struct{ dir string }
 
 func (f fileStore) Where() string { return f.dir }

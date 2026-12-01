@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -114,9 +115,9 @@ func TestContract(t *testing.T) {
 		host, _ := os.Hostname()
 		check(t, "I1", len(facts) == 10 && facts["hostname"] == host && facts["os"] == runtime.GOOS && facts["node_version"] == "test", facts)
 
-		shell := snd.message(token, "exec", map[string]any{"cmd": "printf out; printf err >&2; exit 3"})
+		shell := snd.message(token, "exec", map[string]any{"cmd": outErrExit3})
 		got = snd.send(shell, 15*time.Second)
-		check(t, "X1", got.answer != nil && got.answer.ExitCode != nil && *got.answer.ExitCode == 3 && got.answer.Output == "outerr" && snd.runsOf(shell) == 1, reason(got))
+		check(t, "X1", got.answer != nil && got.answer.ExitCode != nil && *got.answer.ExitCode == 3 && got.answer.Output == outErrPrinted && snd.runsOf(shell) == 1, reason(got))
 
 		marker := filepath.Join(t.TempDir(), "ran")
 		got = snd.send(snd.message(snd.token(tokenOptions{kinds: []string{"info"}}), "exec", map[string]any{"cmd": "touch " + marker}), 15*time.Second)
@@ -124,24 +125,25 @@ func TestContract(t *testing.T) {
 		check(t, "X2", reason(got) == "kind not in token" && os.IsNotExist(statErr), reason(got))
 
 		started := time.Now()
-		got = snd.send(snd.message(token, "exec", map[string]any{"cmd": "sleep 30", "timeout_s": 1}), 15*time.Second)
+		got = snd.send(snd.message(token, "exec", map[string]any{"cmd": startedThenSleep, "timeout_s": 1}), 15*time.Second)
 		check(t, "X3", got.answer != nil && got.answer.Decision == "interrupted" && got.answer.Reason == "timed out" && time.Since(started) < 5*time.Second, reason(got))
 
-		long := output(snd.send(snd.message(token, "exec", map[string]any{"cmd": "head -c 70000 /dev/zero | tr '\\000' a; echo END"}), 15*time.Second))
-		header := "[device-access: output cut to its last 65536 of 70004 bytes]\n"
-		check(t, "X4", strings.HasPrefix(long, header) && strings.HasSuffix(long, "aEND\n") && len(long) == len(header)+65536, len(long))
+		long := output(snd.send(snd.message(token, "exec", map[string]any{"cmd": longOutput}), 15*time.Second))
+		header := fmt.Sprintf("[device-access: output cut to its last 65536 of %d bytes]\n", longOutputBytes)
+		check(t, "X4", strings.HasPrefix(long, header) && strings.HasSuffix(long, longOutputEnd) && len(long) == len(header)+65536, len(long))
 
-		check(t, "X5", reason(snd.send(snd.message(token, "exec", map[string]any{"cmd": "true", "timeout_s": 601}), 15*time.Second)) == "bad args")
+		check(t, "X5", reason(snd.send(snd.message(token, "exec", map[string]any{"cmd": succeed, "timeout_s": 601}), 15*time.Second)) == "bad args")
 	})
 
 	t.Run("C1", func(t *testing.T) {
-		got := snd.send(snd.message(token, "exec", map[string]any{"cmd": "head -c 61440 /dev/zero | tr '\\000' b"}), 15*time.Second)
+		command, printed := sixtyKiBOf("b")
+		got := snd.send(snd.message(token, "exec", map[string]any{"cmd": command}), 15*time.Second)
 		id := ""
 		if got.answer != nil {
 			id = got.answer.OrderID
 		}
 		sent := lineWith(node.log(), `answer for "`+id+`" sent in `)
-		check(t, "C1", output(got) == strings.Repeat("b", 61440) && len(got.blob) > nostr.ChunkBytes && sent != "" && !strings.Contains(sent, " sent in 1 events"), sent)
+		check(t, "C1", output(got) == printed && len(got.blob) > nostr.ChunkBytes && sent != "" && !strings.Contains(sent, " sent in 1 events"), sent)
 	})
 
 	t.Run("hostile relays", func(t *testing.T) {

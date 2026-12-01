@@ -17,8 +17,8 @@ import (
 )
 
 // TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey is §3.8.5: the body of POST /import is the revocations item's
-// rev_seq, timestamp_us and revoked, and the passes item, each exp in whole seconds rounded up; the owner key (a file
-// of mode 0 here, which a read would fail on) is never read; the issuer's answer is printed.
+// rev_seq, timestamp_us and revoked, and the passes item, each exp in whole seconds rounded up; the owner key (a
+// directory here, which a read would fail on) is never read; the issuer's answer is printed.
 func TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)

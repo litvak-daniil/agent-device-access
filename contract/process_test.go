@@ -27,7 +27,8 @@ import (
 //	P-flood  150 order events without a valid token: nothing on disk, no answer event published, a real order after
 //	         them answered within 15 s.
 //	P-disk   an answer that cannot be written stops the node; started again, the order is "interrupted", ran once.
-//	H2       kill -9 while idle: the same order message gets its first answer, one journal entry.
+//	H2       kill -9 (TerminateProcess on Windows) while idle: the same order message gets its first answer, one
+//	         journal entry.
 //	H3       kill -9 during a 5 s order: the sender's next copy gets "interrupted"; one journal entry, interrupted.
 func processStand(t *testing.T) (*stand, *nodeProcess, *sender) {
 	s := newStand(t)
@@ -143,7 +144,7 @@ func TestAFailedAnswerWriteStopsTheNodeAndTheOrderNeverRunsTwice(t *testing.T) {
 	if err := os.Remove(answers); err != nil || os.Mkdir(answers, 0o700) != nil {
 		t.Fatal("cannot put a directory where answers.jsonl was")
 	}
-	order := snd.message(token, "exec", map[string]any{"cmd": "echo ran >> " + marker})
+	order := snd.message(token, "exec", map[string]any{"cmd": appendLine("ran", marker)})
 	node.call("POST", "/orders", order, nil) // the node exits while the answer is due
 	if !waitFor(5*time.Second, node.exited) || !strings.Contains(node.log(), "cannot write the answer to disk") {
 		t.Fatal("the node served on after it could not write an answer")
@@ -155,7 +156,7 @@ func TestAFailedAnswerWriteStopsTheNodeAndTheOrderNeverRunsTwice(t *testing.T) {
 	node.up()
 	answer := snd.direct(order)
 	ran, _ := os.ReadFile(marker)
-	if answer.Decision != "interrupted" || answer.Reason != "node restarted while running" || string(ran) != "ran\n" {
+	if answer.Decision != "interrupted" || answer.Reason != "node restarted while running" || string(ran) != "ran"+lineEnd {
 		t.Fatalf("answer %+v, ran %q", answer, ran)
 	}
 }
@@ -165,14 +166,14 @@ func TestKillWhileIdleThenTheSameOrderGetsItsFirstAnswer(t *testing.T) {
 	node.start()
 	node.up()
 	sideEffect := filepath.Join(node.dir, "side-effect")
-	message := snd.message(snd.token(tokenOptions{}), "exec", map[string]any{"cmd": "echo once >> " + sideEffect + "; od -An -N8 -tx1 /dev/urandom"})
+	message := snd.message(snd.token(tokenOptions{}), "exec", map[string]any{"cmd": appendLineThenRandom("once", sideEffect)})
 	first := snd.send(message, 15*time.Second)
 	node.kill()
 	node.start()
 	node.up()
 	again := snd.send(message, 15*time.Second)
 	ran, _ := os.ReadFile(sideEffect)
-	if first.blob == "" || again.blob != first.blob || snd.runsOf(message) != 1 || string(ran) != "once\n" ||
+	if first.blob == "" || again.blob != first.blob || snd.runsOf(message) != 1 || string(ran) != "once"+lineEnd ||
 		!strings.Contains(node.log(), `order "`+orderID(message)+`": a repeat`) {
 		t.Fatalf("first %v, again %v, runs %d, side effect %q", first.err, again.err, snd.runsOf(message), ran)
 	}

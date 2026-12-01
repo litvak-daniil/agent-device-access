@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"runtime"
-	"syscall"
 )
 
 const mib = 1 << 20
@@ -23,7 +22,8 @@ type systemInfo struct {
 	NodeVersion    string   `json:"node_version"`
 }
 
-// systemInfoText is the JSON text of systemInfo; platformFacts lives in info_<os>.go.
+// systemInfoText is the JSON text of systemInfo; platformFacts and rootFreeMB live in info_<os>.go (info_unix.go for
+// rootFreeMB on Linux and macOS).
 func systemInfoText() string {
 	info := platformFacts()
 	info.OS = runtime.GOOS
@@ -37,14 +37,4 @@ func systemInfoText() string {
 		panic(err) // a struct of strings and numbers always marshals
 	}
 	return string(raw)
-}
-
-// rootFreeMB is the space on "/" available to unprivileged users (what df shows as Avail), in MiB.
-func rootFreeMB() *int64 {
-	var stat syscall.Statfs_t
-	if syscall.Statfs("/", &stat) != nil {
-		return nil
-	}
-	free := int64(stat.Bavail) * int64(stat.Bsize) / mib
-	return &free
 }

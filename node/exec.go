@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -42,37 +40,35 @@ func parseExecArgs(args map[string]json.RawMessage) (execArgs, bool) {
 	return parsed, true
 }
 
-// runExec runs `/bin/sh -c cmd` in its own process group, in "/", with stdin from /dev/null. On timeout the whole
-// group is killed and the order is answered "interrupted" with the reason "timed out".
+// shellRun is how one run of the device's shell ended: state is nil when the shell did not start (err says why), and
+// timedOut says that the timeout killed it and everything it started.
+type shellRun struct {
+	state    *os.ProcessState
+	err      error
+	timedOut bool
+}
+
+// runExec runs cmd in the device's shell, runShell: `/bin/sh -c cmd` in its own process group on Unix
+// (exec_unix.go), `cmd.exe /S /C "cmd"` in a job object of its own on Windows (exec_windows.go); stdout and stderr go
+// into one tail buffer. On timeout the shell and every process it started are killed and the order is answered
+// "interrupted" with the reason "timed out".
 func runExec(args execArgs) outcome {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(args.timeoutS)*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", args.cmd)
-	cmd.Dir = "/"
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var timedOut atomic.Bool
-	cmd.Cancel = func() error {
-		timedOut.Store(true)
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = execPipeWait
 	output := &tailBuffer{limit: execOutputLimit}
-	cmd.Stdout, cmd.Stderr = output, output
-
-	// The error is not needed: a non-zero exit and a pipe held past execPipeWait both leave ProcessState set.
-	runErr := cmd.Run()
-	if cmd.ProcessState == nil {
-		return outcome{decision: "refused", reason: "cannot start /bin/sh", output: runErr.Error()}
+	run := runShell(ctx, args.cmd, output)
+	if run.state == nil {
+		return outcome{decision: "refused", reason: "cannot start " + shellName, output: run.err.Error()}
 	}
-	if timedOut.Load() {
+	if run.timedOut {
 		return outcome{decision: "interrupted", reason: "timed out", output: output.text()}
 	}
-	code := exitCode(cmd.ProcessState)
+	code := exitCode(run.state)
 	return outcome{decision: "accepted", output: output.text(), exitCode: &code}
 }
 
 // exitCode is the shell's exit status, or 128 + the signal number when a signal ended the shell (the shell's own
-// convention for its children).
+// convention for its children). Windows has no signals: there it is the exit status.
 func exitCode(state *os.ProcessState) int {
 	if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 		return 128 + int(status.Signal())

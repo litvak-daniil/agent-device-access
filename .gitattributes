@@ -1,0 +1,3 @@
+# LF line ends in every checkout, Windows's too (where git's core.autocrlf would write CRLF): tests compare files of
+# this tree byte for byte (internal/issuervectors and vectors.json). Git still tells binary files apart by content.
+* text=auto eol=lf

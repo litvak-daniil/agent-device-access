@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -47,6 +48,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	binary = filepath.Join(dir, "device-access")
+	if runtime.GOOS == "windows" {
+		binary += ".exe" // os/exec runs a file of an absolute path on Windows only by an extension of PATHEXT
+	}
 	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-X github.com/litvak-daniil/agent-device-access/node.Version=test", "-o", binary, "../cmd/device-access")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -110,8 +114,10 @@ type nodeProcess struct {
 func newNode(t *testing.T, s *stand, ownerKey ed25519.PublicKey, kinds string) *nodeProcess {
 	dir := t.TempDir()
 	port := freePort(t)
+	// PATH, as a service manager gives its services one (systemd, Windows's service control manager): cmd.exe finds a
+	// program such as the ping of shell_windows_test.go on it.
 	n := &nodeProcess{t: t, dir: dir, port: port, env: []string{
-		"NODE_NAME=" + nodeName, "OWNER_KEY=" + wire.B64(ownerKey),
+		"PATH=" + os.Getenv("PATH"), "NODE_NAME=" + nodeName, "OWNER_KEY=" + wire.B64(ownerKey),
 		"PKARR_GATEWAYS=" + strings.Join(s.gatewayURLs(), ","), "NOSTR_RELAYS=" + strings.Join(s.relayURLs(), ","),
 		"NODE_STATE_DIR=" + filepath.Join(dir, "state"), fmt.Sprintf("DIRECT_ADDR=127.0.0.1:%d", port),
 		"ALLOWED_KINDS=" + kinds, fmt.Sprintf("OWNER_RECORD_EVERY_S=%d", ownerRecordEveryS), fmt.Sprintf("REANNOUNCE_EVERY_S=%d", reannounceEveryS),
@@ -159,9 +165,15 @@ func (n *nodeProcess) up() bool {
 	})
 }
 
+// stop ends the node as a service manager does: SIGTERM, which the node does not catch, so it ends at once. Windows
+// has no SIGTERM; there Kill (TerminateProcess) ends it the same way.
 func (n *nodeProcess) stop() {
 	if n.cmd != nil && !n.exited() {
-		_ = n.cmd.Process.Signal(syscall.SIGTERM)
+		if runtime.GOOS == "windows" {
+			_ = n.cmd.Process.Kill()
+		} else {
+			_ = n.cmd.Process.Signal(syscall.SIGTERM)
+		}
 		waitFor(10*time.Second, n.exited)
 	}
 }

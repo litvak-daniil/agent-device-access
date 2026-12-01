@@ -12,14 +12,20 @@ in with Google and gets passes by the owner's rule.
 
 The owner's Mac adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`.
 
-1. Get the binary (macOS on Apple silicon, Linux arm64 or amd64); it is kept only if its sha256 matches the one the
-   release publishes ([`docs/release.md`](docs/release.md) says what that check proves):
+1. Get the binary (macOS, Linux amd64, arm64, armv7 or armv6, Windows); it is kept only if its sha256 matches the
+   one the release publishes ([`docs/release.md`](docs/release.md) says what that check proves):
 
-       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
        u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/$f
        curl -fsSLO "$u" -O "$u.sha256" && if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi && mkdir -p bin && chmod +x "$f" && mv "$f" bin/device-access
 
-   Or build it in a clone of this repository with Go 1.27 (an Intel Mac has no release binary):
+   On Windows, in PowerShell (`bin\device-access.exe` then stands for `bin/device-access` below):
+
+       $f = "device-access-windows-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }).exe"
+       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/$f"
+       curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { mkdir -Force bin > $null; Move-Item -Force $f bin\device-access.exe } else { "not kept: no download, or its sha256 differs" }
+
+   Or build it in a clone of this repository with Go 1.27:
 
        go build -o bin/device-access ./cmd/device-access
 
@@ -62,8 +68,9 @@ To hand jetson-1 to an agent, give it the bundle as the secret `DEVICE_ACCESS_BU
 It follows [`.claude/skills/agent-to-device/SKILL.md`](.claude/skills/agent-to-device/SKILL.md) (Codex finds it through
 [`AGENTS.md`](AGENTS.md)).
 
-**A pass that grants `exec` is root on the device**: `exec` runs `/bin/sh -c <cmd>` as the node's user, root. Give
-`exec` only to a user you would give a root shell, with a short `--days`, and revoke it when done.
+**A pass that grants `exec` is root on the device**: `exec` runs `/bin/sh -c <cmd>` (`cmd.exe /S /C "<cmd>"` on
+Windows) as the node's user, root. Give `exec` only to a user you would give a root shell, with a short `--days`, and
+revoke it when done.
 
 Each step in detail, and how `tests/flow/test_quick_start.py` runs these lines on a fresh VM:
 [`docs/reference.md`](docs/reference.md), "Adding a device, in detail".

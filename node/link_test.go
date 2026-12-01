@@ -43,8 +43,7 @@ func (r *rig) orderEvent(t *testing.T, signer *btcec.PrivateKey, msg wire.OrderM
 func TestALongAnswerGoesOutInChunksThatReassemble(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
-	cmd := "head -c 61440 /dev/zero | tr '\\000' a"
-	handled, err := r.node.Handle(orderMessage(r.token(nil), r.order("long", map[string]any{"kind": "exec", "args": map[string]any{"cmd": cmd}})), "nostr")
+	handled, err := r.node.Handle(orderMessage(r.token(nil), r.order("long", map[string]any{"kind": "exec", "args": map[string]any{"cmd": sixtyKiBCommand}})), "nostr")
 	if err != nil {
 		t.Fatal(err)
 	}

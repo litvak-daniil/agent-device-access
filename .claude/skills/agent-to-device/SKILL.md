@@ -12,21 +12,29 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 ## Install
 
 1. No Go needed: the release `v0.5.0` of `github.com/litvak-daniil/agent-device-access` has
-   `device-access-darwin-arm64` (a Mac with Apple silicon), `device-access-linux-arm64` and
-   `device-access-linux-amd64`, each with its `.sha256` beside it. These lines pick the file for this machine, check
-   its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and keep it as `device-access` only when it
-   matches:
+   `device-access-darwin-arm64` and `-darwin-amd64` (macOS), `device-access-linux-amd64`, `-linux-arm64`,
+   `-linux-armv7` and `-linux-armv6`, and `device-access-windows-amd64.exe` and `-windows-arm64.exe`, each with its
+   `.sha256` beside it. These lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS,
+   `sha256sum -c` on Linux) and keep it as `device-access` only when it matches:
 
-       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
        u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/$f
        curl -fsSLO "$u" -O "$u.sha256" &&
          if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
          chmod +x "$f" && mv "$f" device-access && ./device-access version
 
-   Run it by its path (`./device-access status`) or move it into a directory on `$PATH`. The check proves that the
-   file is the one the release serves, not who built the release (docs/release.md); optional and stronger:
-   `gh attestation verify device-access -R litvak-daniil/agent-device-access`. `curl` saying `returned error: 404`
-   means the release has no binary for this machine (an Intel Mac, say): build it with Go (2 or 3), or tell the owner.
+   On Windows, in PowerShell, the same with `Get-FileHash`, kept as `device-access.exe`:
+
+       $f = "device-access-windows-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }).exe"
+       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/$f"
+       curl.exe -fsSLO $u -O "$u.sha256"
+       if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
+
+   Run it by its path (`./device-access status`, `.\device-access.exe status`) or move it into a directory on
+   `PATH`. The check proves that the file is the one the release serves, not who built the release
+   (docs/release.md); optional and stronger: `gh attestation verify device-access -R litvak-daniil/agent-device-access`.
+   `curl` saying `returned error: 404` means the release has no binary for this machine: build it with Go (2 or 3),
+   or tell the owner.
 2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
    `bin/device-access`.
 3. Elsewhere, with Go:
@@ -42,7 +50,8 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 2. `device-access info <device>`: JSON with hostname, os, arch, kernel, uptime_s, load1, mem_total_mb,
    mem_available_mb, root_free_mb, node_version. Read it before running anything: a full disk or no free memory is
    often the answer.
-3. `device-access exec <device> -- '<command>'`: runs `/bin/sh -c '<command>'` on the device **as root**. Quote the
+3. `device-access exec <device> -- '<command>'`: runs `/bin/sh -c '<command>'` on the device **as root**
+   (`cmd.exe /S /C "<command>"` on a Windows device, whose `info` says `"os":"windows"`). Quote the
    whole command once; words after `--` are joined with spaces, as ssh does. `--timeout-s N` (1-600, default 60).
 
 ## Rules

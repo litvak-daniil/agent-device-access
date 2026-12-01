@@ -150,9 +150,10 @@ interface `ownerMode`.
    [`cli.keep`](cli/user.go); CONTRACT "Senders" 2.
 7. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
    due, unless a renewal failed less than an hour ago and the pass is still valid. The command takes
-   `renewal.lock` (5 s; longer when the pass has run out), looks again, sends the same request on the same key, and
-   stores the new pass; the old one stays valid until its expiry. A 202 turns renewal off; a failure leaves a valid
-   pass in use with one stderr line, and stops a run-out one naming `login` and the same `request`.
+   `renewal.lock` (flock(2), LockFileEx on Windows; 5 s, longer when the pass has run out), looks again, sends the
+   same request on the same key, and stores the new pass; the old one stays valid until its expiry. A 202 turns
+   renewal off; a failure leaves a valid pass in use with one stderr line, and stops a run-out one naming `login` and
+   the same `request`.
    [`cli.renewIfDue`](cli/renewal.go), [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go),
    [`cli.renew`](cli/renewal.go), [`cli.failed`](cli/renewal.go); [`docs/issuer.md`](docs/issuer.md), "Renewal".
 
@@ -206,9 +207,11 @@ interface `ownerMode`.
    CONTRACT "Node checks" 0-9.
 10. **Run.** `running.json` is written first, so a restart answers the order "interrupted" and never runs it again.
     `exec` runs `/bin/sh -c <cmd>` as root in its own process group, in `/`, stdin `/dev/null`; at the timeout the
-    group is killed ("interrupted"); the output keeps its last 64 KiB. Wrong arguments are "bad args".
-    [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go),
-    [`node.systemInfoText`](node/info.go); CONTRACT "Kinds of command".
+    group is killed ("interrupted"); the output keeps its last 64 KiB. On Windows it runs `cmd.exe /S /C "<cmd>"`,
+    started suspended and resumed once it is in a job object of its own, in `C:\`, and the timeout terminates the
+    job, the whole tree. Wrong arguments are "bad args". [`Store.saveRunning`](node/state.go),
+    [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go) and
+    [`node.runShell`](node/exec_windows.go), [`node.systemInfoText`](node/info.go); CONTRACT "Kinds of command".
 11. **Commit before sending.** The answer is signed by the node key and appended to `answers.jsonl`, then the
     journal; `running.json` goes. A failed write stops the node. [`Node.commit`](node/node.go); CONTRACT "State on
     disk" 2-4.

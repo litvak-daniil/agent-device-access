@@ -4,6 +4,16 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 
 ## 0.5.0 (2026-12-01)
 
+1. Every desktop OS: the release builds `device-access` for Linux (amd64, arm64, armv7, armv6), macOS (Apple silicon
+   and Intel) and Windows (amd64, arm64), each with its `.sha256` and build provenance; CI runs `go vet` and the tests
+   on macOS and Windows too. On Windows the owner's and the users' commands keep the store and the config in
+   `%AppData%\device-access` (unless `XDG_CONFIG_HOME` is set), `login` opens the browser through rundll32, and the
+   renewal lock is LockFileEx; the node's `exec` runs `cmd.exe /S /C "<cmd>"` in a job object, killing its whole
+   tree at the timeout, and `info` reads the Windows facts (`load1` null). On Linux `login` opens a browser only in a
+   desktop session. `join` and the service stay Linux-only. The wire and the Linux node are unchanged.
+
+## 0.5.0 (2026-12-01)
+
 The lab flow (docs/issuer.md, design §3.11). The wire, the devices and the node are unchanged. Deploy order: the
 migration `20261201120000_issuer_lab_members.sql`, then the function, then `supabase config push` with Google's client
 (supabase/README.md, "Updating a project of v0.4.0").

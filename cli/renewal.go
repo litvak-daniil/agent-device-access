@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -287,10 +286,10 @@ func renewalStatus(store Store, id identity) (string, error) {
 	return fmt.Sprintf("%s; the last try, at %s, failed: %s; %s", line, shownTime(time.Unix(r.FailedAt, 0)), r.Failure, next), nil
 }
 
-// lockRenewal takes the exclusive flock(2) on <config dir>/renewal.lock, which info and exec hold while they look at
-// a pass, renew it and store the new one, and `request` while it asks for a pass and stores it. It waits up to
-// patience, then gives up with errRenewalBusy. The kernel drops the lock when the file is closed or the process ends,
-// so a command that crashed leaves no lock behind.
+// lockRenewal takes the exclusive lock on <config dir>/renewal.lock (flock(2), LockFileEx on Windows: tryLockFile),
+// which info and exec hold while they look at a pass, renew it and store the new one, and `request` while it asks
+// for a pass and stores it. It waits up to patience, then gives up with errRenewalBusy. The system drops the lock when
+// the process ends, so a command that crashed leaves no lock behind.
 func lockRenewal(patience time.Duration) (unlock func(), err error) {
 	dir, err := configDir()
 	if err != nil {
@@ -306,13 +305,13 @@ func lockRenewal(patience time.Duration) (unlock func(), err error) {
 	}
 	deadline := time.Now().Add(patience)
 	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return func() { _ = file.Close() }, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+		locked, err := tryLockFile(file)
+		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("the renewal lock %s: %w", path, err)
+		}
+		if locked {
+			return func() { _ = unlockFile(file); _ = file.Close() }, nil
 		}
 		if time.Now().After(deadline) {
 			_ = file.Close()

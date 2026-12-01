@@ -290,7 +290,7 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.revokeStatus == http.StatusOK {
 				results = append(results, map[string]any{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""})
 			}
-			answer := map[string]any{"rev_seq": 3, "timestamp_us": 1795187811500246, "results": results,
+			answer := map[string]any{"rev_seq": 3, "timestamp_us": int64(1795187811500246), "results": results,
 				"read_back": []map[string]any{{"gateway": "https://pkarr.pubky.app", "timestamp_us": nil}}}
 			if f.revokeStatus == http.StatusBadGateway {
 				// The issuer's text when a gateway took the record but none serves it back (handlers.ts, §3.8.3).
@@ -641,9 +641,9 @@ func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string
 		delete(f.members, body.Email)
 		answer := map[string]any{"email": body.Email, "rule_deleted": existed, "revoked": f.liveOfMember}
 		if len(f.liveOfMember) > 0 {
-			answer["rev_seq"], answer["timestamp_us"] = 4, 1795187811500247
+			answer["rev_seq"], answer["timestamp_us"] = 4, int64(1795187811500247)
 			answer["results"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""}}
-			answer["read_back"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "timestamp_us": 1795187811500247}}
+			answer["read_back"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "timestamp_us": int64(1795187811500247)}}
 		}
 		reply(w, http.StatusOK, answer)
 	}
@@ -789,16 +789,14 @@ func randomKey() string {
 // localOwnerItems are the store items of the local mode's owner, which no command reads or writes in issuer mode.
 var localOwnerItems = []string{ownerKeyAccount, passesAccount, revocationsAccount}
 
-// plantLocalOwnerItems puts the accounts in the store as files of mode 0, which no command may read (it would fail)
-// and which a write or a delete would replace or remove. Run as root, the reads would pass.
+// plantLocalOwnerItems puts a directory where each account's file would be: a command that reads the item fails, one
+// that writes it fails too (its rename over a directory does), and one that deletes it removes the directory. A
+// directory, not a file of mode 0: Windows has no such mode, and root reads such a file.
 func plantLocalOwnerItems(t *testing.T, store fileStore, accounts []string) {
 	t.Helper()
 	for _, account := range accounts {
-		if err := store.Write(account, "planted"); err != nil {
-			t.Fatal(err)
-		}
 		path, _ := store.path(account)
-		if err := os.Chmod(path, 0); err != nil {
+		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -808,7 +806,7 @@ func checkLocalOwnerItemsUntouched(t *testing.T, store fileStore, accounts []str
 	t.Helper()
 	for _, account := range accounts {
 		path, _ := store.path(account)
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0 {
+		if info, err := os.Stat(path); err != nil || !info.IsDir() {
 			t.Errorf("the local item %s was written or deleted in issuer mode (%v)", account, err)
 		}
 	}

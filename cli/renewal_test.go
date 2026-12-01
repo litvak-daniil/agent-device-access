@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -160,6 +160,19 @@ func downIssuerURL(t *testing.T) string {
 	url := "http://" + listener.Addr().String()
 	_ = listener.Close()
 	return url
+}
+
+// refusal is what this system says when a dial to the port of downIssuerURL's URL is refused, as a failed renewal
+// repeats it: "connect: connection refused" on Unix, Windows's own sentence after "connectex:" (in the language of
+// the system).
+func refusal(t *testing.T, downURL string) string {
+	t.Helper()
+	_, err := net.Dial("tcp", strings.TrimPrefix(downURL, "http://"))
+	var dialErr *net.OpError
+	if !errors.As(err, &dialErr) || dialErr.Err == nil {
+		t.Fatalf("a dial to %s, where nothing listens: %v", downURL, err)
+	}
+	return dialErr.Err.Error()
 }
 
 // itemFile is the content of the store item's file, to show that a command did not write it.
@@ -324,11 +337,11 @@ func holdRenewalLock(t *testing.T) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFile(file); err != nil {
 		t.Fatal(err)
 	}
 	var once sync.Once
-	release := func() { once.Do(func() { _ = file.Close() }) }
+	release := func() { once.Do(func() { _ = unlockFile(file); _ = file.Close() }) }
 	t.Cleanup(release)
 	return release
 }
@@ -415,15 +428,17 @@ func TestAnIssuerThatIsDownLeavesTheValidPassInUseAndIsAskedAgainOnlyAfterAnHour
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	t.Setenv(issuerEnv, downIssuerURL(t))
+	down := downIssuerURL(t)
+	refused := refusal(t, down)
+	t.Setenv(issuerEnv, down)
 	code, stdout, stderr := runMain("info", "jetson-1")
 	if code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || strings.Count(stderr, "\n") != 1 ||
-		!strings.Contains(stderr, "device-access: the pass of anna was not renewed (") || !strings.Contains(stderr, "connection refused") ||
+		!strings.Contains(stderr, "device-access: the pass of anna was not renewed (") || !strings.Contains(stderr, refused) ||
 		!strings.Contains(stderr, "it stays valid until "+passExpiry(old.token.Exp)) {
 		t.Fatalf("info with the issuer down: exit %d %q %q", code, stdout, stderr)
 	}
 	item, _ := readRenewalItem(t, store, "anna")
-	if item.Jti != old.token.Jti || item.FailedAt < time.Now().Add(-time.Minute).Unix() || !strings.Contains(item.Failure, "connection refused") || item.Off != "" {
+	if item.Jti != old.token.Jti || item.FailedAt < time.Now().Add(-time.Minute).Unix() || !strings.Contains(item.Failure, refused) || item.Off != "" {
 		t.Fatalf("the item after the failed renewal: %+v", item)
 	}
 	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "; the last try, at "+passExpiry(float64(item.FailedAt))+", failed: ") ||
@@ -462,12 +477,14 @@ func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) 
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 25*time.Hour, "jetson-1")
-	t.Setenv(issuerEnv, downIssuerURL(t))
+	down := downIssuerURL(t)
+	refused := refusal(t, down)
+	t.Setenv(issuerEnv, down)
 	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}} {
 		code, stdout, stderr := runMain(args...)
 		wantCode := map[string]int{"info": 1, "exec": 255}[args[0]]
 		if code != wantCode || stdout != "" || !strings.Contains(stderr, "device-access: the pass of anna ran out at "+passExpiry(old.token.Exp)+" and was not renewed: ") ||
-			!strings.Contains(stderr, "connection refused") || !strings.Contains(stderr, "run device-access login if the issuer session is gone, then device-access request jetson-1 --kinds info --days 1\n") {
+			!strings.Contains(stderr, refused) || !strings.Contains(stderr, "run device-access login if the issuer session is gone, then device-access request jetson-1 --kinds info --days 1\n") {
 			t.Fatalf("%v with a run-out pass and the issuer down: exit %d %q %q", args, code, stdout, stderr)
 		}
 	}

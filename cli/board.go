@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
@@ -126,9 +125,10 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 		return 0, err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFile(lock); err != nil {
 		return 0, err
 	}
+	defer unlockFile(lock)
 	seen := map[string]uint64{}
 	if raw, err := os.ReadFile(b.floor); err == nil {
 		if err := json.Unmarshal(raw, &seen); err != nil {

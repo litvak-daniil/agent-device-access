@@ -274,14 +274,23 @@ func withoutControls(text string) string {
 	}, text)
 }
 
-// openInBrowser runs `open` on macOS and `xdg-open` elsewhere and does not wait for it. The URL holds only the code
-// challenge, which is public, so it may stand in a process's arguments.
+// openInBrowser hands the URL to the system's opener and does not wait for it: `open` on macOS; on Windows rundll32
+// with url.dll's FileProtocolHandler, which opens it in the default browser with no shell between, so the URL's & stay
+// as they are; `xdg-open` elsewhere, only in a desktop session (DISPLAY or WAYLAND_DISPLAY set): over ssh it would
+// find no browser, or start a text one in the terminal the login waits in. The URL holds only the code challenge,
+// which is public, so it may stand in a process's arguments.
 func openInBrowser(target string) error {
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
+	var cmd *exec.Cmd
+	switch {
+	case runtime.GOOS == "darwin":
+		cmd = exec.Command("open", target)
+	case runtime.GOOS == "windows":
+		cmd = exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", target)
+	case os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "":
+		return fmt.Errorf("no desktop session here: DISPLAY and WAYLAND_DISPLAY are unset; a browser on another machine reaches this login through ssh -L %d:127.0.0.1:%d", loginPort, loginPort)
+	default:
+		cmd = exec.Command("xdg-open", target)
 	}
-	cmd := exec.Command(opener, target)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

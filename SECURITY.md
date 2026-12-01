@@ -107,9 +107,9 @@ They cannot:
 
 ### `exec` is root
 
-1. A pass that grants `exec` is root on the device: `exec` runs `/bin/sh -c <cmd>` as the node's user, root [README
-   "Quick start", CONTRACT "Kinds of command" 4.1]. Give `exec` only to a user you would give a root shell, with a
-   short `--days`, and revoke it when done.
+1. A pass that grants `exec` is root on the device: `exec` runs `/bin/sh -c <cmd>` (`cmd.exe /S /C "<cmd>"` on
+   Windows) as the node's user, root [README "Quick start", CONTRACT "Kinds of command" 4.1]. Give `exec` only to a
+   user you would give a root shell, with a short `--days`, and revoke it when done.
 2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it can run the granted kinds on the
    named devices until it expires [reference "Cloud mode and agents"].
 3. Any local user of the device can reach the direct port on `127.0.0.1:7701` [reference "What runs where" 1]: send
@@ -163,4 +163,6 @@ From [reference "Known limits"]:
 1. No outside security audit has been done. The design went through three fresh-context reviews, whose fixes are
    the decisions E15-E28 [CONTRACT, the opening "Status" paragraph and "Decisions"].
 2. A device that is already compromised, the owner's Mac, and the user's machine are out of scope: each holds keys
-   this model trusts.
+   this model trusts. Outside the macOS Keychain those keys are 0600 files in the config dir; on Windows the 0600 is
+   no access list, and a file there is as private as its directory, `%AppData%\device-access` by default
+   [CONTRACT "Parties and keys" 2].

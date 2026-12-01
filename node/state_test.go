@@ -185,24 +185,6 @@ func TestACorruptLineBeforeTheLastStopsTheNode(t *testing.T) {
 	}
 }
 
-// TestAKeyWriteCutShortLeavesNoKeyFile: a node key whose write fails leaves no node-key.txt, so the next start makes
-// a key instead of failing forever on an empty file.
-func TestAKeyWriteCutShortLeavesNoKeyFile(t *testing.T) {
-	dir := t.TempDir()
-	runWithoutFileGrowth(t, "key", dir)
-	if _, err := os.Stat(filepath.Join(dir, nodeKeyFile)); !os.IsNotExist(err) {
-		t.Fatalf("a cut write left %s: %v", nodeKeyFile, err)
-	}
-	priv, err := loadOrCreateKey(dir)
-	if err != nil {
-		t.Fatalf("the next start: %v", err)
-	}
-	again, err := loadOrCreateKey(dir)
-	if err != nil || !again.Equal(priv) {
-		t.Fatalf("the key is not kept: %v", err)
-	}
-}
-
 // TestJoinPrintsTheKeyOfTheStateDirectory: join reports the key in node-key.txt, and refuses when whatever answers on
 // the direct port reports another one (a program that holds the port instead of the node).
 func TestJoinPrintsTheKeyOfTheStateDirectory(t *testing.T) {

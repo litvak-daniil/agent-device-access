@@ -3,8 +3,8 @@ Copyright 2026 The agent-device-access authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
-The release binaries of device-access (linux/arm64, linux/amd64; also darwin when built) are statically linked Go
-programs and contain the third-party code listed below. `go version -m <binary>` lists the modules a binary holds.
+The release binaries of device-access (linux/amd64, linux/arm64, linux/arm v7 and v6, darwin/arm64, darwin/amd64,
+windows/amd64, windows/arm64) are statically linked Go programs and contain the third-party code listed below. `go version -m <binary>` lists the modules a binary holds.
 Each notice is copied verbatim from the licence file of the module version that go.mod names, as found in the Go
 module cache, and for Go itself from the LICENSE of the Go 1.27.4 distribution. When go.mod changes, check these
 versions again.
@@ -12,7 +12,7 @@ versions again.
 --------------------------------------------------------------------------------
 The Go standard library and runtime, Go 1.27.4 (BSD-3-Clause)
 golang.org/x/crypto v0.59.0 (BSD-3-Clause)
-golang.org/x/sys v0.50.0 (BSD-3-Clause; linked into the linux/amd64 binary)
+golang.org/x/sys v0.50.0 (BSD-3-Clause; linked into the linux/amd64, darwin/amd64 and windows binaries)
 
 Copyright 2009 The Go Authors.
 
