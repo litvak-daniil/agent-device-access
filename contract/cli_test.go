@@ -446,12 +446,18 @@ func TestEnrollRefusesWhatItCannotTrust(t *testing.T) {
 		t.Fatalf("a record for another name: %+v", renamed)
 	}
 	_, stranger, _ := ed25519.GenerateKey(rand.Reader)
-	raced := c.add("raced-box", func(printed []string) {
-		join(t, inviteOf(t, printed[0]), c.node.nodeKey, c.s.gatewayURLs()[:1], "")
-		join(t, inviteOf(t, printed[0]), wire.B64(stranger.Public().(ed25519.PublicKey)), c.s.gatewayURLs()[1:], "")
-	})
-	if raced.code != 1 || !strings.Contains(raced.stderr, "for different devices") {
-		t.Fatalf("two different records: %+v", raced)
+	// Two gateways serving records for different devices. add stops waiting before either record exists, so the one
+	// read of enroll sees both: add's poll reads the gateways one by one and, between the two joins, could see only
+	// the first and pin it (a flaky test on a slow runner).
+	raced := c.addWith([]string{"raced-box", "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "1s"}, 3, func([]string) {})
+	if raced.code != 1 || !strings.Contains(raced.stderr, "did not join in time") {
+		t.Fatalf("add for the raced box: %+v", raced)
+	}
+	racedInvite := inviteOf(t, raced.stdout)
+	join(t, racedInvite, c.node.nodeKey, c.s.gatewayURLs()[:1], "")
+	join(t, racedInvite, wire.B64(stranger.Public().(ed25519.PublicKey)), c.s.gatewayURLs()[1:], "")
+	if got := c.run(nil, "enroll", "raced-box"); got.code != 1 || !strings.Contains(got.stderr, "for different devices") {
+		t.Fatalf("two different records: %+v", got)
 	}
 	known, _ := os.ReadFile(filepath.Join(c.home, "device-access", "known_devices"))
 	if strings.Contains(string(known), "named-box") || strings.Contains(string(known), "raced-box") {

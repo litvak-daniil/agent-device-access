@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read # the run's own details, which init reads
       security-events: write # upload the results
     strategy:
       fail-fast: false
