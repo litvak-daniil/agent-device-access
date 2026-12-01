@@ -97,3 +97,92 @@ kill "$serve"; supabase stop
 `supabase stop` keeps the database for the next `supabase start` (`supabase db reset` empties it), so each run makes
 an owner of its own, with a fresh owner key. The function's log (one line per call, with the caller's `aal`) is
 `$d/serve.log`.
+
+## What is tested where
+
+Three kinds of test, and a scenario counts as tested on an OS only by the kind that runs on that OS:
+
+1. **Go**: `go test ./...` on Linux (with `-race`), macOS and Windows ([`ci.yml`](.github/workflows/ci.yml)). The
+   owner's, the user's and the device's commands run in one process or as a child, against in-process fakes of the
+   gateways, the relays and the issuer; nothing is installed.
+2. **Smoke**: [`device-smoke.yml`](.github/workflows/device-smoke.yml) runs
+   [`tests/smoke/device_smoke.py`](tests/smoke/device_smoke.py) on a GitHub runner of each OS, where the machine is
+   owner, user and device at once and the device is installed as a real service (systemd, launchd, Windows service).
+   It talks to the public gateways and relays. Steps S1-S13 are in that file's docstring. It runs by hand and on a
+   push to main that changes `node/`, `cli/`, `cmd/` or `tests/smoke/`. Its parsing of the CLI's output is tested
+   without a device in [`tests/smoke/test_device_smoke.py`](tests/smoke/test_device_smoke.py) (`uv run pytest`).
+3. **VM**: `tests/flow`, Linux arm64 only, by hand (above). F1-F10 and the quick start are `test_flow.py` and
+   `test_quick_start.py`, I1-I9 `test_issuer.py` (a real Supabase), U1-U6 `test_update.py` (the layout of 16b7710).
+
+Each command, by the side it runs on. "Go" means all three OS, "smoke" all three runners, unless the line says
+otherwise; "gap" means no test on that OS.
+
+Owner, local mode:
+
+1. `init`: Go [`contract/cli_test.go:268`](contract/cli_test.go); smoke S9.
+2. `add` (one line, short lines, the join): Go `contract/cli_test.go:235`, `:314`, [`cli/lines_test.go:67`](cli/lines_test.go)
+   (the line of each OS), [`cli/release_test.go:75`](cli/release_test.go); smoke S1, S2 (the line run as a person runs
+   it: sh, PowerShell as Administrator); VM F1, F2.
+3. `enroll`: Go `contract/cli_test.go:436`; smoke gap (`add` always sees the join there); VM gap.
+4. `pass` with `--kinds` and `--days`: Go `contract/cli_test.go:268`; smoke S4 reads the kinds and the expiry from the
+   bundle, S11 uses a pass of kind info.
+5. `devices`: Go `contract/cli_test.go:235`; smoke S10, S13; VM F2.
+6. `revoke`: Go `contract/cli_test.go:475` (a fake device, seconds), [`cli/import_test.go:77`](cli/import_test.go); smoke
+   S12 (a real device refuses the pass within 6 minutes, the documented 5 and a minute of the gateways); VM F8, I6.
+7. `remove`: Go gap for the local mode (`cli/lab_test.go:329` is the issuer mode); smoke S13 and
+   `tests/smoke/test_device_smoke.py` (the device keeps running, a pass granted before still works).
+
+Owner and member, issuer mode (`member`, `link`, `approve`, `import`, and `add`, `pass`, `revoke`, `remove`
+through the issuer):
+
+8. Go against a fake issuer: [`cli/lab_test.go:245`](cli/lab_test.go) (`member`), `:59` (`link`),
+   [`cli/issuer_test.go:909`](cli/issuer_test.go) (`approve`), `cli/import_test.go:22` (`import`), `cli/lab_test.go:329`
+   (`remove`). Against a real Supabase: VM I1-I9 only, so on Linux only. Smoke: none, see "Not covered".
+
+User:
+
+9. `use`, `status`, `info`, `exec`: Go `contract/cli_test.go:235`, `:390` (a refused kind, a timeout, a long answer,
+   relays down); smoke S4 and S11, where the user has a config dir of its own, no owner key and no known device; VM
+   F3-F5.
+10. `exec`'s output, stderr merged in, exit code and refusal (255): Go `contract/cli_test.go:235`, `:390` (the shell of
+    each OS, `shell_unix_test.go`, `shell_windows_test.go`); smoke S11 (exit 3, both streams, "kind not in token").
+11. `update` and `rollback`: Go [`cli/update_test.go:148`](cli/update_test.go), `:245`; smoke S6, S7 on all three; VM
+    U2-U5, also from 16b7710 and v0.7.0.
+12. `login`, `mfa enroll`, `logout`, `request`, the renewal: Go against a fake issuer
+    ([`cli/login_test.go:143`](cli/login_test.go), `:192`, [`cli/logout_test.go:53`](cli/logout_test.go),
+    `cli/issuer_test.go:955`, [`cli/renewal_test.go:351`](cli/renewal_test.go)); real Supabase: VM I2-I8. The
+    browser's Google or GitHub page is tested nowhere (the callback is: `cli/login_test.go:69`).
+
+Device (as root or Administrator):
+
+13. `join`: Go [`node/install_test.go:56`](node/install_test.go) and the service definition of each OS
+    (`node/install_linux_test.go:12`, `install_darwin_test.go:17`, `install_windows_test.go:37`); smoke S2 installs it.
+14. `check`: Go gap (it needs an installed service); smoke S3, and after each of S6, S7, S8; VM F2.
+15. `run` (the node): Go [`contract/contract_test.go:48`](contract/contract_test.go) and `contract/process_test.go`
+    (the built binary's `run`, killed and restarted); smoke: the service runs it in every step; VM F4-F7, F10.
+16. `upgrade` and `upgrade --rollback`, from `update` and `rollback`: Go
+    [`node/upgrade_test.go:36`](node/upgrade_test.go), [`node/snapshot_test.go:137`](node/snapshot_test.go); smoke S6,
+    S7, and S8 (a broken candidate rolls back by itself) on all three, the candidate being
+    [`tests/smoke/broken_candidate`](tests/smoke/broken_candidate) for each OS; VM U5, Linux only.
+17. `uninstall --purge`: Go `node/install_test.go:169` (the paths); smoke S5 (the service manager and every path);
+    VM F9, U6.
+18. `version`: Go [`cli/dispatch_test.go:41`](cli/dispatch_test.go); smoke S6, S7, S8 compare it with `info`.
+
+Scenarios of the docs:
+
+19. README "Owner" 1-4 (add, pass, use it, revoke) and "Agent" (`DEVICE_ACCESS_BUNDLE`): the smoke's S9-S13 are these
+    steps on each OS; the quick start (`docs/reference.md`) is read and run by the VM test only.
+20. README "Lab member" and `docs/issuer.md`: Go with a fake issuer; the real one in the VM only.
+21. README "Update a device" and `docs/reference.md` "Updating and rolling back": smoke S6-S8; the layout
+    of 16b7710 (item 7 there) is VM only.
+22. The README's Download lines fetch a published release, so no test runs them before a release exists.
+
+Not covered:
+
+23. The issuer on a runner. Rejected for now: `supabase start` runs a Docker stack of several images and `test_issuer.py` is built
+    on the VM and the public gateways, so it needs a rewrite to run without a device; the client against a fake issuer
+    runs on all three OS (item 8, 12), and the real Supabase runs by hand on Linux. Revisit when a change to
+    `supabase/migrations/` or the function ships without a VM run of I1-I9.
+24. A smoke run uses a file store and sets `XDG_CONFIG_HOME`, so the macOS Keychain store
+    (`cli/keychain_darwin_test.go`, Go on macOS) and Windows' default `%AppData%` config dir are not exercised by it.
+25. The device record of a node offline for 2 hours (`docs/reference.md`, "Known limits" 2): a smoke would wait 2 hours.

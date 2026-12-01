@@ -1,7 +1,10 @@
 # The device side on real machines, which nobody can run on a laptop: on GitHub's Linux, macOS and Windows runners,
 # the binary built from the checkout is added as a device the way a person adds one (add, the one line it prints run
-# as root or Administrator), then check, a pass, exec, info, an update to a second build and a rollback, an update to
-# a broken candidate that rolls back by itself, and uninstall (tests/smoke/device_smoke.py says each step).
+# as root or Administrator), then check, the owner's init, devices, pass, revoke and remove, a user on a machine of its
+# own (use, status, info, exec), an update to a second build and a rollback, an update to a broken candidate that
+# rolls back by itself, a check after each, and uninstall (tests/smoke/device_smoke.py says each step).
+# Expected time (an estimate, to be read off the first runs): 15 minutes on Linux and macOS and 20 on Windows; the
+# revoke waits up to 6 minutes for the device's fetch of the owner record, an update or a rollback about 2 each.
 # It installs a system service on the runner and talks to the public Pkarr gateways and Nostr relays, so it runs by
 # hand and on pushes to main that change the device's code, not on pull requests; the unit tests of each OS run in
 # ci.yml. Every action is pinned by its full commit SHA; the comment names the release it is.
@@ -15,6 +18,7 @@ on:
       - "node/**"
       - "cli/**"
       - "cmd/**"
+      - "tests/smoke/**"
       - ".github/workflows/device-smoke.yml"
 
 permissions:
@@ -31,16 +35,19 @@ jobs:
             os: linux
             binary: dist/device-access
             next: dist/device-access-next
+            broken: dist/broken-candidate
           - runner: macos-latest
             os: macos
             binary: dist/device-access
             next: dist/device-access-next
+            broken: dist/broken-candidate
           - runner: windows-latest
             os: windows
             binary: dist/device-access.exe
             next: dist/device-access-next.exe
+            broken: dist/broken-candidate.exe
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,5 +60,7 @@ jobs:
         run: go build -o ${{ matrix.binary }} ./cmd/device-access
       - name: build it again with another node version, for the update
         run: go build -ldflags "-X github.com/litvak-daniil/agent-device-access/node.Version=smoke-next" -o ${{ matrix.next }} ./cmd/device-access
-      - name: add it as a device, use it, update it and roll back, uninstall it
-        run: uv run --frozen python -m tests.smoke.device_smoke --os ${{ matrix.os }} --binary ${{ matrix.binary }} --next-binary ${{ matrix.next }}
+      - name: build the broken candidate, which installs the second build's upgrade and whose node exits 1
+        run: go build -ldflags "-X main.realBuild=${{ github.workspace }}/${{ matrix.next }}" -o ${{ matrix.broken }} ./tests/smoke/broken_candidate
+      - name: add it as a device, use it, revoke a pass, update it and roll back, uninstall it
+        run: uv run --frozen python -m tests.smoke.device_smoke --os ${{ matrix.os }} --binary ${{ matrix.binary }} --next-binary ${{ matrix.next }} --broken-binary ${{ matrix.broken }}

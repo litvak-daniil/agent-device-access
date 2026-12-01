@@ -7,20 +7,32 @@ HTTP on 127.0.0.1 (`add --download-url ... --sha256 ...`, so add prints the one 
 second build of the same checkout with another node version (`-X .../node.Version=...`), served the same way; the
 owner's store is files in a temporary config dir (DEVICE_ACCESS_STORE=file, XDG_CONFIG_HOME).
 
-Steps, each one a failure when it does not hold:
+Steps, each one a failure when it does not hold. They run in this order: S9, S1, S2, S3, S10, S4, S11, S12, S6, S7,
+S8, S13, S5; each of S6, S7 and S8 ends with a `check`.
+  S9  the owner, local mode: `init` makes the owner key; a second `init` exits 1 ("init never replaces one").
   S1  `add smoke-<os> --os <os>` prints three lines: the one line, then the two short lines.
   S2  the one line, run as a person does (sh, whose sudo needs no password on the runner; PowerShell as
       Administrator), exits 0, and add says "smoke-<os> is ready" and exits 0.
   S3  `check`, as root or Administrator, exits 0 with no FAIL line (tried again for up to 3 minutes: the board record
       and the relay subscription take a moment).
-  S4  `pass ci --devices smoke-<os> --days 1` prints one bundle; with it `exec smoke-<os> -- whoami` prints the node's
-      account (root; nt authority\\system) and `info smoke-<os>` the device's OS.
+  S10 `devices` lists smoke-<os> with its node key, online.
+  S4  `pass ci --devices smoke-<os> --kinds info,exec --days 1` prints one bundle whose pass names kinds info and exec
+      and expires in a day; with it `exec smoke-<os> -- whoami` prints the node's account (root; nt authority\\system)
+      and `info smoke-<os>` the device's OS.
+  S11 the user, on a machine of its own (a config dir with no owner key): `use -` keeps the bundle of a pass of kind
+      info; `status` names the user and the device online; `info` works; `exec` exits 255 saying the kind is not in
+      the token. Then `use -` of the S4 bundle: `status` names that user, and `exec` of a command that prints on stdout
+      and on stderr and exits 3 prints both, in one stream, and exits 3.
+  S12 `revoke <jti>` of a third pass, which worked before: within 6 minutes (the documented 5, and the gateways) the
+      device refuses it, "token revoked", exit 255, while the S4 bundle still works.
   S6  `update smoke-<os> --download-url <the second build> --sha256 <its sha256>` exits 0; then info says the second
-      build's version, and exec whoami still works.
-  S7  `rollback smoke-<os>` exits 0; then info says the first build's version, and exec whoami still works.
-  S8  (Linux and macOS) `update` to a broken candidate, a shell script whose `upgrade` runs the second build's upgrade
-      with itself as the binary to install and whose `run` exits 1, exits 1 saying "rolled back"; then info says the
-      first build's version, and exec whoami still works. Windows has no such script: a candidate is an .exe.
+      build's version, exec whoami still works, and `check` passes.
+  S7  `rollback smoke-<os>` exits 0; then info says the first build's version, exec whoami still works, `check` passes.
+  S8  `update` to a broken candidate (tests/smoke/broken_candidate: its `upgrade` is the second build's, told to
+      install the candidate itself, and its `run` exits 1) exits 1 saying "rolled back"; then info says the first
+      build's version, exec whoami still works, and `check` passes. On every OS.
+  S13 `remove smoke-<os>` exits 0 and says so; `devices` lists none; a second `remove` and a `pass` for the device
+      exit 1 and print no bundle; the S4 bundle, granted before, still runs `whoami` on the device, as the docs say.
   S5  `uninstall --purge` exits 0, the service manager no longer knows the service, and no installed path is left,
       the snapshot and the upgrade's status and log included.
 The node's log and the upgrade's log are printed before the uninstall, which removes them on macOS and Windows.
@@ -29,8 +41,10 @@ Run (only on a machine you may install on and remove from, as a user with sudo, 
     go build -o dist/device-access ./cmd/device-access   (dist/device-access.exe on Windows)
     go build -ldflags "-X github.com/litvak-daniil/agent-device-access/node.Version=smoke-next" \\
         -o dist/device-access-next ./cmd/device-access   (dist/device-access-next.exe on Windows)
+    go build -ldflags "-X main.realBuild=$PWD/dist/device-access-next" \\
+        -o dist/broken-candidate ./tests/smoke/broken_candidate   (the path of the second build, as the device sees it)
     uv run --frozen python -m tests.smoke.device_smoke --os linux --binary dist/device-access \\
-        --next-binary dist/device-access-next
+        --next-binary dist/device-access-next --broken-binary dist/broken-candidate
 """
 
 import argparse
@@ -49,6 +63,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 LOG = logging.getLogger("device-smoke")
 ADD_WAIT = "10m"
@@ -58,6 +73,13 @@ GONE_TRIES = 10
 COMMAND_TIMEOUT_S = 300
 # update and rollback wait up to 5 minutes (their --wait) for the device's outcome, after the order that starts it.
 UPDATE_TIMEOUT_S = 8 * 60
+# A device refuses a revoked pass within 5 minutes (its fetch of the owner record, docs/reference.md, Known limits 2);
+# the gateways may need a minute more to serve the new record.
+REVOKE_WAIT_S, REVOKE_EVERY_S = 6 * 60, 10
+DEVICES_TRIES, DEVICES_EVERY_S = 6, 10
+DAY_S = 24 * 60 * 60
+EXEC_REFUSED = 255
+OUT_ERR_EXIT = 3
 
 
 @dataclass(frozen=True)
@@ -75,6 +97,8 @@ class Device:
     paths: list[Path]
     account: str  # what `whoami` prints for the node's account
     info_os: str
+    out_err_exit3: str  # a command in the device's shell: prints out on stdout, err on stderr, exits OUT_ERR_EXIT
+    out_err_printed: str  # what exec prints for it: the two streams in one, as text (line ends read as \n)
 
 
 def device_of(os_name: str) -> Device:
@@ -92,6 +116,8 @@ def device_of(os_name: str) -> Device:
             paths=[program_files / "device-access", *with_upgrade_dirs(program_data / "device-access")],
             account="nt authority\\system",
             info_os="windows",
+            out_err_exit3="echo out& echo err>&2& exit 3",
+            out_err_printed="out\nerr\n",
         )
     if os_name == "macos":
         return Device(
@@ -110,6 +136,8 @@ def device_of(os_name: str) -> Device:
             ],
             account="root",
             info_os="darwin",
+            out_err_exit3="printf out; printf err >&2; exit 3",
+            out_err_printed="outerr",
         )
     if os_name == "linux":
         return Device(
@@ -127,6 +155,8 @@ def device_of(os_name: str) -> Device:
             ],
             account="root",
             info_os="linux",
+            out_err_exit3="printf out; printf err >&2; exit 3",
+            out_err_printed="outerr",
         )
     raise ValueError(f"--os {os_name!r} is not linux, macos or windows")
 
@@ -168,12 +198,17 @@ def readable(output: str) -> str:
 
 
 def run(
-    command: list[str], env: dict[str, str], shown: str = "", timeout_s: int = COMMAND_TIMEOUT_S
+    command: list[str],
+    env: dict[str, str],
+    shown: str = "",
+    timeout_s: int = COMMAND_TIMEOUT_S,
+    stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """The command (or what shown says of it, for the one line, which holds the invite), its exit code and output in
-    the log; the bundle and the invite stay out of it."""
+    the log; the bundle and the invite stay out of it, so a bundle goes in through stdin, which the log does not
+    show."""
     LOG.info("$ %s", shown or " ".join(command))
-    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout_s, check=False, input=stdin)
     LOG.info("exit %d\n%s%s", done.returncode, readable(done.stdout), readable(done.stderr))
     return done
 
@@ -220,26 +255,72 @@ def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dic
     expect(joined.returncode == 0 and ready, "S2", f"the line exited {joined.returncode}, add {adding.returncode}")
 
 
-def check_until_pass(device: Device, env: dict[str, str]) -> None:
-    """S3."""
+def owner_makes_the_key(cli: list[str], env: dict[str, str]) -> None:
+    """S9: init makes the owner key, and never replaces it."""
+    made = run([*cli, "init"], env)
+    again = run([*cli, "init"], env)
+    ok = made.returncode == 0 and "owner key created" in made.stderr
+    expect(ok, "S9", f"init exited {made.returncode}")
+    refused = again.returncode == 1 and "init never replaces one" in again.stderr
+    expect(refused, "S9", f"a second init exited {again.returncode}")
+
+
+def check_until_pass(device: Device, env: dict[str, str], step: str) -> None:
+    """S3, and the check after each update step."""
     for attempt in range(1, CHECK_TRIES + 1):
         checked = run([*device.elevate, str(device.installed), "check"], env)
         if checked.returncode == 0 and "FAIL" not in checked.stdout:
-            LOG.info("S3 passed: check at attempt %d", attempt)
+            LOG.info("%s passed: check at attempt %d", step, attempt)
             return
         time.sleep(CHECK_EVERY_S)
-    expect(False, "S3", f"check did not pass in {CHECK_TRIES} attempts")
+    expect(False, step, f"check did not pass in {CHECK_TRIES} attempts")
+
+
+def owner_lists_the_device(cli: list[str], device: Device, env: dict[str, str]) -> None:
+    """S10: devices says the device's node key and that it is online (the record may take a moment to reach the
+    gateways the owner reads)."""
+    name = f"smoke-{device.os}"
+    for _ in range(DEVICES_TRIES):
+        listed = run([*cli, "devices"], env)
+        if listed.returncode == 0 and listed.stdout.startswith(f"{name}  node key ") and "online" in listed.stdout:
+            expect(True, "S10", "devices lists the device online")
+            return
+        time.sleep(DEVICES_EVERY_S)
+    expect(False, "S10", f"devices did not list {name} online in {DEVICES_TRIES} tries")
+
+
+def pass_for(cli: list[str], env: dict[str, str], user: str, device: Device, kinds: str, step: str) -> str:
+    """A pass of one day for the user on the device, with the kinds: its bundle. Not logged."""
+    name = f"smoke-{device.os}"
+    command = [*cli, "pass", user, "--devices", name, "--kinds", kinds, "--days", "1"]
+    LOG.info("$ %s  (the bundle is not logged)", " ".join(command))
+    made = subprocess.run(command, env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=False)
+    LOG.info("pass exited %d\n%s", made.returncode, made.stderr)
+    bundle = made.stdout.strip()
+    expect(made.returncode == 0 and bundle != "" and "\n" not in bundle, step, f"pass {user} printed one bundle")
+    return bundle
+
+
+def unpadded_b64url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def token_of(bundle: str) -> dict[str, Any]:
+    """The pass inside a bundle, read without checking its signature (the device checks that): the bundle is b64url of
+    JSON with the pass, and the pass is b64url of the token's JSON, a dot and the signature."""
+    pass_blob = json.loads(unpadded_b64url(bundle))["pass"]
+    token: dict[str, Any] = json.loads(unpadded_b64url(pass_blob.split(".")[0]))
+    return token
 
 
 def use_the_device(cli: list[str], device: Device, env: dict[str, str]) -> dict[str, str]:
     """S4: a pass, then exec and info with it. The environment with the pass's bundle, for the steps after."""
     name = f"smoke-{device.os}"
-    LOG.info("$ %s pass ci --devices %s --days 1  (the bundle is not logged)", " ".join(cli), name)
-    command = [*cli, "pass", "ci", "--devices", name, "--days", "1"]
-    made = subprocess.run(command, env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=False)
-    LOG.info("pass exited %d", made.returncode)
-    bundle = made.stdout.strip()
-    expect(made.returncode == 0 and bundle != "" and "\n" not in bundle, "S4", "pass printed one bundle")
+    bundle = pass_for(cli, env, "ci", device, "info,exec", "S4")
+    token = token_of(bundle)
+    lifetime_s = token["exp"] - time.time()
+    expect(token["kinds"] == ["info", "exec"], "S4", f"the pass grants {token['kinds']}")
+    expect(0 < DAY_S - lifetime_s < 5 * 60, "S4", f"the pass expires in {lifetime_s / 3600:.2f} h, want a day")
     with_bundle = {**env, "DEVICE_ACCESS_BUNDLE": bundle}
     ran = run([*cli, "exec", name, "--", "whoami"], with_bundle)
     account = ran.stdout.strip().lower()
@@ -250,8 +331,75 @@ def use_the_device(cli: list[str], device: Device, env: dict[str, str]) -> dict[
     return with_bundle
 
 
+def user_side(cli: list[str], device: Device, env: dict[str, str], owner_bundle: str) -> None:
+    """S11: a user on a machine of its own, a config dir with no owner key and no known device: a pass that grants
+    info, refused exec, then the pass that grants exec, and exec's output and exit code."""
+    name = f"smoke-{device.os}"
+    user_env = {**env, "XDG_CONFIG_HOME": tempfile.mkdtemp(prefix="device-access-smoke-user-")}
+    user_env.pop("DEVICE_ACCESS_BUNDLE", None)
+    reader = pass_for(cli, env, "reader", device, "info", "S11")
+    kept = run([*cli, "use", "-"], user_env, stdin=reader + "\n")
+    expect(kept.returncode == 0 and "default user now" in kept.stderr, "S11", f"use exited {kept.returncode}")
+    said = run([*cli, "status"], user_env).stdout
+    expect("user reader" in said and f"{name}  online" in said, "S11", "status names the user and the device online")
+    info = run([*cli, "info", name], user_env)
+    facts = json.loads(info.stdout) if info.returncode == 0 else {}
+    expect(facts.get("os") == device.info_os, "S11", f"the reader's info says os {facts.get('os')!r}")
+    refused = run([*cli, "exec", name, "--", "whoami"], user_env)
+    holds = refused.returncode == EXEC_REFUSED and "kind not in token" in refused.stderr and refused.stdout == ""
+    expect(holds, "S11", f"the reader's exec exited {refused.returncode}")
+    run([*cli, "use", "-"], user_env, stdin=owner_bundle + "\n")
+    said = run([*cli, "status"], user_env).stdout
+    expect("user ci" in said, "S11", "status names the user of the second bundle")
+    ran = run([*cli, "exec", name, "--", device.out_err_exit3], user_env)
+    holds = ran.returncode == OUT_ERR_EXIT and ran.stdout == device.out_err_printed
+    expect(holds, "S11", f"exec exited {ran.returncode} and printed {ran.stdout!r}")
+
+
+def revoke_a_pass(cli: list[str], device: Device, env: dict[str, str]) -> None:
+    """S12: the device refuses a revoked pass within the documented time, and the other pass goes on working."""
+    name = f"smoke-{device.os}"
+    victim = pass_for(cli, env, "victim", device, "info,exec", "S12")
+    victim_env = {**env, "DEVICE_ACCESS_BUNDLE": victim}
+    before = run([*cli, "exec", name, "--", "whoami"], victim_env)
+    expect(before.returncode == 0, "S12", f"exec with the pass before revoke exited {before.returncode}")
+    jti = token_of(victim)["jti"]
+    revoked = run([*cli, "revoke", jti], env)
+    expect(revoked.returncode == 0 and f"revoked {jti}" in revoked.stderr, "S12", f"revoke exited {revoked.returncode}")
+    started = time.monotonic()
+    while time.monotonic() - started < REVOKE_WAIT_S:
+        after = run([*cli, "exec", name, "--", "whoami"], victim_env)
+        if after.returncode == EXEC_REFUSED and "token revoked" in after.stderr:
+            break
+        time.sleep(REVOKE_EVERY_S)
+    else:
+        expect(False, "S12", f"the device still ran the revoked pass after {REVOKE_WAIT_S} s")
+    expect(True, "S12", f"the device refused the revoked pass {time.monotonic() - started:.0f} s after revoke")
+    other = run([*cli, "exec", name, "--", "whoami"], env)
+    expect(other.returncode == 0, "S12", f"the pass that was not revoked exited {other.returncode}")
+
+
+def owner_removes_the_device(cli: list[str], device: Device, env: dict[str, str]) -> None:
+    """S13: remove takes the device off the owner's list and no new pass names it; a pass granted before still runs
+    on it."""
+    name = f"smoke-{device.os}"
+    removed = run([*cli, "remove", name], env)
+    expect(
+        removed.returncode == 0 and f"removed {name}" in removed.stderr, "S13", f"remove exited {removed.returncode}"
+    )
+    listed = run([*cli, "devices"], env)
+    expect(listed.returncode == 0 and "no device enrolled" in listed.stdout, "S13", "devices lists none")
+    again = run([*cli, "remove", name], env)
+    expect(again.returncode == 1, "S13", f"a second remove exited {again.returncode}")
+    no_pass = run([*cli, "pass", "late", "--devices", name, "--days", "1"], env)
+    expect(no_pass.returncode == 1 and no_pass.stdout == "", "S13", f"pass for the removed exited {no_pass.returncode}")
+    ran = run([*cli, "exec", name, "--", "whoami"], env)
+    account = ran.stdout.strip().lower()
+    expect(ran.returncode == 0 and account == device.account, "S13", f"the earlier pass's exec printed {account!r}")
+
+
 def runs_version(cli: list[str], device: Device, env: dict[str, str], step: str, version: str) -> None:
-    """info says the node version, and exec whoami still prints the node's account."""
+    """info says the node version, exec whoami still prints the node's account, and check passes."""
     name = f"smoke-{device.os}"
     info = run([*cli, "info", name], env)
     facts = json.loads(info.stdout) if info.returncode == 0 else {}
@@ -261,6 +409,7 @@ def runs_version(cli: list[str], device: Device, env: dict[str, str], step: str,
     ran = run([*cli, "exec", name, "--", "whoami"], env)
     account = ran.stdout.strip().lower()
     expect(ran.returncode == 0 and account == device.account, step, f"exec whoami printed {account!r}")
+    check_until_pass(device, env, step)
 
 
 def version_of(binary: Path) -> str:
@@ -281,23 +430,11 @@ def update_and_roll_back(
     runs_version(cli, device, env, "S7", version_of(binary))
 
 
-BROKEN_CANDIDATE = """#!/bin/sh
-# S8's broken candidate: its upgrade is the real one, given this script as the binary to install; its node exits 1.
-case "$1" in
-upgrade) exec '{real}' "$@" ;;
-version) echo smoke-broken ;;
-*) exit 1 ;;
-esac
-"""
-
-
 def update_to_a_broken_candidate(
-    cli: list[str], device: Device, base_url: str, binary: Path, next_binary: Path, env: dict[str, str]
+    cli: list[str], device: Device, base_url: str, binary: Path, broken: Path, env: dict[str, str]
 ) -> None:
     """S8: the device rolls back by itself, and update says so."""
     name = f"smoke-{device.os}"
-    broken = binary.parent / "broken-candidate"
-    broken.write_text(BROKEN_CANDIDATE.format(real=next_binary), encoding="utf-8")
     url, sha256 = base_url + broken.name, sha256_of(broken)
     updated = run([*cli, "update", name, "--download-url", url, "--sha256", sha256], env, timeout_s=UPDATE_TIMEOUT_S)
     said = updated.stdout + updated.stderr
@@ -319,23 +456,29 @@ def uninstall(device: Device, env: dict[str, str]) -> None:
     expect(removed.returncode == 0 and known.returncode != 0 and not left, "S5", detail)
 
 
-def smoke(device: Device, binary: Path, next_binary: Path) -> None:
+def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) -> None:
     config = Path(tempfile.mkdtemp(prefix="device-access-smoke-"))
     # PSModulePath goes too: the step's shell on Windows is PowerShell 7, and Windows PowerShell 5.1 started with 7's
     # PSModulePath cannot load its own modules; without the variable 5.1 sets its own, as when a person opens it.
     env = {k: v for k, v in os.environ.items() if not k.startswith("DEVICE_ACCESS_") and k.upper() != "PSMODULEPATH"}
     env |= {"DEVICE_ACCESS_STORE": "file", "XDG_CONFIG_HOME": str(config)}
-    if next_binary.parent != binary.parent:
-        raise ValueError("--next-binary must be in the directory of --binary, which the test serves")
+    if {next_binary.parent, broken_binary.parent} != {binary.parent}:
+        raise ValueError(
+            "--next-binary and --broken-binary must be in the directory of --binary, which the test serves"
+        )
     server, base_url = serve_binary(binary)
     cli = [str(binary)]
     try:
+        owner_makes_the_key(cli, env)
         add_and_join(cli, device, base_url + binary.name, sha256_of(binary), env)
-        check_until_pass(device, env)
+        check_until_pass(device, env, "S3")
+        owner_lists_the_device(cli, device, env)
         with_bundle = use_the_device(cli, device, env)
+        user_side(cli, device, env, with_bundle["DEVICE_ACCESS_BUNDLE"])
+        revoke_a_pass(cli, device, with_bundle)
         update_and_roll_back(cli, device, base_url, binary, next_binary, with_bundle)
-        if device.os != "windows":
-            update_to_a_broken_candidate(cli, device, base_url, binary, next_binary, with_bundle)
+        update_to_a_broken_candidate(cli, device, base_url, binary, broken_binary, with_bundle)
+        owner_removes_the_device(cli, device, with_bundle)
     finally:
         LOG.info("the node's log:")
         run(device.show_log, env)
@@ -354,8 +497,14 @@ def main() -> None:
     parser.add_argument(
         "--next-binary", required=True, type=Path, help="the same checkout built with another node.Version, beside it"
     )
+    parser.add_argument(
+        "--broken-binary",
+        required=True,
+        type=Path,
+        help="tests/smoke/broken_candidate built with the path of --next-binary, beside --binary",
+    )
     args = parser.parse_args()
-    smoke(device_of(args.os), args.binary.resolve(), args.next_binary.resolve())
+    smoke(device_of(args.os), args.binary.resolve(), args.next_binary.resolve(), args.broken_binary.resolve())
 
 
 if __name__ == "__main__":
