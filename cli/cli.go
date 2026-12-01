@@ -143,10 +143,10 @@ func dispatch(command string, args []string, out *output) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	o := &owner{store: store, known: known, board: b, out: out, issuer: iss}
+	o := openOwner(store, known, b, out, iss)
 	switch command {
 	case "init":
-		return 0, o.init()
+		return 0, o.mode.init()
 	case "add":
 		return 0, runAdd(o, args)
 	case "enroll":
@@ -195,10 +195,7 @@ func dispatch(command string, args []string, out *output) (int, error) {
 		if len(args) != 0 {
 			return 0, errUsage
 		}
-		if iss == nil {
-			return 0, needIssuer("import")
-		}
-		return 0, o.importLedger()
+		return 0, o.mode.importLedger()
 	case "logout":
 		if len(args) != 0 {
 			return 0, errUsage
@@ -210,14 +207,11 @@ func dispatch(command string, args []string, out *output) (int, error) {
 		if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
 			return 0, errUsage
 		}
-		if iss == nil {
-			return 0, needIssuer("approve")
-		}
 		id := ""
 		if len(args) == 1 {
 			id = args[0]
 		}
-		return 0, approve(iss, id, out)
+		return 0, o.mode.approve(id)
 	}
 	return 0, errUsage
 }

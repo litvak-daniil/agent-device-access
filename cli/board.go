@@ -150,9 +150,6 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 	return before, atomicfile.Write(b.floor, raw, 0o600)
 }
 
-// resultsText is pkarr.ResultsText under the name that user.go calls.
-func resultsText(results []pkarr.Result) string { return pkarr.ResultsText(results) }
-
 // knownDevices is the owner's enrolled devices, like ssh's known_hosts: one line `<device> <node key>`.
 type knownDevices struct{ path string }
 

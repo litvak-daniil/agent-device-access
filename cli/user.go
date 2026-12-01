@@ -14,6 +14,7 @@ import (
 
 	"github.com/litvak-daniil/agent-device-access/channel"
 	"github.com/litvak-daniil/agent-device-access/keys"
+	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -196,7 +197,7 @@ func deviceState(b *board, nodeKey string) string {
 		return "unknown: " + err.Error()
 	}
 	if packet == nil {
-		return "offline: no device record on the board (" + resultsText(results) + ")"
+		return "offline: no device record on the board (" + pkarr.ResultsText(results) + ")"
 	}
 	record, err := records.ParseDevice(key, *packet)
 	if err != nil {
@@ -239,7 +240,7 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 		return wire.Answer{}, err
 	}
 	if packet == nil {
-		return wire.Answer{}, fmt.Errorf("no gateway serves a device record for %s (%s): it has not been online since its install, or its record expired (it is published at start and hourly)", device, resultsText(results))
+		return wire.Answer{}, fmt.Errorf("no gateway serves a device record for %s (%s): it has not been online since its install, or its record expired (it is published at start and hourly)", device, pkarr.ResultsText(results))
 	}
 	record, err := records.ParseDevice(key, *packet)
 	if err != nil {

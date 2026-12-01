@@ -41,7 +41,7 @@ func TestTheStoreReadsWhatThePythonCLIOf16b7710Wrote(t *testing.T) {
 		}
 	}
 	o := &owner{store: store}
-	if key, err := o.key(); err != nil || !key.Equal(ownerKey) {
+	if key, err := (&localMode{store: store}).key(); err != nil || !key.Equal(ownerKey) {
 		t.Fatalf("owner-key: %v", err)
 	}
 	if key, err := o.openInvite("jetson-1"); err != nil || !key.Equal(invitePub) {

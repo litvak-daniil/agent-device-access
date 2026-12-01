@@ -155,7 +155,7 @@ TOTP_MARGIN_S = 5  # a step with less left is not typed in: the code may be stal
 NO_CODE_YET = 0  # the step of 1970-01-01T00:00:00Z: every step now is after it
 # I9; the answer's rev_seq and timestamp_us are the stored owner record's (issuer_import), not the Mac's.
 IMPORT_ANSWER = {"applied": False, "revoked_stored": 0, "passes_stored": 1}
-GATEWAY_LINE = re.compile(r"^(\S+)  (\d+)  ", re.MULTILINE)  # issuerRevoke (cli/owner.go): gateway, status, detail
+GATEWAY_LINE = re.compile(r"^(\S+)  (\d+)  ", re.MULTILINE)  # cli/owner_issuer.go revoke: gateway, status, detail
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 JTI_TO_REVOKE = re.compile(r"device-access revoke ([0-9a-f]{32})")
 

@@ -3,15 +3,11 @@ package cli
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"net/http"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -36,48 +32,47 @@ var (
 	sha256Hex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// owner is the owner's side: his key and the stores it signs into. In issuer mode (issuer not nil) the issuer holds
-// the owner key, the ledger of passes and the revocations: the local owner-key item is never read, and the passes and
-// revocations items are never written; only `import` reads those two, once, to hand them to the issuer.
+// owner runs the owner's commands. The open invites, the short codes and the enrolled devices are on this machine in
+// both modes; what depends on where the owner key lives is the mode's.
 type owner struct {
-	store  Store
-	known  knownDevices
-	board  *board
-	out    *output
-	issuer *issuer // nil in local mode
+	store Store
+	known knownDevices
+	board *board
+	out   *output
+	mode  ownerMode
 }
 
-func (o *owner) key() (ed25519.PrivateKey, error) {
-	seed, found, err := o.store.Read(ownerKeyAccount)
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, fmt.Errorf("no owner key in %s: run device-access init", o.store.Where())
-	}
-	return wire.Seed(seed)
+// ownerMode is what the owner's commands do differently where the owner key lives: on this machine (localMode,
+// owner_local.go) or in the issuer (issuerMode, owner_issuer.go).
+type ownerMode interface {
+	// init is the command init: the local mode makes the owner key, the issuer mode refuses.
+	init() error
+	// ensureKey makes the owner key when there is none, before add's first invite.
+	ensureKey() error
+	publicKey() (ed25519.PublicKey, error)
+	signInvite(invite wire.Invite) (string, error)
+	// registerDevice runs once add or enroll pinned the device, before the invite is used up.
+	registerDevice(device, nodeKey string) error
+	// signPass signs the user's pass for the sender key made here.
+	signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error)
+	// revoke revokes a checked pass id and publishes the owner record that lists it.
+	revoke(jti string) error
+	// importLedger is the command import: the issuer mode only.
+	importLedger() error
+	// approve is the command approve: the issuer mode only.
+	approve(id string) error
 }
 
-// init makes the owner key; an existing one is never replaced.
-func (o *owner) init() error {
-	if o.issuer != nil {
-		return fmt.Errorf("the owner key lives in the issuer (%s is set); init makes a local owner key only in the local mode", issuerEnv)
+// openOwner is the one place that chooses the owner's mode: iss is openIssuer's client, nil when DEVICE_ACCESS_ISSUER
+// is unset.
+func openOwner(store Store, known knownDevices, b *board, out *output, iss *issuer) *owner {
+	o := &owner{store: store, known: known, board: b, out: out}
+	if iss == nil {
+		o.mode = &localMode{store: store, known: known, board: b, out: out}
+	} else {
+		o.mode = &issuerMode{issuer: iss, store: store, out: out}
 	}
-	if _, found, err := o.store.Read(ownerKeyAccount); err != nil || found {
-		if err != nil {
-			return err
-		}
-		return fmt.Errorf("%s already holds an owner key; init never replaces one", o.store.Where())
-	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return err
-	}
-	if err := o.store.Write(ownerKeyAccount, wire.B64(key.Seed())); err != nil {
-		return err
-	}
-	o.out.say("owner key created in %s; public key %s; whoever can read it can sign passes", o.store.Where(), wire.B64(key.Public().(ed25519.PublicKey)))
-	return nil
+	return o
 }
 
 type addOptions struct {
@@ -113,19 +108,17 @@ func (o *owner) add(opts addOptions) error {
 	if sum == "" {
 		sum, noSum = fetchChecksum(opts.downloadURL)
 	}
-	if o.issuer == nil {
-		if _, found, err := o.store.Read(ownerKeyAccount); err != nil {
-			return err
-		} else if !found {
-			if err := o.init(); err != nil {
-				return err
-			}
-		}
+	if err := o.mode.ensureKey(); err != nil {
+		return err
 	}
 	if err := o.clearCode(opts.device); err != nil {
 		return err
 	}
-	blob, inviteKey, err := o.invite(opts)
+	ownerPub, err := o.mode.publicKey()
+	if err != nil {
+		return err
+	}
+	blob, inviteKey, err := o.invite(opts, ownerPub)
 	if err != nil {
 		return err
 	}
@@ -143,10 +136,6 @@ func (o *owner) add(opts addOptions) error {
 	}
 	o.out.print("curl -fLo d " + opts.downloadURL)
 	o.out.print(fmt.Sprintf("chmod +x d && sudo ./d join %s%s", code.code, o.gatewaysFlag()))
-	ownerPub, err := o.publicKey()
-	if err != nil {
-		return err
-	}
 	o.out.say("the code works until %s joined, for %v at most; its join prints the owner key, which must be yours: %s; waiting up to %v for it to join",
 		opts.device, inviteTTL, wire.B64(ownerPub), opts.wait)
 	deadline := time.Now().Add(opts.wait)
@@ -175,32 +164,9 @@ func (o *owner) gatewaysFlag() string {
 	return " --gateways " + strings.Join(o.board.client.Gateways, ",")
 }
 
-// publicKey is the owner's public key: the issuer's in issuer mode, else the local owner key's.
-func (o *owner) publicKey() (ed25519.PublicKey, error) {
-	if o.issuer != nil {
-		return o.issuer.ownerKey()
-	}
-	key, err := o.key()
-	if err != nil {
-		return nil, err
-	}
-	return key.Public().(ed25519.PublicKey), nil
-}
-
-// invite stores the invite's public key and expiry and returns the signed invite and its public key. The invite key
-// is made here in both modes; in issuer mode the issuer signs the invite (POST /sign-invite).
-func (o *owner) invite(opts addOptions) (string, ed25519.PublicKey, error) {
-	var ownerKey ed25519.PrivateKey // local mode only
-	var ownerPub ed25519.PublicKey
-	var err error
-	if o.issuer != nil {
-		ownerPub, err = o.issuer.ownerKey()
-	} else if ownerKey, err = o.key(); err == nil {
-		ownerPub = ownerKey.Public().(ed25519.PublicKey)
-	}
-	if err != nil {
-		return "", nil, err
-	}
+// invite stores the invite's public key and expiry and returns the invite the mode signed and its public key. The
+// invite key is made here in both modes.
+func (o *owner) invite(opts addOptions, ownerPub ed25519.PublicKey) (string, ed25519.PublicKey, error) {
 	invitePub, invitePriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", nil, err
@@ -214,11 +180,7 @@ func (o *owner) invite(opts addOptions) (string, ed25519.PublicKey, error) {
 		InviteSeed: wire.B64(invitePriv.Seed()), Gateways: o.board.client.Gateways, Relays: opts.relays, Kinds: opts.kinds,
 		Exp: float64(exp),
 	}
-	if o.issuer != nil {
-		blob, err := o.issuer.signInvite(invite)
-		return blob, invitePub, err
-	}
-	blob, err := wire.Sign(ownerKey, invite)
+	blob, err := o.mode.signInvite(invite)
 	return blob, invitePub, err
 }
 
@@ -346,14 +308,8 @@ func (o *owner) pinAndUseUp(device string, record records.Enrollment) error {
 			return err
 		}
 	}
-	// In issuer mode the pinned key goes to the issuer before the invite is used up, so that enroll can register it
-	// again when this call fails.
-	if o.issuer != nil {
-		if err := o.issuer.registerDevice(device, record.DeviceKey); err != nil {
-			return fmt.Errorf("%s is pinned (node key %s), but the issuer did not register it: %w; the invite is kept: run device-access enroll %s",
-				device, record.DeviceKey, err, device)
-		}
-		o.out.say("registered %s in the issuer: node key %s", device, record.DeviceKey)
+	if err := o.mode.registerDevice(device, record.DeviceKey); err != nil {
+		return err
 	}
 	if err := o.store.Delete(inviteAccount(device)); err != nil {
 		return err
@@ -361,7 +317,7 @@ func (o *owner) pinAndUseUp(device string, record records.Enrollment) error {
 	return o.clearCode(device)
 }
 
-// pass makes a user's key pair and pass and returns the bundle; the owner keeps the pass id and expiry for revoke.
+// pass makes a user's key pair here, in both modes, has the mode sign the user's pass for it and returns the bundle.
 func (o *owner) pass(user string, devices, kinds []string, days int) (string, wire.Token, error) {
 	if !wire.NamePattern.MatchString(user) {
 		return "", wire.Token{}, fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", user)
@@ -372,76 +328,15 @@ func (o *owner) pass(user string, devices, kinds []string, days int) (string, wi
 	if days < 1 || len(devices) == 0 {
 		return "", wire.Token{}, errors.New("give --devices and --days of at least 1")
 	}
-	if o.issuer != nil {
-		return o.issuerPass(user, devices, kinds, days)
-	}
-	ownerKey, err := o.key()
+	_, senderKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", wire.Token{}, err
 	}
-	pins, err := o.known.pinned()
+	signed, token, err := o.mode.signPass(user, senderKey, devices, kinds, days)
 	if err != nil {
-		return "", wire.Token{}, err
-	}
-	token := wire.Token{V: wire.Version, Typ: "token", Sub: user, Kinds: kinds, Exp: float64(time.Now().Add(time.Duration(days) * day).Unix())}
-	for _, device := range devices {
-		key, ok := pins[device]
-		if !ok {
-			return "", wire.Token{}, fmt.Errorf("%s is not enrolled, so there is no device key to put in the pass; run device-access add %s", device, device)
-		}
-		token.Hosts = append(token.Hosts, wire.HostEntry{Name: device, Key: key})
-	}
-	senderPub, senderKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", wire.Token{}, err
-	}
-	token.SenderKey = wire.B64(senderPub)
-	jti := make([]byte, 16)
-	if _, err := rand.Read(jti); err != nil {
-		return "", wire.Token{}, err
-	}
-	token.Jti = hex.EncodeToString(jti)
-	signed, err := wire.Sign(ownerKey, token)
-	if err != nil {
-		return "", wire.Token{}, err
-	}
-	if err := o.recordPass(token.Jti, token.Exp); err != nil {
 		return "", wire.Token{}, err
 	}
 	return bundleText(user, wire.B64(senderKey.Seed()), signed), token, nil
-}
-
-// issuerPass makes the sender key here and has the issuer sign the pass as the owner (POST /pass with "sub": an
-// admin's pass, no rule applies); the issuer keeps the ledger of passes and finds the devices' keys.
-func (o *owner) issuerPass(user string, devices, kinds []string, days int) (string, wire.Token, error) {
-	senderPub, senderKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", wire.Token{}, err
-	}
-	status, answer, err := o.issuer.requestPass(passRequest{SenderKey: wire.B64(senderPub), Devices: devices, Kinds: kinds, Days: days, Sub: user})
-	if err != nil {
-		return "", wire.Token{}, err
-	}
-	if status != http.StatusOK {
-		return "", wire.Token{}, fmt.Errorf("the issuer put the pass of %s up for approval (request %s) instead of signing it: an owner's pass needs a login listed in the issuer's ISSUER_ADMINS", user, withoutControls(answer.RequestID))
-	}
-	id, err := issuedIdentity(senderKey, answer)
-	if err != nil {
-		return "", wire.Token{}, err
-	}
-	if id.name != user {
-		return "", wire.Token{}, fmt.Errorf("the issuer signed a pass for %s, not for %s", id.name, user)
-	}
-	return bundleText(user, wire.B64(senderKey.Seed()), id.pass), id.token, nil
-}
-
-func (o *owner) recordPass(jti string, exp float64) error {
-	passes, err := readJSON[map[string]float64](o.store, passesAccount)
-	if err != nil {
-		return err
-	}
-	passes[jti] = exp
-	return writeJSON(o.store, passesAccount, current(passes))
 }
 
 // revocations is the owner record last published.
@@ -451,156 +346,12 @@ type revocations struct {
 	Revoked     map[string]float64 `json:"revoked"`
 }
 
-// revoke adds the jti to the owner record, publishes it through every gateway and reads it back. The new state is
-// stored before it is published: when no gateway takes it, the same revoke run again publishes it once more.
+// revoke checks the pass id and has the mode revoke the pass and publish the owner record that lists it.
 func (o *owner) revoke(jti string) error {
 	if !wire.IDPattern.MatchString(jti) {
 		return fmt.Errorf("%q is not a pass id (32 lowercase hex characters)", jti)
 	}
-	if o.issuer != nil {
-		return o.issuerRevoke(jti)
-	}
-	ownerKey, err := o.key()
-	if err != nil {
-		return err
-	}
-	state, err := readJSON[revocations](o.store, revocationsAccount)
-	if err != nil {
-		return err
-	}
-	passes, err := readJSON[map[string]float64](o.store, passesAccount)
-	if err != nil {
-		return err
-	}
-	exp, known := state.Revoked[jti]
-	if !known {
-		if exp, known = passes[jti]; !known {
-			return fmt.Errorf("%s is not a pass this owner granted, or it expired over a day ago (then every device refuses it as expired)", jti)
-		}
-	}
-	pub := ownerKey.Public().(ed25519.PublicKey)
-	if err := o.checkNoNewerOwnerRecord(pub, state.TimestampUs, jti); err != nil {
-		return err
-	}
-	if state.Revoked == nil {
-		state.Revoked = map[string]float64{}
-	}
-	state.Revoked[jti] = exp
-	state.Revoked = current(state.Revoked)
-	state.RevSeq++
-	state.TimestampUs = max(uint64(time.Now().UnixMicro()), state.TimestampUs+1)
-	jtis := make([]string, 0, len(state.Revoked))
-	for revoked := range state.Revoked {
-		jtis = append(jtis, revoked)
-	}
-	sort.Strings(jtis)
-	entries := records.OwnerEntries(state.RevSeq, jtis)
-	if _, err := pkarr.BuildRecord(pub, entries); err != nil {
-		return fmt.Errorf("%d unexpired revoked passes do not fit one owner record (%w); nothing was stored", len(jtis), err)
-	}
-	if err := writeJSON(o.store, revocationsAccount, state); err != nil {
-		return err
-	}
-	results, err := o.board.put(ownerKey, entries, state.TimestampUs)
-	if err != nil {
-		return err
-	}
-	if !pkarr.AnyOK(results) {
-		return fmt.Errorf("no gateway took the owner record (%s); %s is stored: run device-access revoke %s again", pkarr.ResultsText(results), jti, jti)
-	}
-	packet, results, err := o.board.newest(pub)
-	if err == nil && packet != nil {
-		var record records.Owner
-		if record, err = records.ParseOwner(pub, *packet); err == nil && (record.Timestamp != state.TimestampUs || record.RevSeq != state.RevSeq) {
-			err = fmt.Errorf("the newest is rev_seq %d", record.RevSeq)
-		}
-	}
-	if err != nil || packet == nil {
-		return fmt.Errorf("after the write the gateways serve another owner record than rev_seq %d (%v; %s); it is stored: run device-access revoke %s again",
-			state.RevSeq, err, pkarr.ResultsText(results), jti)
-	}
-	o.out.say("revoked %s; owner record rev_seq %d with %d unexpired revoked passes published; devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back", jti, state.RevSeq, len(jtis))
-	return nil
-}
-
-// checkNoNewerOwnerRecord keeps the Mac from writing over an owner record it did not publish (§3.8.2, one writer of the
-// owner record): before anything is stored or published, the newest owner record is read from every gateway and its
-// signature checked with the owner key, as the read-back after the write does, and it is taken together with the
-// highest timestamp verified under the owner key before (board-timestamps.json). One newer than the Mac's last state
-// was published by another writer, the issuer after the move: a record built from the Mac's state alone would carry a
-// higher timestamp and drop every pass that writer revoked. A board older than seen before is left to the read-back,
-// as before this check; a board that serves no owner record and none seen before lets the write go. A read no gateway
-// answered stops the revoke before anything is stored: a state stored then would be the last state the next try
-// compares with, above the other writer's record, and that try would publish over it.
-func (o *owner) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, jti string) error {
-	highest, answered, results, err := o.board.highest(pub)
-	if err != nil {
-		return fmt.Errorf("before the write: %w; nothing was stored or published", err)
-	}
-	if !answered {
-		return fmt.Errorf("before the write no gateway answered the read of the owner record (%s); nothing was stored or published: run device-access revoke %s again",
-			pkarr.ResultsText(results), jti)
-	}
-	if highest > last {
-		return fmt.Errorf("the board holds an owner record this Mac did not publish (timestamp %d): revoke through the issuer", highest)
-	}
-	return nil
-}
-
-// importLedger sends this Mac's ledger to the issuer (POST /import, §3.8.5): the owner-record state and revoked passes
-// of the revocations item and the granted passes of the passes item, so that the issuer publishes above the Mac's
-// record and can revoke the Mac's passes. The owner key is never read. An exp is sent in whole seconds, rounded up: the
-// Python CLI of 16b7710 kept fractions, and a revoked pass then stays listed no shorter than the Mac listed it.
-func (o *owner) importLedger() error {
-	passes, err := readJSON[map[string]float64](o.store, passesAccount)
-	if err != nil {
-		return err
-	}
-	state, err := readJSON[revocations](o.store, revocationsAccount)
-	if err != nil {
-		return err
-	}
-	if len(passes) == 0 && len(state.Revoked) == 0 && state.TimestampUs == 0 {
-		return fmt.Errorf("%s holds no %s and no %s: nothing to import; run import on the Mac that held the owner key, with its store", o.store.Where(), passesAccount, revocationsAccount)
-	}
-	body := importBody{RevSeq: state.RevSeq, TimestampUs: state.TimestampUs, Revoked: wholeSeconds(state.Revoked), Passes: wholeSeconds(passes)}
-	answer, err := o.issuer.importLedger(body)
-	if err != nil {
-		return err
-	}
-	o.out.print(answer)
-	o.out.say("sent %d passes and %d revoked passes of owner record rev_seq %d (timestamp %d) from %s; the line above is the issuer's answer",
-		len(body.Passes), len(body.Revoked), body.RevSeq, body.TimestampUs, o.store.Where())
-	return nil
-}
-
-// wholeSeconds is {jti: exp} with each exp rounded up to whole seconds, never nil, so that it is sent as {}.
-func wholeSeconds(exps map[string]float64) map[string]int64 {
-	whole := make(map[string]int64, len(exps))
-	for jti, exp := range exps {
-		whole[jti] = int64(math.Ceil(exp))
-	}
-	return whole
-}
-
-// issuerRevoke has the issuer revoke the pass (the owner any pass, a user his own) and publish the owner record, and
-// prints what each gateway answered.
-func (o *owner) issuerRevoke(jti string) error {
-	status, answer, err := o.issuer.revoke(jti)
-	if err != nil {
-		return err
-	}
-	for _, result := range answer.Results { // the issuer's text, cleaned as errorText cleans it
-		o.out.print(fmt.Sprintf("%s  %s  %s", withoutControls(result.Gateway), withoutControls(fmt.Sprint(result.Status)), withoutControls(result.Detail)))
-	}
-	if status == http.StatusBadGateway {
-		if answer.Error == "" {
-			return fmt.Errorf("the issuer answered 502 to POST /revoke without saying why; rev_seq %d is stored: run device-access revoke %s again", answer.RevSeq, jti)
-		}
-		return fmt.Errorf("the issuer: %s", withoutControls(answer.Error))
-	}
-	o.out.say("revoked %s; the issuer published owner record rev_seq %d; devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back", jti, answer.RevSeq)
-	return nil
+	return o.mode.revoke(jti)
 }
 
 // devices lists the enrolled devices with their board records.
