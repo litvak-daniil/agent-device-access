@@ -34,9 +34,9 @@ client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
 
 [auth.external.github]
-# On: `device-access login --provider github`. The owner's GitHub OAuth app gives both values, read the same way. A
-# project without a GitHub app sets enabled = false before `config push`.
-enabled = true
+# Off: Google is enough. An owner who also wants `device-access login --provider github` makes a GitHub OAuth app
+# (supabase/README.md step 4), sets enabled = true and exports both values before `config push`.
+enabled = false
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
 

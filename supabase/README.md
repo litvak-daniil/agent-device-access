@@ -12,7 +12,7 @@ One Supabase project holds the owner key and issues passes by the owner's rules
    live passes per user); [`20261201120000_issuer_lab_members.sql`](migrations/20261201120000_issuer_lab_members.sql)
    (§3.11: members from the command line, a rule of every device, members who add devices, removing a member or a
    device).
-2. [`config.toml`](config.toml): Auth (no public sign-up; Google on, the default of `device-access login`; GitHub on;
+2. [`config.toml`](config.toml): Auth (no public sign-up; Google on, the default of `device-access login`; GitHub off;
    email and password for users that have one; TOTP for the optional second factor; the CLI's login redirect) and the
    function `issuer` with `verify_jwt = true`.
 3. [`functions/issuer/`](functions/issuer): the Edge Function. `index.ts` (the entry point, the only file using Deno
@@ -34,7 +34,7 @@ shows what it changes and asks before writing. The Mac's state is imported befor
    URL, `https://<ref>.supabase.co`).
 3. Create the tables: `supabase db push --remote`. Without `--remote` CLI 3.4 pushes to a local database. It applies
    every file of `migrations/` that the project has not run yet, in name order.
-4. The OAuth clients `device-access login` signs in through. Both send the browser back to Supabase Auth's own
+4. The OAuth client `device-access login` signs in through. It sends the browser back to Supabase Auth's own
    callback, `https://<ref>.supabase.co/auth/v1/callback` (the project URL plus `/auth/v1/callback`; the dashboard
    shows the same under Authentication, Sign In / Providers, Google, "Callback URL"); Auth then sends it on to the
    CLI's `http://127.0.0.1:53682/callback` itself.
@@ -43,19 +43,19 @@ shows what it changes and asks before writing. The Mac's state is imported befor
       publishing status is Testing, only the Google accounts listed under Test users can sign in, so list the
       members' addresses there or publish the app. Then Credentials, Create credentials, OAuth client ID, application
       type Web application, Authorized redirect URIs: the callback above. Copy the client ID and the client secret.
-   2. GitHub (`login --provider github`): Settings, Developer settings, OAuth Apps, New OAuth App
-      (<https://github.com/settings/applications/new>); Homepage URL `https://<ref>.supabase.co`, Authorization
-      callback URL the callback above; Register application, then Generate a new client secret. Without a GitHub app,
-      set `[auth.external.github] enabled = false` in `config.toml` before step 5.
-   3. In the shell that runs step 5, export the values `config.toml` reads, the secrets from a prompt so they are in no
+   2. In the shell that runs step 5, export the values `config.toml` reads, the secret from a prompt so it is in no
       file and no shell history:
 
       ```sh
       export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID='<client id>'
       read -rs SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET && export SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET
-      export SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID='<client id>'
-      read -rs SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET && export SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET
       ```
+
+   3. GitHub is optional and off in `config.toml` (`login --provider github`): Settings, Developer settings, OAuth
+      Apps, New OAuth App (<https://github.com/settings/applications/new>); Homepage URL `https://<ref>.supabase.co`,
+      Authorization callback URL the callback above; Register application, then Generate a new client secret. Set
+      `[auth.external.github] enabled = true` and export `SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID` and
+      `SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET` the same way.
 
 5. Push the Auth settings: `supabase config push`. It pushes only the keys `config.toml` declares (the providers, TOTP
    on, the redirect URL, sign-up off). Run it again after any change to `[auth]`, with the step 4 variables exported.
@@ -125,8 +125,8 @@ In this order; between the steps everything that worked keeps working:
    no row changes. The function of v0.4.0 runs on it unchanged (the migration's header says why).
 2. `supabase functions deploy issuer`. Before step 1 the new function fails every call that reads a rule (500): the
    column `may_add_devices` is missing.
-3. The Google client of step 4, then `supabase config push` with the four variables exported (GitHub's too while
-   `[auth.external.github]` is on). Until then `login` needs `--provider github` or `--password`.
+3. The Google client of step 4, then `supabase config push` with its two variables exported. Until then `login`
+   needs `--password`.
 4. No secret changes. The owner's commands no longer need the second factor unless he has a verified one.
 
 Rollback: `supabase functions deploy issuer` from the previous release; the schema of step 1 serves it. Undoing the
@@ -158,6 +158,6 @@ A missing one answers every call with 500 `issuer misconfigured: <NAME> is not s
    `apikey` toward PostgREST (role service_role, which alone reaches the tables) and Auth (its admin API for
    `member add`). Secret names that start with `SUPABASE_` are reserved, so these two cannot be set by hand.
 
-The OAuth providers read `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID`, `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET`,
-`SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET` from the shell at `supabase config
-push` (step 4).
+Google reads `SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID` and `SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET` from the shell at
+`supabase config push` (step 4); GitHub, when turned on, `SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID` and
+`SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET`.

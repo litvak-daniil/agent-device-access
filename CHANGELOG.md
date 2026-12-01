@@ -11,8 +11,9 @@ migration `20261201120000_issuer_lab_members.sql`, then the function, then `supa
 1. The lab link: `login <lab link>` keeps `<project URL>#<publishable key>` in `<config dir>/lab-link`, and later
    commands need no variable; `DEVICE_ACCESS_ISSUER` and its key, when set, win. `link` prints the link; `status`
    says which issuer is in use and where it came from; `logout` keeps the link.
-2. `login` opens Google by default (`--provider github` and `--password` stay); `config.toml` turns Google on. Sign-up
-   stays off: a member's Google sign-in links to the user the owner added.
+2. `login` opens Google by default (`--provider github` and `--password` stay); `config.toml` turns Google on and
+   GitHub off (it was on; an owner with a GitHub app sets it back before `config push`). Sign-up stays off: a
+   member's Google sign-in links to the user the owner added.
 3. Members, from the owner's terminal: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7]
    [--no-add]` creates the project's user when there is none and writes the rule (by default every device, present
    and future, `info,exec`, 7 days, may add devices); `member list`; `member remove <email>` deletes the rule and
