@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,7 +42,7 @@ type owner struct {
 	board *board
 	out   *output
 	mode  ownerMode
-	iss   *issuer // nil in the local mode; member, link and devices read the issuer through it
+	iss   *issuer // nil in the local mode; devices reads the issuer through it
 }
 
 // ownerMode is what the owner's commands do differently where the owner key lives: on this machine (localMode,
@@ -59,84 +60,91 @@ type ownerMode interface {
 	signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error)
 	// revoke revokes a checked pass id and publishes the owner record that lists it.
 	revoke(jti string) error
-	// importLedger is the command import: the issuer mode only.
-	importLedger() error
-	// approve is the command approve: the issuer mode only.
-	approve(id string) error
 	// removeDevice takes the device off the list passes are signed for; pinned: this machine's known_devices has it.
 	removeDevice(device string, pinned bool) error
 }
 
-// openOwner is the one place that chooses the owner's mode: iss is openIssuer's client, nil in the local mode (no
+// openOwner is the one place that chooses the owner's mode: e.iss is openIssuer's client, nil in the local mode (no
 // DEVICE_ACCESS_ISSUER and no kept lab link).
-func openOwner(store Store, known knownDevices, b *board, out *output, iss *issuer) *owner {
-	o := &owner{store: store, known: known, board: b, out: out, iss: iss}
-	if iss == nil {
-		o.mode = &localMode{store: store, known: known, board: b, out: out}
+func openOwner(e *env) *owner {
+	o := &owner{store: e.store, known: e.known, board: e.board, out: e.out, iss: e.iss}
+	if e.iss == nil {
+		o.mode = &localMode{store: e.store, known: e.known, board: e.board, out: e.out}
 	} else {
-		o.mode = &issuerMode{issuer: iss, store: store, out: out}
+		o.mode = &issuerMode{issuer: e.iss, out: e.out}
 	}
 	return o
 }
 
-// runOwner runs an owner's command (on his Mac).
-func runOwner(o *owner, command string, args []string) error {
-	switch command {
-	case "init":
-		return o.mode.init()
-	case "add":
-		return runAdd(o, args)
-	case "enroll":
-		device, _, err := positional(args, flag.NewFlagSet("enroll", flag.ContinueOnError))
-		if err != nil {
-			return err
-		}
-		return o.enroll(device)
-	case "pass":
-		return runPass(o, args)
-	case "revoke":
-		jti, _, err := positional(args, flag.NewFlagSet("revoke", flag.ContinueOnError))
-		if err != nil {
-			return err
-		}
-		return o.revoke(jti)
-	case "devices":
-		if len(args) != 0 {
-			return errUsage
-		}
-		return o.devices()
-	case "remove":
-		device, rest, err := positional(args, flag.NewFlagSet("remove", flag.ContinueOnError))
-		if err != nil || len(rest) > 0 {
-			return errUsage
-		}
-		return o.remove(device)
-	case "member":
-		return runMember(o.iss, args, o.out)
-	case "link":
-		if len(args) != 0 {
-			return errUsage
-		}
-		return printLink(o.iss, o.out)
-	case "import":
-		if len(args) != 0 {
-			return errUsage
-		}
-		return o.mode.importLedger()
-	case "approve":
-		if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
-			return errUsage
-		}
-		id := ""
-		if len(args) == 1 {
-			id = args[0]
-		}
-		return o.mode.approve(id)
+// The owner's commands (on his Mac). member is in member.go.
+
+// runInit takes no arguments and ignores any it is given.
+func runInit(e *env, _ []string) error { return openOwner(e).mode.init() }
+
+func runEnroll(e *env, args []string) error {
+	device, _, err := positional(args, flag.NewFlagSet("enroll", flag.ContinueOnError))
+	if err != nil {
+		return err
 	}
-	return errUsage
+	return openOwner(e).enroll(device)
 }
 
-func runAdd(o *owner, args []string) error {
+func runRevoke(e *env, args []string) error {
+	jti, _, err := positional(args, flag.NewFlagSet("revoke", flag.ContinueOnError))
+	if err != nil {
+		return err
+	}
+	return openOwner(e).revoke(jti)
+}
+
+func runDevices(e *env, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	return openOwner(e).devices()
+}
+
+func runRemove(e *env, args []string) error {
+	device, rest, err := positional(args, flag.NewFlagSet("remove", flag.ContinueOnError))
+	if err != nil || len(rest) > 0 {
+		return errUsage
+	}
+	return openOwner(e).remove(device)
+}
+
+func runLink(e *env, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	return printLink(e.iss, e.out)
+}
+
+func runImport(e *env, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	if e.iss == nil {
+		return needIssuer("import")
+	}
+	return importLedger(e.iss, e.store, e.out)
+}
+
+// runApprove reads `approve [<id>]`: no id lists the requests that wait.
+func runApprove(e *env, args []string) error {
+	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
+		return errUsage
+	}
+	if e.iss == nil {
+		return needIssuer("approve")
+	}
+	id := ""
+	if len(args) == 1 {
+		id = args[0]
+	}
+	return approve(e.iss, id, e.out)
+}
+
+func runAdd(e *env, args []string) error {
 	flags := flag.NewFlagSet("add", flag.ContinueOnError)
 	arch := flags.String("arch", "arm64", "")
 	url := flags.String("download-url", "", "")
@@ -159,10 +167,10 @@ func runAdd(o *owner, args []string) error {
 		}
 		*url = releaseDownload(*arch)
 	}
-	return o.add(addOptions{device: device, downloadURL: *url, sha256: *sum, kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
+	return openOwner(e).add(addOptions{device: device, downloadURL: *url, sha256: *sum, kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
 }
 
-func runPass(o *owner, args []string) error {
+func runPass(e *env, args []string) error {
 	flags := flag.NewFlagSet("pass", flag.ContinueOnError)
 	devices := flags.String("devices", "", "")
 	kinds := flags.String("kinds", "info,exec", "")
@@ -171,12 +179,12 @@ func runPass(o *owner, args []string) error {
 	if err != nil || len(rest) > 0 || *devices == "" {
 		return errUsage
 	}
-	bundle, token, err := o.pass(user, wire.CommaList(*devices), wire.CommaList(*kinds), *days)
+	bundle, token, err := openOwner(e).pass(user, wire.CommaList(*devices), wire.CommaList(*kinds), *days)
 	if err != nil {
 		return err
 	}
-	o.out.print(bundle)
-	o.out.say(`the line above is the bundle of %[1]s: a secret like an API key. Whoever holds it can run %[2]s on %[3]s until %[4]s.
+	e.out.print(bundle)
+	e.out.say(`the line above is the bundle of %[1]s: a secret like an API key. Whoever holds it can run %[2]s on %[3]s until %[4]s.
 Give it to the user or agent as a secret, then either
   export %[5]s=<bundle>          (an agent's environment or a cloud secret)
   device-access use <bundle>     (keeps it in that machine's store)
@@ -516,7 +524,7 @@ func (o *owner) localDevices() error {
 	if len(pins) == 0 {
 		o.out.print(fmt.Sprintf("no device enrolled (%s)", o.known.path))
 	}
-	for _, name := range sortedKeys(pins) {
+	for _, name := range slices.Sorted(maps.Keys(pins)) {
 		o.out.print(fmt.Sprintf("%s  node key %s  %s", name, pins[name], deviceState(o.board, pins[name])))
 	}
 	return nil
@@ -553,14 +561,15 @@ func current(passes map[string]float64) map[string]float64 {
 	return kept
 }
 
+// readJSON reads an item written by writeJSON. A missing item reads as {}: a map comes back empty, not nil.
 func readJSON[T any](store Store, account string) (T, error) {
 	var value T
 	text, found, err := store.Read(account)
-	if err != nil || !found {
-		if err == nil {
-			err = json.Unmarshal([]byte("{}"), &value)
-		}
+	if err != nil {
 		return value, err
+	}
+	if !found {
+		return value, json.Unmarshal([]byte("{}"), &value)
 	}
 	raw, err := wire.Unb64(text)
 	if err != nil {

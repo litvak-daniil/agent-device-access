@@ -43,10 +43,6 @@ func openStore(dir string) (*Store, error) {
 
 func (s *Store) path(name string) string { return filepath.Join(s.dir, name) }
 
-func (s *Store) syncDir() error {
-	return atomicfile.SyncDir(s.dir)
-}
-
 func (s *Store) appendLine(name string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -65,7 +61,7 @@ func (s *Store) appendLine(name string, value any) error {
 		return err
 	}
 	if errors.Is(statErr, os.ErrNotExist) {
-		return s.syncDir() // a new file must be findable after a crash
+		return atomicfile.SyncDir(s.dir) // a new file must be findable after a crash
 	}
 	return nil
 }
@@ -83,7 +79,7 @@ func (s *Store) removeFile(name string) error {
 	if err != nil {
 		return err
 	}
-	return s.syncDir()
+	return atomicfile.SyncDir(s.dir)
 }
 
 // readLines calls each for every line of a JSONL file; a missing file is empty, a bad line is an error.

@@ -5,7 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/pkarr"
@@ -35,10 +36,11 @@ func (m *localMode) key() (ed25519.PrivateKey, error) {
 
 // init makes the owner key; an existing one is never replaced.
 func (m *localMode) init() error {
-	if _, found, err := m.store.Read(ownerKeyAccount); err != nil || found {
-		if err != nil {
-			return err
-		}
+	_, found, err := m.store.Read(ownerKeyAccount)
+	if err != nil {
+		return err
+	}
+	if found {
 		return fmt.Errorf("%s already holds an owner key; init never replaces one", m.store.Where())
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
@@ -156,11 +158,7 @@ func (m *localMode) revoke(jti string) error {
 	state.Revoked = current(state.Revoked)
 	state.RevSeq++
 	state.TimestampUs = max(uint64(time.Now().UnixMicro()), state.TimestampUs+1)
-	jtis := make([]string, 0, len(state.Revoked))
-	for revoked := range state.Revoked {
-		jtis = append(jtis, revoked)
-	}
-	sort.Strings(jtis)
+	jtis := slices.Sorted(maps.Keys(state.Revoked))
 	entries := records.OwnerEntries(state.RevSeq, jtis)
 	if _, err := pkarr.BuildRecord(pub, entries); err != nil {
 		return fmt.Errorf("%d unexpired revoked passes do not fit one owner record (%w); nothing was stored", len(jtis), err)
@@ -195,10 +193,10 @@ func (m *localMode) revoke(jti string) error {
 // signature checked with the owner key, as the read-back after the write does, and it is taken together with the
 // highest timestamp verified under the owner key before (board-timestamps.json). One newer than the Mac's last state
 // was published by another writer, the issuer after the move: a record built from the Mac's state alone would carry a
-// higher timestamp and drop every pass that writer revoked. A board older than seen before is left to the read-back,
-// as before this check; a board that serves no owner record and none seen before lets the write go. A read no gateway
-// answered stops the revoke before anything is stored: a state stored then would be the last state the next try
-// compares with, above the other writer's record, and that try would publish over it.
+// higher timestamp and drop every pass that writer revoked. A board older than seen before is left to the read-back;
+// a board that serves no owner record and none seen before lets the write go. A read no gateway answered stops the
+// revoke before anything is stored: a state stored then would be the last state the next try compares with, above the
+// other writer's record, and that try would publish over it.
 func (m *localMode) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, jti string) error {
 	highest, answered, results, err := m.board.highest(pub)
 	if err != nil {
@@ -213,10 +211,6 @@ func (m *localMode) checkNoNewerOwnerRecord(pub ed25519.PublicKey, last uint64, 
 	}
 	return nil
 }
-
-func (m *localMode) importLedger() error { return needIssuer("import") }
-
-func (m *localMode) approve(string) error { return needIssuer("approve") }
 
 // removeDevice has nothing to do beyond the unpin owner.remove makes, but the device must be pinned here.
 func (m *localMode) removeDevice(device string, pinned bool) error {

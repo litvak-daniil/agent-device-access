@@ -32,13 +32,15 @@ Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are der
 ## From a command to its code
 
 [`main.main`](cmd/device-access/main.go) calls [`cli.Main`](cli/cli.go), which maps an error to exit code 1 (255 for
-`exec`). [`cli.dispatch`](cli/cli.go) sends the device's commands (`run`, `join`, `check`, `uninstall`, `version`)
-to [`cli.runDevice`](cli/device.go) without opening anything else. Every other command first opens the store
-([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the known devices and the issuer
-([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the lab link `login` kept,
-[`cli.storedLabLink`](cli/lab.go), else nil, the local mode), so that a bad configuration is the error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users' to [`cli.runUser`](cli/user.go).
-[`cli.openOwner`](cli/owner.go) is the one place that picks where the owner key lives: `localMode`
-(cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the interface `ownerMode`.
+`exec`). [`cli.dispatch`](cli/cli.go) finds the command in the table `commands` of [`cli/cli.go`](cli/cli.go): its
+role and its function, `run<Command>` in cli/owner.go, cli/user.go or cli/device.go (`member` in cli/member.go). The
+device's commands (`run`, `join`, `check`, `uninstall`, `version`) run without opening anything else. Every other
+command first opens the store ([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the
+known devices and the issuer ([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the lab link `login`
+kept, [`cli.storedLabLink`](cli/lab.go), else nil, the local mode), so that a bad configuration is the error; then
+its function runs with them ([`cli.openEnv`](cli/cli.go)). [`cli.openOwner`](cli/owner.go) is the one place that
+picks where the owner key lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the
+interface `ownerMode`.
 
 ## Add a device
 

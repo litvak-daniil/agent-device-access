@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 )
 
@@ -89,13 +88,53 @@ device (Linux with systemd, as root):
   version
 `
 
-// The commands of each role, as usage names them. dispatch routes by these lists, and the role's function has a case
-// for each name; cli/dispatch_test.go checks both against usage.
-var (
-	ownerCommands  = []string{"init", "add", "enroll", "remove", "pass", "revoke", "devices", "approve", "import", "member", "link"}
-	userCommands   = []string{"use", "status", "info", "exec", "login", "mfa", "logout", "request"}
-	deviceCommands = []string{"join", "check", "run", "uninstall", "version"}
-)
+// command is one command: the heading of usage it stands under ("owner", "user" or "device") and its function.
+type command struct {
+	role string
+	run  func(e *env, args []string) error
+}
+
+// commands is every command by its name, as the issuer's ROUTES table (handlers.ts) is every route by its path.
+// cli/dispatch_test.go checks that usage lists exactly these, each under its role's heading.
+var commands = map[string]command{
+	// The functions are in owner.go, member's in member.go.
+	"init":    {"owner", runInit},
+	"add":     {"owner", runAdd},
+	"enroll":  {"owner", runEnroll},
+	"remove":  {"owner", runRemove},
+	"pass":    {"owner", runPass},
+	"revoke":  {"owner", runRevoke},
+	"devices": {"owner", runDevices},
+	"approve": {"owner", runApprove},
+	"import":  {"owner", runImport},
+	"member":  {"owner", runMember},
+	"link":    {"owner", runLink},
+	// In user.go.
+	"use":     {"user", runUse},
+	"status":  {"user", runStatus},
+	"info":    {"user", runInfo},
+	"exec":    {"user", runExec},
+	"login":   {"user", runLogin},
+	"mfa":     {"user", runMFA},
+	"logout":  {"user", runLogout},
+	"request": {"user", runRequest},
+	// In device.go.
+	"join":      {"device", runJoin},
+	"check":     {"device", runCheck},
+	"run":       {"device", runNode},
+	"uninstall": {"device", runUninstall},
+	"version":   {"device", runVersion},
+}
+
+// env is what a command works with. A device's command gets only out: a device has no store, board or issuer
+// configured.
+type env struct {
+	store Store
+	board *board
+	known knownDevices
+	iss   *issuer // nil in the local mode
+	out   *output
+}
 
 // output writes results to stdout and explanations to stderr, so that `$(device-access pass ...)` is the bundle.
 type output struct{ stdout, stderr io.Writer }
@@ -106,58 +145,71 @@ func (o *output) say(format string, args ...any) { fmt.Fprintf(o.stderr, format+
 
 // Main runs one command and returns its exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
-	out := &output{stdout: stdout, stderr: stderr}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	code, err := dispatch(args[0], args[1:], out)
-	if errors.Is(err, errUsage) {
+	out := &output{stdout: stdout, stderr: stderr}
+	err := dispatch(args[0], args[1:], out)
+	var code exitCode
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &code):
+		return int(code)
+	case errors.Is(err, errUsage):
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	if err != nil {
-		out.say("device-access: %v", err)
-		if args[0] == "exec" {
-			return execFailed
-		}
-		return 1
+	out.say("device-access: %v", err)
+	if args[0] == "exec" {
+		return execFailed
 	}
-	return code
+	return 1
 }
 
 var errUsage = errors.New("usage")
 
-// dispatch routes the command to its role: runDevice (device.go), runOwner (owner.go) or runUser (user.go). Every
-// command that is not a device's, an unknown one too, first opens the store, the board, the known devices and the
-// issuer, so that a bad configuration is the error, not the usage.
-func dispatch(command string, args []string, out *output) (int, error) {
-	if slices.Contains(deviceCommands, command) {
-		return 0, runDevice(command, args, out)
+// exitCode ends the command with this exit code and says nothing more: exec ends so with the device's exit code.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit code %d", int(c)) }
+
+// dispatch runs the command of the table. Every command that is not a device's, an unknown one too, first opens the
+// store, the board, the known devices and the issuer, so that a bad configuration is the error, not the usage.
+func dispatch(name string, args []string, out *output) error {
+	c, found := commands[name]
+	if found && c.role == "device" {
+		return c.run(&env{out: out}, args)
 	}
+	e, err := openEnv(out)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errUsage
+	}
+	return c.run(e, args)
+}
+
+func openEnv(out *output) (*env, error) {
 	store, err := openStore()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	b, err := openBoard()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	known, err := openKnownDevices()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	iss, err := openIssuer(store)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	switch {
-	case slices.Contains(ownerCommands, command):
-		return 0, runOwner(openOwner(store, known, b, out, iss), command, args)
-	case slices.Contains(userCommands, command):
-		return runUser(store, b, iss, command, args, out)
-	}
-	return 0, errUsage
+	return &env{store: store, board: b, known: known, iss: iss, out: out}, nil
 }
 
 // positional reads `<value> [flags]`: the first argument, then the flags after it.

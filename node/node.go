@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/litvak-daniil/agent-device-access/clock"
 	"github.com/litvak-daniil/agent-device-access/keys"
-
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -277,7 +277,7 @@ func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, v
 	if !n.namedIn(token.Hosts) {
 		return sender, order, true, "host not in token"
 	}
-	if !contains(token.Kinds, order.Kind) {
+	if !slices.Contains(token.Kinds, order.Kind) {
 		return sender, order, true, "kind not in token"
 	}
 	if !n.cfg.AllowedKinds[order.Kind] || !wire.Kinds[order.Kind] {
@@ -298,15 +298,6 @@ func (n *Node) namedIn(hosts []wire.HostEntry) bool {
 	own := wire.B64(n.pub)
 	for _, host := range hosts {
 		if host.Name == n.cfg.Name && host.Key == own {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(list []string, item string) bool {
-	for _, entry := range list {
-		if entry == item {
 			return true
 		}
 	}

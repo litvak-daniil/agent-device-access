@@ -1,13 +1,9 @@
 package cli
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -182,66 +178,23 @@ func sameNames(a, b []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-// TestUsageAndTheRouterNameTheSameCommands: under each role's heading usage names exactly the commands of the list
-// dispatch routes that role by, so no command usage names comes back from the router as unknown (exit 2), and the
+// TestUsageAndTheRouterNameTheSameCommands: under each role's heading usage names exactly the commands the table
+// gives that role. dispatch runs whatever the table names, so every command usage names is reachable, and the
 // router takes no command usage does not name.
 func TestUsageAndTheRouterNameTheSameCommands(t *testing.T) {
-	lists := map[string][]string{"owner": ownerCommands, "user": userCommands, "device": deviceCommands}
+	table := map[string][]string{}
+	for name, c := range commands {
+		table[c.role] = append(table[c.role], name)
+	}
 	named := usageCommands()
-	for role, list := range lists {
-		if !sameNames(named[role], list) {
-			t.Errorf("usage names the %s commands %v, the router %v", role, named[role], list)
+	for role, names := range table {
+		if !sameNames(named[role], names) {
+			t.Errorf("usage names the %s commands %v, the table %v", role, named[role], names)
 		}
 	}
 	for role, names := range named {
-		if lists[role] == nil {
-			t.Errorf("usage names %v under the heading %q, which is no role's", names, role)
-		}
-	}
-}
-
-// caseNames is the names of the cases of the switch statements in the function's body, read from its source file.
-func caseNames(t *testing.T, file, function string) []string {
-	t.Helper()
-	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, decl := range parsed.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != function {
-			continue
-		}
-		var names []string
-		for _, statement := range fn.Body.List {
-			switchStatement, ok := statement.(*ast.SwitchStmt)
-			if !ok {
-				continue
-			}
-			for _, clause := range switchStatement.Body.List {
-				for _, label := range clause.(*ast.CaseClause).List {
-					if literal, ok := label.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-						name, _ := strconv.Unquote(literal.Value)
-						names = append(names, name)
-					}
-				}
-			}
-		}
-		return names
-	}
-	t.Fatalf("no function %s in %s", function, file)
-	return nil
-}
-
-// TestEachRoleFunctionHasACaseForEveryCommandOfItsList: a name in a role's list without a case in the role's function
-// comes back from it as the usage (exit 2); a case whose name the list lacks is never reached.
-func TestEachRoleFunctionHasACaseForEveryCommandOfItsList(t *testing.T) {
-	for _, role := range []struct {
-		file, function string
-		list           []string
-	}{{"device.go", "runDevice", deviceCommands}, {"owner.go", "runOwner", ownerCommands}, {"user.go", "runUser", userCommands}} {
-		if cases := caseNames(t, role.file, role.function); !sameNames(cases, role.list) {
-			t.Errorf("%s has the cases %v, its list %v", role.function, cases, role.list)
+		if table[role] == nil {
+			t.Errorf("usage names %v under the heading %q, which is no role of the table", names, role)
 		}
 	}
 }

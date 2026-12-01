@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,18 +178,14 @@ func (c *Channel) Deliver(message wire.OrderMessage, patience time.Duration) (st
 		}
 	}
 	c.mu.Lock()
-	relays := make([]string, 0, len(c.conns))
-	for relay := range c.conns {
-		relays = append(relays, relay)
-	}
+	relays := slices.Sorted(maps.Keys(c.conns))
 	c.mu.Unlock()
-	sort.Strings(relays)
 	return "", fmt.Errorf("%w within %v through %s; %s; a device that is offline, or cannot check the pass against its owner key, answers nothing",
 		ErrNoAnswer, patience, strings.Join(relays, ", "), got.droppedText())
 }
 
 // publish sends a fresh order event (a new envelope, so a new id) to every connected relay and returns as soon as one
-// took it: a relay that takes events and never answers OK holds up nothing (third review, finding 4); the others
+// took it: a relay that takes events and never answers OK holds up nothing (CONTRACT.md E25); the others
 // finish in the background. The first copy must be taken by one relay.
 func (c *Channel) publish(plaintext []byte, got *answers, first bool) error {
 	event, err := nostr.OrderEvent(c.own.Nostr, time.Now().Unix(), c.device.Nostr, c.device.X25519, plaintext)

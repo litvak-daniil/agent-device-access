@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -499,7 +500,7 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isAllDevices(body.Devices) { // every device registered now, by name
-		body.Devices = sortedKeys(f.devices)
+		body.Devices = slices.Sorted(maps.Keys(f.devices))
 	}
 	var sub, via string
 	switch {
@@ -588,7 +589,7 @@ func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
 // me is GET /me: the caller's rule and the registered devices it covers (every one for the owner).
 func (f *fakeIssuer) me(w http.ResponseWriter) {
 	registered := []map[string]string{}
-	for _, name := range sortedKeys(f.devices) {
+	for _, name := range slices.Sorted(maps.Keys(f.devices)) {
 		if f.admin || (f.rule != nil && f.rule.covers(name)) {
 			registered = append(registered, map[string]string{"name": name, "node_key": f.devices[name]})
 		}

@@ -35,6 +35,9 @@ migration `20261201120000_issuer_lab_members.sql`, then the function, then `supa
    order and wait.
 10. Docs: README's Quick start installs on macOS and Linux and keeps a bundle with `use -`; the lab's three commands;
     the examples say which mode they show.
+11. Code only, no change of behaviour: the CLI's commands are one table, `commands` in `cli/cli.go` (name, role,
+    function `run<Command>`), in place of three lists of names and a `switch` per role; `import` and `approve` check
+    for the issuer mode as `member` and `link` do, outside the interface `ownerMode`. No exported Go identifier changed.
 
 ## 0.4.0 (2026-12-01)
 

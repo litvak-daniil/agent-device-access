@@ -150,7 +150,7 @@ func (p *relayPool) setConn(url string, conn *nostr.Conn) {
 // publishEverywhere sends the events to every connected relay that is not paused or still sending an earlier answer,
 // each relay on its own. The answer is delivered as soon as one relay took every event: the node goes on to the next
 // answer and the other relays finish in the background, so a relay that takes events and never answers OK holds one
-// answer at a time and slows none (third review, finding 4). A relay that answers "rate-limited" or "banned" is paused.
+// answer at a time and slows none (CONTRACT.md E25). A relay that answers "rate-limited" or "banned" is paused.
 func (p *relayPool) publishEverywhere(events []nostr.Event) (bool, string) {
 	p.mu.Lock()
 	targets := map[string]*nostr.Conn{}

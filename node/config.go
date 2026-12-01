@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -93,14 +92,7 @@ func seconds(name, text string) (time.Duration, error) {
 	return time.Duration(value) * time.Second, nil
 }
 
-func (cfg Config) kindList() []string {
-	var kinds []string
-	for kind := range cfg.AllowedKinds {
-		kinds = append(kinds, kind)
-	}
-	sort.Strings(kinds)
-	return kinds
-}
+func (cfg Config) kindList() []string { return slices.Sorted(maps.Keys(cfg.AllowedKinds)) }
 
 const nodeKeyFile = "node-key.txt"
 

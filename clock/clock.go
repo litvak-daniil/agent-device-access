@@ -9,10 +9,10 @@ package clock
 
 import (
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
-	"sort"
 	"sync"
 	"time"
 )
@@ -116,11 +116,7 @@ func (c *Clock) update(at time.Duration) {
 		}
 		c.sources[name] = fresh
 	}
-	names := make([]string, 0, len(c.sources))
-	for name := range c.sources {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(c.sources))
 	perSource := make([]time.Duration, len(names))
 	for i, name := range names {
 		offsets := make([]time.Duration, len(c.sources[name]))

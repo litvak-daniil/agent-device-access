@@ -34,90 +34,87 @@ const (
 	onlineWithin = 70 * time.Minute
 )
 
-// runUser runs a user's command (a Claude, a Codex, a person). info and exec return their own exit code.
-func runUser(store Store, b *board, iss *issuer, command string, args []string, out *output) (int, error) {
-	switch command {
-	case "use":
-		if len(args) != 1 {
-			return 0, errUsage
-		}
-		return 0, use(store, args[0], out)
-	case "status":
-		flags := flag.NewFlagSet("status", flag.ContinueOnError)
-		flags.SetOutput(io.Discard)
-		sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
-		if err := flags.Parse(args); err != nil {
-			return 0, errUsage
-		}
-		return 0, status(store, b, iss, *sender, out)
-	case "info":
-		return runInfo(store, b, iss, args, out)
-	case "exec":
-		return runExec(store, b, iss, args, out)
-	case "login":
-		return 0, runLogin(iss, store, args, out)
-	case "mfa":
-		if len(args) != 1 || args[0] != "enroll" {
-			return 0, errUsage
-		}
-		if iss == nil {
-			return 0, needIssuer("mfa enroll")
-		}
-		return 0, mfaEnroll(iss, newPrompt(out))
-	case "logout":
-		if len(args) != 0 {
-			return 0, errUsage
-		}
-		return 0, logout(store, iss, out)
-	case "request":
-		return 0, runRequest(iss, store, args, out)
+// The users' commands (a Claude, a Codex, a person).
+
+func runUse(e *env, args []string) error {
+	if len(args) != 1 {
+		return errUsage
 	}
-	return 0, errUsage
+	return use(e.store, args[0], e.out)
 }
 
-func runInfo(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
+func runStatus(e *env, args []string) error {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	if err := flags.Parse(args); err != nil {
+		return errUsage
+	}
+	return status(e.store, e.board, e.iss, *sender, e.out)
+}
+
+func runInfo(e *env, args []string) error {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 {
-		return 0, errUsage
+		return errUsage
 	}
-	answer, err := ask(store, b, iss, *sender, device, "info", map[string]any{}, infoPatience, out)
+	answer, err := ask(e.store, e.board, e.iss, *sender, device, "info", map[string]any{}, infoPatience, e.out)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if answer.Decision != "accepted" {
-		return 0, fmt.Errorf("%s %s the order: %s", device, answer.Decision, answer.Reason)
+		return fmt.Errorf("%s %s the order: %s", device, answer.Decision, answer.Reason)
 	}
-	out.print(answer.Output)
-	return 0, nil
+	e.out.print(answer.Output)
+	return nil
 }
 
-func runExec(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
+// runExec ends with the device's exit code, or execFailed when the device refused or cut the order.
+func runExec(e *env, args []string) error {
 	flags := flag.NewFlagSet("exec", flag.ContinueOnError)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
 	timeout := flags.Int("timeout-s", 60, "")
 	device, words, err := positional(args, flags)
 	if err != nil || len(words) == 0 {
-		return 0, errUsage
+		return errUsage
 	}
 	command := strings.Join(words, " ") // as ssh does
 	patience := time.Duration(*timeout)*time.Second + execPatienceExtra
-	answer, err := ask(store, b, iss, *sender, device, "exec", map[string]any{"cmd": command, "timeout_s": *timeout}, patience, out)
+	answer, err := ask(e.store, e.board, e.iss, *sender, device, "exec", map[string]any{"cmd": command, "timeout_s": *timeout}, patience, e.out)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	fmt.Fprint(out.stdout, answer.Output)
+	fmt.Fprint(e.out.stdout, answer.Output)
 	if answer.Decision != "accepted" || answer.ExitCode == nil {
-		out.say("device-access: %s %s the order: %s", device, answer.Decision, answer.Reason)
-		return execFailed, nil
+		e.out.say("device-access: %s %s the order: %s", device, answer.Decision, answer.Reason)
+		return exitCode(execFailed)
 	}
-	return *answer.ExitCode, nil
+	return exitCode(*answer.ExitCode)
+}
+
+func runMFA(e *env, args []string) error {
+	if len(args) != 1 || args[0] != "enroll" {
+		return errUsage
+	}
+	if e.iss == nil {
+		return needIssuer("mfa enroll")
+	}
+	return mfaEnroll(e.iss, newPrompt(e.out))
+}
+
+func runLogout(e *env, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	return logout(e.store, e.iss, e.out)
 }
 
 // runLogin reads `login [<lab link>] [--provider google|github]` (the browser) or `login [<lab link>] --password
 // [--email E]`. A lab link is kept for the later commands (issuerFromLink).
-func runLogin(iss *issuer, store Store, args []string, out *output) error {
+func runLogin(e *env, args []string) error {
+	iss := e.iss // a lab link given here names the issuer instead
 	link := ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		link, args = args[0], args[1:]
@@ -137,7 +134,7 @@ func runLogin(iss *issuer, store Store, args []string, out *output) error {
 	}
 	if link != "" {
 		var err error
-		if iss, err = issuerFromLink(link, iss, store, out); err != nil {
+		if iss, err = issuerFromLink(link, iss, e.store, e.out); err != nil {
 			return err
 		}
 	}
@@ -145,12 +142,12 @@ func runLogin(iss *issuer, store Store, args []string, out *output) error {
 		return needIssuer("login")
 	}
 	if *password {
-		return loginPassword(iss, *email, newPrompt(out))
+		return loginPassword(iss, *email, newPrompt(e.out))
 	}
-	return login(iss, *provider, newPrompt(out))
+	return login(iss, *provider, newPrompt(e.out))
 }
 
-func runRequest(iss *issuer, store Store, args []string, out *output) error {
+func runRequest(e *env, args []string) error {
 	flags := flag.NewFlagSet("request", flag.ContinueOnError)
 	kinds := flags.String("kinds", "info", "")
 	days := flags.Int("days", 1, "")
@@ -159,10 +156,10 @@ func runRequest(iss *issuer, store Store, args []string, out *output) error {
 	if err != nil || len(rest) > 0 {
 		return errUsage
 	}
-	if iss == nil {
+	if e.iss == nil {
 		return needIssuer("request")
 	}
-	return request(iss, store, wire.CommaList(devices), wire.CommaList(*kinds), *days, *agent, out)
+	return request(e.iss, e.store, wire.CommaList(devices), wire.CommaList(*kinds), *days, *agent, e.out)
 }
 
 type bundle struct {

@@ -15,7 +15,6 @@ import (
 // two, once, to hand them to the issuer.
 type issuerMode struct {
 	issuer *issuer
-	store  Store
 	out    *output
 }
 
@@ -87,26 +86,26 @@ func (m *issuerMode) revoke(jti string) error {
 // of the revocations item and the granted passes of the passes item, so that the issuer publishes above the Mac's
 // record and can revoke the Mac's passes. The owner key is never read. An exp is sent in whole seconds, rounded up: the
 // Python CLI of 16b7710 kept fractions, and a revoked pass then stays listed no shorter than the Mac listed it.
-func (m *issuerMode) importLedger() error {
-	passes, err := readJSON[map[string]float64](m.store, passesAccount)
+func importLedger(iss *issuer, store Store, out *output) error {
+	passes, err := readJSON[map[string]float64](store, passesAccount)
 	if err != nil {
 		return err
 	}
-	state, err := readJSON[revocations](m.store, revocationsAccount)
+	state, err := readJSON[revocations](store, revocationsAccount)
 	if err != nil {
 		return err
 	}
 	if len(passes) == 0 && len(state.Revoked) == 0 && state.TimestampUs == 0 {
-		return fmt.Errorf("%s holds no %s and no %s: nothing to import; run import on the Mac that held the owner key, with its store", m.store.Where(), passesAccount, revocationsAccount)
+		return fmt.Errorf("%s holds no %s and no %s: nothing to import; run import on the Mac that held the owner key, with its store", store.Where(), passesAccount, revocationsAccount)
 	}
 	body := importBody{RevSeq: state.RevSeq, TimestampUs: state.TimestampUs, Revoked: wholeSeconds(state.Revoked), Passes: wholeSeconds(passes)}
-	answer, err := m.issuer.importLedger(body)
+	answer, err := iss.importLedger(body)
 	if err != nil {
 		return err
 	}
-	m.out.print(answer)
-	m.out.say("sent %d passes and %d revoked passes of owner record rev_seq %d (timestamp %d) from %s; the line above is the issuer's answer",
-		len(body.Passes), len(body.Revoked), body.RevSeq, body.TimestampUs, m.store.Where())
+	out.print(answer)
+	out.say("sent %d passes and %d revoked passes of owner record rev_seq %d (timestamp %d) from %s; the line above is the issuer's answer",
+		len(body.Passes), len(body.Revoked), body.RevSeq, body.TimestampUs, store.Where())
 	return nil
 }
 
@@ -118,8 +117,6 @@ func wholeSeconds(exps map[string]float64) map[string]int64 {
 	}
 	return whole
 }
-
-func (m *issuerMode) approve(id string) error { return approve(m.issuer, id, m.out) }
 
 // removeDevice has the issuer take the device off its list (POST /device-remove): the owner any device, a member who may
 // add devices one he added.

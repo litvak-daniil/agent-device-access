@@ -51,15 +51,14 @@ func Check() error {
 	}
 
 	health, err := readHealth(installDirect)
-	switch {
-	case err != nil:
+	if err != nil {
 		report(false, "direct port %s: %v; see: journalctl -u %s -n 50", installDirect, err, unitName)
-	default:
+	} else {
 		report(health.Name == env["NODE_NAME"] && health.NodeKey == wire.B64(pub), "direct port %s answers as %s with node key %s", installDirect, health.Name, health.NodeKey)
 	}
 
-	served := boardCheck(pub, wire.CommaList(env["PKARR_GATEWAYS"]))
-	report(served.ok, "device record on the board: %s", served.detail)
+	served, detail := boardCheck(pub, wire.CommaList(env["PKARR_GATEWAYS"]))
+	report(served, "device record on the board: %s", detail)
 
 	relays := wire.CommaList(env["NOSTR_RELAYS"])
 	up := 0
@@ -79,15 +78,9 @@ func Check() error {
 	return nil
 }
 
-type boardState struct {
-	ok     bool
-	detail string
-}
-
-// boardCheck reads the node's key from each gateway on its own: at least one must serve a device record that the
-// node's key signed.
-func boardCheck(pub ed25519.PublicKey, gateways []string) boardState {
-	state := boardState{}
+// boardCheck reads the node's key from each gateway on its own: served is whether at least one serves a device record
+// that the node's key signed, detail what each gateway answered.
+func boardCheck(pub ed25519.PublicKey, gateways []string) (served bool, detail string) {
 	parts := make([]string, 0, len(gateways))
 	for _, gateway := range gateways {
 		one := &pkarr.Client{Gateways: []string{gateway}, HTTP: pkarr.HTTPClient()}
@@ -103,10 +96,9 @@ func boardCheck(pub ed25519.PublicKey, gateways []string) boardState {
 		}
 		age := time.Since(time.UnixMicro(int64(record.Timestamp))).Round(time.Second)
 		parts = append(parts, fmt.Sprintf("%s: published %v ago by node %s", gateway, age, record.NodeVersion))
-		state.ok = true
+		served = true
 	}
-	state.detail = strings.Join(parts, "; ")
-	return state
+	return served, strings.Join(parts, "; ")
 }
 
 func readHealth(addr string) (healthReply, error) {

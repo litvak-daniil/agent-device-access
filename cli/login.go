@@ -250,9 +250,10 @@ func stdinIsTerminal() bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
-// printable is text from outside (the login's callback, an answer of Supabase Auth) made safe to show on the terminal:
-// control characters are removed, so an escape sequence cannot write to the screen or the clipboard, and so are format
-// characters, so a bidi override cannot reorder what is shown; it is cut at maxShownRunes.
+// printable is text from outside (the login's callback, an answer of Supabase Auth, the failure a renewal item keeps)
+// made safe to show on the terminal: control characters are removed, so an escape sequence cannot write to the screen
+// or the clipboard, and so are format characters, so a bidi override cannot reorder what is shown; it is cut at
+// maxShownRunes.
 func printable(text string) string {
 	shown := []rune(withoutControls(text))
 	if len(shown) > maxShownRunes {

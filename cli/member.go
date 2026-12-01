@@ -137,7 +137,8 @@ type memberRemoved struct {
 }
 
 // runMember is the command member: add, list or remove (the owner, through the issuer).
-func runMember(iss *issuer, args []string, out *output) error {
+func runMember(e *env, args []string) error {
+	iss, out := e.iss, e.out
 	if len(args) == 0 {
 		return errUsage
 	}

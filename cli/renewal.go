@@ -28,7 +28,6 @@ const (
 	// renewal can take, a session refresh and POST /pass, each within issuerTimeout.
 	runOutLockPatience = 2*issuerTimeout + 10*time.Second
 	renewalLockFile    = "renewal.lock" // in the config dir, for the Keychain and the file store alike
-	maxFailureChars    = 300
 )
 
 // errRenewalBusy: another command held the renewal lock for the whole patience.
@@ -154,7 +153,7 @@ func renewIfDue(store Store, iss *issuer, id identity, out *output) (identity, e
 		return id, nil // the other command renews it; this one goes on with the valid pass
 	case err != nil:
 		// Not recorded: without the lock this command does not write the item, and the next one tries again.
-		r.FailedAt, r.Failure = 0, shortFailure(err)
+		r.FailedAt, r.Failure = 0, printable(err.Error())
 		return notRenewed(id, *r, out)
 	}
 	defer unlock()
@@ -225,7 +224,7 @@ func renew(store Store, iss *issuer, id identity, r renewal, out *output) (ident
 
 // failed records a renewal that failed, so that no command asks again for a valid pass within renewRetryAfter.
 func failed(store Store, id identity, r renewal, cause error, out *output) (identity, error) {
-	r.FailedAt, r.Failure = time.Now().Unix(), shortFailure(cause)
+	r.FailedAt, r.Failure = time.Now().Unix(), printable(cause.Error())
 	if err := writeJSON(store, renewalAccount(id.name), r); err != nil {
 		return id, err
 	}
@@ -266,15 +265,6 @@ func renewalOff(id identity, r renewal, out *output) (identity, error) {
 		out.say("device-access: the pass of %s does not renew itself: %s", id.name, r.Off)
 	}
 	return id, nil
-}
-
-// shortFailure is an error as the item keeps it: one line without control characters, at most maxFailureChars.
-func shortFailure(err error) string {
-	text := []rune(withoutControls(err.Error()))
-	if len(text) > maxFailureChars {
-		return string(text[:maxFailureChars]) + "..."
-	}
-	return string(text)
 }
 
 // renewalStatus is status's line about the renewal of the user's pass, or "" when the pass does not renew itself.
