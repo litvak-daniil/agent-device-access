@@ -155,9 +155,10 @@ type fakeIssuer struct {
 	joinOnSign    bool              // a device joins under every invite the fake signs
 	joined        map[string]string // the node key of the device that joined under the invite of each name
 	invites       []wire.Invite
-	devicesStatus int // when not 0, what POST /devices answers
-	revokeStatus  int
-	tamper        string // "invite": sign another invite seed; "jti": name another jti; "sender": sign for another key;
+	devicesStatus int      // when not 0, what POST /devices answers
+	revokeStatus  int      // what POST /revoke answers: 200, 502 (stored, not published) or 409 (the users' list is full)
+	revoked       []string // the jti of every POST /revoke, in the order they came
+	tamper        string   // "invite": sign another invite seed; "jti": name another jti; "sender": sign for another key;
 	// "escapes": terminal escapes in the request ids, created_at and the answer's jti, and an owner's pass put up for
 	// approval
 
@@ -286,6 +287,11 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /revoke":
 		var body contractRevoke
 		if decode(f.t, w, r, &body) {
+			f.revoked = append(f.revoked, body.Jti)
+			if f.revokeStatus == http.StatusConflict { // handlers.ts USERS_FULL_TEXT: nothing was stored
+				reply(w, http.StatusConflict, map[string]any{"error": "the revocation list has no room left for users; ask the owner to revoke"})
+				return
+			}
 			results := []map[string]any{{"gateway": "https://pkarr.pubky.app", "status": 503, "detail": "unavailable"}}
 			if f.revokeStatus == http.StatusOK {
 				results = append(results, map[string]any{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""})

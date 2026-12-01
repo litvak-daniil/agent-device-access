@@ -171,7 +171,9 @@ and URL: byte vectors in `supabase/functions/issuer/testdata/vectors.json`, made
 
 A user holds at most 8 live passes (unrevoked, unexpired) through a rule or an approval: `issuer_grant` counts them
 under a per-user advisory lock and answers `too_many_passes`, and `POST /pass` answers 409 "you hold 8 live passes,
-the most one user may hold: revoke one you no longer need (device-access revoke <jti>) and request again"; nothing is
+the most one user may hold: the first of them expires at <time> UTC and frees a place; device-access logout on a
+machine you no longer use revokes the passes it holds and frees their places now" (the time read from `passes` after
+the refusal; since 2026-12-01 `logout` revokes the passes its machine got, as the user's own revokes); nothing is
 recorded and an approval met at the cap is not used up. 8 is the owner's reserve in the owner record (24 listed, 16 for
 users), so the owner can always revoke every pass of one user whose session was stolen. The owner's own passes
 (`pass <sub>`, via `owner`) are not counted. Migration `20261130120000_issuer_live_pass_cap.sql`; the function is

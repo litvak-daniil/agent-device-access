@@ -66,8 +66,9 @@ user (a Claude, a Codex, a person):
   mfa enroll                            issuer mode: add a TOTP second factor: prints its otpauth URI and secret
                                         for an authenticator app, asks one code; from then on the owner's
                                         commands need a login with its code
-  logout                                delete that session from the store (Supabase Auth ends it only when
-                                        its tokens expire); a kept lab link stays
+  logout                                revoke the passes this machine got from the issuer, then delete them
+                                        and that session from the store (Supabase Auth ends the session only
+                                        when its tokens expire); a kept lab link stays
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: ask for a pass for this machine's own key (one per
                                         agent name, so the same name again replaces the kept pass); a pass

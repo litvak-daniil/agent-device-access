@@ -57,6 +57,9 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 	if err != nil {
 		return err
 	}
+	if err := recordIssued(store, id); err != nil {
+		return err
+	}
 	// The item first: a pass is never stored without the request that renews it. A pass the issuer says it granted
 	// from the owner's approval gets it too, with its renewal off (grantedRenewal).
 	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked, answer.Via)); err != nil {
@@ -168,6 +171,9 @@ func passByRule(store Store, iss *issuer, name, agent, device string, out *outpu
 	}
 	id, err := issuedIdentity(key, answer)
 	if err != nil {
+		return identity{}, err
+	}
+	if err := recordIssued(store, id); err != nil {
 		return identity{}, err
 	}
 	// The item first, as request writes it: a pass is never stored without the request that renews it.

@@ -21,6 +21,9 @@ const (
 	defaultSenderAccount = "default-sender" // the user `use` stored last
 	// issuerSessionAccount: b64 of JSON {"access_token","refresh_token","expires_at","user_id","email"}, from login.
 	issuerSessionAccount = "issuer-session"
+	// issuerPassesAccount: b64 of JSON {jti: {"exp","sub"}}, every pass this machine got from the issuer for its own
+	// key (request, a pass by the rule, a renewal) until it expires, which logout revokes (cli/logout.go).
+	issuerPassesAccount = "issuer-passes"
 )
 
 func senderAccount(name string) string   { return "sender:" + name }   // `<seed>:<pass>`

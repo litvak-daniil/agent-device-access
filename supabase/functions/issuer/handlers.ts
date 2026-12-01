@@ -114,6 +114,8 @@ export type ImportOutcome =
   }
   | { outcome: "too_many"; count: number; limit: number };
 export type OwnerRecordState = { revSeq: number; timestampUs: number };
+/** A pass of the user that is neither revoked nor expired: its jti and exp (unix seconds). */
+export type LivePass = { jti: string; exp: number };
 
 /**
  * The database, through the SQL functions of supabase/migrations/ (one transaction each); revoke_and_next and
@@ -151,8 +153,8 @@ export type Db = {
   /** Writes the rule; a new one gets the first free sub of subBase, subBase-2, ...; an existing one keeps its sub. */
   addMember(member: NewMember): Promise<{ outcome: "added" | "updated"; sub: string }>;
   members(): Promise<Member[]>;
-  /** The jtis of the user's unrevoked passes that expire after nowS. */
-  livePasses(userId: string, nowS: number): Promise<string[]>;
+  /** The user's unrevoked passes that expire after nowS, the first to expire first. */
+  livePasses(userId: string, nowS: number): Promise<LivePass[]>;
   /** Deletes the rule and revokes the user's live passes, with the owner's limit of 24 listed. */
   removeMember(by: string, userId: string): Promise<MemberRemoval>;
   /** A member's device: stored when the name is new or holds this key; taken when it holds another key. */
@@ -194,9 +196,17 @@ const GATEWAY_TIMEOUT_MS = 10_000; // each PUT and GET to a gateway
 const SECOND_FACTOR_TEXT =
   "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
 const USERS_FULL_TEXT = "the revocation list has no room left for users; ask the owner to revoke";
-const TOO_MANY_PASSES_TEXT =
-  `you hold ${MAX_LIVE_PASSES_PER_USER} live passes, the most one user may hold: revoke one you no longer need ` +
-  "(device-access revoke <jti>) and request again";
+/**
+ * The 409 of a grant at the cap (§3.9): when a place frees by itself, the exp of the user's first live pass to expire
+ * (null when none was live by the time it was read), and how to free one now. Every machine the user logged in on holds
+ * passes of its own key, whose jtis the user does not know here; `logout` there revokes them (cli/logout.go).
+ */
+const tooManyPassesText = (firstExp: number | null) =>
+  `you hold ${MAX_LIVE_PASSES_PER_USER} live passes, the most one user may hold: ` +
+  (firstExp === null
+    ? "one of them ran out or was revoked a moment ago, so request again; "
+    : `the first of them expires at ${utcText(firstExp)} and frees a place; `) +
+  "device-access logout on a machine you no longer use revokes the passes it holds and frees their places now";
 const boardNewerText = (timestampUs: number) =>
   `the board holds an owner record newer than the issuer's (timestamp ${timestampUs}): import the state of the Mac ` +
   "that published it with device-access import";
@@ -584,7 +594,10 @@ async function grant(
   if (outcome === "approval_used") {
     throw new Refusal(409, "the approval was used up by another call at the same moment; request again");
   }
-  if (outcome === "too_many_passes") throw new Refusal(409, TOO_MANY_PASSES_TEXT);
+  if (outcome === "too_many_passes") {
+    const live = await deps.db.livePasses(call.user.id, Math.floor(deps.nowMs() / 1000));
+    throw new Refusal(409, tooManyPassesText(live.length === 0 ? null : live[0].exp));
+  }
   call.note.push(`jti=${jti} via=${via}`);
   return json(200, { pass: blob, jti, exp, sub, via });
 }
@@ -1045,6 +1058,11 @@ function sorted(items: string[]): string[] {
 
 function sameSet(a: string[], b: string[]): boolean {
   return a.length === b.length && sorted(a).join(",") === sorted(b).join(",");
+}
+
+/** Unix seconds as "2026-12-01 10:15:40 UTC". */
+function utcText(seconds: number): string {
+  return new Date(seconds * 1000).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
 
 function shortText(text: string): string {

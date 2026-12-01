@@ -734,8 +734,8 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 }
 
 // (8) The store a renewal leaves is what a v0.3.0 CLI reads: `sender:<name>` is still `<seed>:<pass>` (v0.3.0
-// loadIdentity cuts at the first ":"), `default-sender` stays, and the only new item is renewal:<name>, in the
-// Keychain's alphabet.
+// loadIdentity cuts at the first ":"), `default-sender` stays, and the only new items are renewal:<name> and
+// issuer-passes (both passes, for logout), in the Keychain's alphabet.
 func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -762,11 +762,17 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	for _, entry := range entries {
 		files = append(files, entry.Name())
 	}
-	if want := []string{"default-sender", "issuer-session", "renewal_anna_claude", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
+	if want := []string{"default-sender", "issuer-passes", "issuer-session", "renewal_anna_claude", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
 		t.Fatalf("the store holds %v, want %v", files, want)
 	}
-	if value, _, _ := store.Read("renewal:anna_claude"); !safeText.MatchString(value) {
-		t.Fatalf("renewal:anna_claude has characters the Keychain store refuses: %q", value)
+	for _, account := range []string{"renewal:anna_claude", "issuer-passes"} {
+		if value, _, _ := store.Read(account); !safeText.MatchString(value) {
+			t.Fatalf("%s has characters the Keychain store refuses: %q", account, value)
+		}
+	}
+	held, err := readJSON[map[string]issuedPass](store, issuerPassesAccount)
+	if err != nil || len(held) != 2 || held[renewed.token.Jti] != (issuedPass{Exp: int64(renewed.token.Exp), Sub: "anna_claude"}) {
+		t.Fatalf("issuer-passes after a renewal holds %+v (%v), want the old pass and %s", held, err, renewed.token.Jti)
 	}
 }
 

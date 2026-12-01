@@ -297,16 +297,3 @@ func openInBrowser(target string) error {
 	go func() { _ = cmd.Wait() }()
 	return nil
 }
-
-// logout deletes the session login kept on this machine; it does not end the session at Supabase Auth, where its
-// tokens stay valid until they expire. A kept lab link stays, so that login works again without it.
-func logout(store Store, iss *issuer, out *output) error {
-	if err := store.Delete(issuerSessionAccount); err != nil {
-		return err
-	}
-	out.say("deleted the issuer session from %s (Supabase Auth ends it only when its tokens expire)", store.Where())
-	if iss != nil && !iss.fromEnv {
-		out.say("the lab link stays (%s): device-access login logs in again; delete that file to forget the lab", iss.source)
-	}
-	return nil
-}

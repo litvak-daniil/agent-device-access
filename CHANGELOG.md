@@ -2,6 +2,19 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. `logout` revokes the passes this machine got from the issuer (`POST /revoke`, a user's own), then deletes them and
+   the session: logging in on another machine or in another config dir no longer leaves passes that hold places under
+   the cap of 8 live passes per user until they expire. The CLI lists every pass the issuer grants it in the new store
+   item `issuer-passes`, so that the pass a renewal replaced is revoked too. In a store an earlier version kept, logout
+   finds the default user's pass, and a renewal or a new pass lists the pass it replaces; a pass that version got under
+   another name (`request --agent`) and that nothing has renewed since stays unknown to logout until its exp, and logout
+   says so. A pass the issuer does not revoke (down, an error, the users' share of the owner record full) is deleted
+   all the same, named with its expiry, and logout exits 1. The issuer's 409 at the cap now says when
+   the first live pass expires and that `logout` on the other machines frees theirs (the function needs a deploy; no
+   migration).
+
 ## 0.7.0 (2026-12-01)
 
 1. A device can now be a Mac or a Windows PC as well as Linux: `device-access add <name> --os macos|windows` prints

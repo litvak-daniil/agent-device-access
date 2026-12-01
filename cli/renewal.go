@@ -198,6 +198,11 @@ func renew(store Store, iss *issuer, id identity, r renewal, out *output) (ident
 	if err != nil {
 		return failed(store, id, r, err, out)
 	}
+	// Recorded before it may be dropped below: a pass under another name, or one a `use` meanwhile replaces, still
+	// counts against the user's cap until its exp, and logout revokes it.
+	if err := recordIssued(store, renewed); err != nil {
+		return id, err
+	}
 	if renewed.name != id.name {
 		r.Off = fmt.Sprintf("the issuer renewed it as the pass of %s (the owner renamed your rule): run device-access request %s to keep that one",
 			renewed.name, r.requestText())

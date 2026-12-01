@@ -37,8 +37,17 @@ a pass from the issuer".
    the device has not joined): give the id to the owner, who runs `device-access approve <id>`, then run the same
    `request` again. A user has one key and one kept pass per agent name: a second `request` without `--agent` replaces
    the kept pass of the same name; `--agent claude` keeps a pass of its own, `<name>_claude`.
-6. `device-access logout` deletes the session from this machine; at Supabase Auth it stays valid until its tokens
-   expire. The lab link stays; delete `~/.config/device-access/lab-link` to forget the lab (back to the local mode).
+6. `device-access logout` revokes every live pass this machine got from the issuer, then deletes those passes and the
+   session from this machine; at Supabase Auth the session stays valid until its tokens expire. A user holds at most 8
+   live passes, and every machine (every config dir) you log in on holds its own: one per agent name, two while the
+   pass a renewal replaced is still valid. The ninth is refused with the time the first of them expires; `logout` on
+   the machines you no longer use frees their places at once. When the issuer does not revoke a pass (it is down, or
+   the 16 places the owner record keeps for users' revocations are full), logout still deletes it here, names its jti
+   and until when it stays valid, and exits 1: `device-access revoke <jti>` from any machine logged in as you revokes
+   it later. In a store an earlier device-access kept, logout finds the default user's pass (and every pass a renewal
+   replaced since), not a pass that version got under another name: it says so, and such a pass runs out at its exp.
+   The request keys stay, and a bundle kept with `use` is neither revoked nor deleted. The lab link stays;
+   delete `~/.config/device-access/lab-link` to forget the lab (back to the local mode).
 
 `DEVICE_ACCESS_ISSUER` and `DEVICE_ACCESS_ISSUER_KEY`, when set, name the issuer instead of the kept link
 ([`reference.md`](reference.md), "Configuration, all explicit"); `login <lab link>` then refuses a link of another
@@ -91,7 +100,9 @@ finds less than half of the pass's life left (12 hours into a one-day pass) or n
 again, on the same key, through the stored session, keeps the new pass, sends the order with it and says so on stderr:
 `device-access: renewed the pass of <name> through the issuer; the new pass <jti> is valid until <time>`. A pass for
 `*` renews as the devices registered then. The old pass is not revoked and stays valid until it runs out, so an agent
-holds up to two live passes of the 8 a user may hold.
+holds up to two live passes of the 8 a user may hold. Every pass the issuer grants to this machine is also listed in
+the store item `issuer-passes` (b64 of JSON `{jti: {"exp", "sub"}}`, no secret) until it expires, so that `logout`
+revokes the old pass too, which `sender:<name>` no longer holds.
 
 When the renewal fails (the issuer is down or paused, the session is gone, the cap is reached), a pass that is still
 valid is used as it is, one stderr line says what failed, and no command asks the issuer for that pass again within the

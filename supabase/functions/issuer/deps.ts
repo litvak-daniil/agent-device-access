@@ -10,6 +10,7 @@ import type {
   Db,
   Deps,
   Device,
+  LivePass,
   Member,
   OwnerRecordState,
   PendingRequest,
@@ -264,9 +265,9 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     async livePasses(userId, nowS) {
       const rows = await rest(
         "GET",
-        `passes?select=jti&user_id=${eq(userId)}&revoked_at=is.null&exp=gt.${nowS}&order=jti.asc`,
-      ) as Array<{ jti: string }>;
-      return rows.map((row) => row.jti);
+        `passes?select=jti,exp&user_id=${eq(userId)}&revoked_at=is.null&exp=gt.${nowS}&order=exp.asc,jti.asc`,
+      ) as LivePass[];
+      return rows.map((row) => ({ jti: row.jti, exp: row.exp }));
     },
     async removeMember(by, userId) {
       const answer = await rpc("issuer_member_remove", { p_by: by, p_user_id: userId }) as SqlAnswer;

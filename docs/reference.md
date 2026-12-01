@@ -103,8 +103,10 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
 3. User: `use <bundle>|-` (`-` reads the pasted bundle from stdin: no process list, no shell history); `status`;
    `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept passes, `--sender <name>` or
    `DEVICE_ACCESS_SENDER` picks one. With an issuer: `login [<lab link>] [--provider google|github]` or
-   `login [<lab link>] --password --email <email>` (the password as one line of stdin); `logout` (deletes the session
-   here only: at Supabase Auth it stays valid until its tokens expire); `mfa enroll`; `request <device>,..|'*'
+   `login [<lab link>] --password --email <email>` (the password as one line of stdin); `logout` (revokes the passes
+   this machine got from the issuer, which frees their places under the cap of 8 live passes per user, then deletes
+   them and the session here; at Supabase Auth the session stays valid until its tokens expire; a pass the issuer did
+   not revoke is named with its expiry and logout exits 1); `mfa enroll`; `request <device>,..|'*'
    [--kinds info] [--days 1] [--agent NAME]` (defaults `--kinds info --days 1`; the same agent name again replaces the
    kept pass of that name). How a lab uses them: [`issuer.md`](issuer.md).
 4. Device, as root or Administrator: `join <code>|<invite>|- [--gateways ..]` (a code's record is read through the

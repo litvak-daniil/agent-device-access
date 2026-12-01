@@ -15,7 +15,8 @@ a link names a file or a declaration that is not there. Contract sections are qu
    ledger and the revocations.
 2. **User** (a person, Claude, Codex): its own Ed25519 seed and the pass that names its public key, together the
    bundle (`DEVICE_ACCESS_BUNDLE`, or the store item `sender:<name>`). A pass from the issuer also has its request in
-   `renewal:<name>` and its key in `request-key[:<agent>]`; the login session is `issuer-session`, and the lab link
+   `renewal:<name>` and its key in `request-key[:<agent>]`, and every pass the issuer granted to this machine is listed
+   in `issuer-passes` until it expires, for `logout`; the login session is `issuer-session`, and the lab link
    that names the issuer is the file `<config dir>/lab-link`.
 3. **Device**: the node, a service of Linux (systemd), macOS (launchd) or Windows. `node.env` holds its name, the
    owner's public key, the gateways, the relays and the allowed kinds; the state directory holds its own key
@@ -148,8 +149,9 @@ interface `ownerMode`.
    `via: "owner"`; a request inside the user's rule (devices, or every device for a rule of `*`; kinds; at most
    `max_days`) gets it `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; a request matching an approval the
    owner gave (same key, devices, kinds, agent) gets it `via: "approval"`; any other is stored as pending and answered
-   202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused (an owner's pass
-   is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
+   202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused with a 409 that
+   says when the first of the user's live passes expires and that `logout` on another machine frees its passes (an
+   owner's pass is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
    [`handlers.passRoute`](supabase/functions/issuer/handlers.ts),
    [`handlers.allHosts`](supabase/functions/issuer/handlers.ts),
    [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
@@ -159,10 +161,11 @@ interface `ownerMode`.
 5. **Approval.** On 202 `request` prints the request id and exits 1; the owner lists and approves with `approve`, and
    the user sends the same `request` again. [`cli.approve`](cli/request.go),
    [`handlers.approveRoute`](supabase/functions/issuer/handlers.ts).
-6. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. The item
-   `renewal:<name>` is written first (its renewal off unless `via` is `rule` or absent), then the pass as
-   `sender:<name>`, the default user. [`cli.issuedIdentity`](cli/issuer.go), [`cli.grantedRenewal`](cli/renewal.go),
-   [`cli.keep`](cli/user.go); CONTRACT "Senders" 2.
+6. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. Its jti and exp
+   go to `issuer-passes` first, then the item `renewal:<name>` (its renewal off unless `via` is `rule` or absent), then
+   the pass as `sender:<name>`, the default user. [`cli.issuedIdentity`](cli/issuer.go),
+   [`cli.recordIssued`](cli/logout.go), [`cli.grantedRenewal`](cli/renewal.go), [`cli.keep`](cli/user.go); CONTRACT
+   "Senders" 2.
 7. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
    due, unless a renewal failed less than an hour ago and the pass is still valid. The command takes
    `renewal.lock` (flock(2), LockFileEx on Windows; 5 s, longer when the pass has run out), looks again, sends the
@@ -171,6 +174,12 @@ interface `ownerMode`.
    the same `request`.
    [`cli.renewIfDue`](cli/renewal.go), [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go),
    [`cli.renew`](cli/renewal.go), [`cli.failed`](cli/renewal.go); [`docs/issuer.md`](docs/issuer.md), "Renewal".
+8. **`logout`.** Under the renewal lock, every live pass this machine got from the issuer (`issuer-passes`, and a
+   `sender:<name>` whose renewal item names its key) is revoked with `POST /revoke`, as a user revokes their own, so
+   its place under the cap is free at once; then those passes' items and `issuer-session` are deleted, also after a
+   revoke that failed, which logout names with its jti and expiry before it exits 1. The request keys and a bundle
+   kept with `use` stay. [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go),
+   [`issuer.revoke`](cli/issuer.go), [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts).
 
 ## Run a command
 

@@ -249,7 +249,8 @@ function fakeDb(clock: { nowMs: number }) {
         .sort((a, b) => a.sub < b.sub ? -1 : 1);
     },
     async livePasses(userId) {
-      return live(userId);
+      return live(userId).map((jti) => ({ jti, exp: (state.passes.get(jti) as PassRow).exp }))
+        .sort((a, b) => a.exp - b.exp || (a.jti < b.jti ? -1 : 1));
     },
     async removeMember(by, userId) {
       const revoked = live(userId);
@@ -382,7 +383,7 @@ function world(
     );
     return { status: response.status, body: await response.json() };
   }
-  return { state, clock, board, puts, gets, logs, accepted, emails, created, call };
+  return { state, db, clock, board, puts, gets, logs, accepted, emails, created, call };
 }
 
 const ANNA_RULE: Rule = { sub: "anna", devices: ["jetson"], kinds: ["info", "exec"], maxDays: 3, mayAddDevices: false };
@@ -550,6 +551,34 @@ test("review 2 B1: a user holds at most 8 live passes; the 9th is 409 and stored
     const owners = await w.call("POST", "/pass", passBody({ sub: "ci-agent" }), "t-owner");
     assert.equal(owners.status, 200, `owner's pass ${i + 1}`);
   }
+});
+
+test("the 409 at the cap says when the first live pass expires, not the first granted, and that logout frees them", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  assert.equal((await w.call("POST", "/pass", passBody({ days: 2 }))).status, 200); // expires 2026-11-30 21:06:40 UTC
+  w.clock.nowMs += 3600 * 1000;
+  for (let i = 1; i < MAX_LIVE_PASSES_PER_USER; i++) assert.equal((await w.call("POST", "/pass", passBody())).status, 200);
+  const refused = await w.call("POST", "/pass", passBody());
+  assert.deepEqual(refused, {
+    status: 409,
+    body: {
+      error: "you hold 8 live passes, the most one user may hold: the first of them expires at 2026-11-29 22:06:40 UTC " +
+        "and frees a place; device-access logout on a machine you no longer use revokes the passes it holds and frees " +
+        "their places now",
+    },
+  });
+  assert.equal(w.state.passes.size, MAX_LIVE_PASSES_PER_USER, "the refused pass is not recorded");
+
+  // A pass that ran out or was revoked between the grant's count and the read: no time to name, a place is free.
+  w.db.livePasses = async () => [];
+  const raced = await w.call("POST", "/pass", passBody());
+  assert.equal(raced.status, 409);
+  assert.equal(
+    raced.body.error,
+    "you hold 8 live passes, the most one user may hold: one of them ran out or was revoked a moment ago, so request " +
+      "again; device-access logout on a machine you no longer use revokes the passes it holds and frees their places now",
+  );
 });
 
 test("review 2 B1: an approval met at the cap is not used up; it grants once a place is free", async () => {
@@ -1654,7 +1683,8 @@ test("the real deps read the user's factors, create a user through Auth's admin 
   assert.deepEqual(await db.removeMember(OWNER.id, CAROL.id), { outcome: "removed", ruleDeleted: true });
   assert.equal(await db.addDevice(CAROL.id, "pi-7", JETSON_KEY), "taken");
   assert.equal(await db.removeDevice(CAROL.id, "jetson", false), "not_yours");
-  assert.deepEqual(await db.livePasses(CAROL.id, NOW_S), []);
+  answers.passes = [{ jti: "d".repeat(32), exp: NOW_S + 60 }];
+  assert.deepEqual(await db.livePasses(CAROL.id, NOW_S), [{ jti: "d".repeat(32), exp: NOW_S + 60 }]);
   assert.deepEqual(calls.map((call) => [call.path, call.body]), [
     ["rpc/issuer_user_id", { p_email: "carol@example.test" }],
     ["rpc/issuer_member_add", {
@@ -1664,6 +1694,6 @@ test("the real deps read the user's factors, create a user through Auth's admin 
     ["rpc/issuer_member_remove", { p_by: OWNER.id, p_user_id: CAROL.id }],
     ["rpc/issuer_add_device", { p_by: CAROL.id, p_name: "pi-7", p_key: JETSON_KEY }],
     ["rpc/issuer_remove_device", { p_by: CAROL.id, p_name: "jetson", p_by_owner: false }],
-    [`passes?select=jti&user_id=eq.${CAROL.id}&revoked_at=is.null&exp=gt.${NOW_S}&order=jti.asc`, undefined],
+    [`passes?select=jti,exp&user_id=eq.${CAROL.id}&revoked_at=is.null&exp=gt.${NOW_S}&order=exp.asc,jti.asc`, undefined],
   ]);
 });
