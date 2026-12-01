@@ -45,12 +45,9 @@ func (m *issuerMode) registerDevice(device, nodeKey string) error {
 // signPass has the issuer sign the pass as the owner (POST /pass with "sub": an admin's pass, no rule applies); only
 // the sender's public key is sent. The issuer keeps the ledger of passes and finds the devices' keys.
 func (m *issuerMode) signPass(user string, sender ed25519.PrivateKey, devices, kinds []string, days int) (string, wire.Token, error) {
-	status, answer, err := m.issuer.requestPass(passRequest{SenderKey: wire.B64(sender.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Sub: user})
+	answer, err := m.issuer.requestPass(passRequest{SenderKey: wire.B64(sender.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Sub: user})
 	if err != nil {
 		return "", wire.Token{}, err
-	}
-	if status != http.StatusOK {
-		return "", wire.Token{}, fmt.Errorf("the issuer put the pass of %s up for approval (request %s) instead of signing it: an owner's pass needs a login listed in the issuer's ISSUER_ADMINS", user, withoutControls(answer.RequestID))
 	}
 	id, err := issuedIdentity(sender, answer)
 	if err != nil {
@@ -66,19 +63,22 @@ func (m *issuerMode) signPass(user string, sender ed25519.PrivateKey, devices, k
 // what each gateway answered.
 func (m *issuerMode) revoke(jti string) error {
 	status, answer, err := m.issuer.revoke(jti)
+	if status == http.StatusNotFound {
+		// The kept sign-in link sends revoke to its group's issuer: a pass of another group or of the local mode is not
+		// this issuer's.
+		return fmt.Errorf("%w; that is %s, which knows only the passes it granted or imported", err, m.issuer.identityText())
+	}
 	if err != nil {
 		return err
 	}
-	for _, result := range answer.Results { // the issuer's text, cleaned as errorText cleans it
-		m.out.print(fmt.Sprintf("%s  %s  %s", withoutControls(result.Gateway), withoutControls(fmt.Sprint(result.Status)), withoutControls(result.Detail)))
-	}
+	printResults(answer, m.out)
 	if status == http.StatusBadGateway {
 		if answer.Error == "" {
 			return fmt.Errorf("the issuer answered 502 to POST /revoke without saying why; rev_seq %d is stored: run device-access revoke %s again", answer.RevSeq, jti)
 		}
 		return fmt.Errorf("the issuer: %s", withoutControls(answer.Error))
 	}
-	m.out.say("revoked %s; the issuer published owner record rev_seq %d; devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back", jti, answer.RevSeq)
+	m.out.say("revoked %s; the issuer published owner record rev_seq %d; %s", jti, answer.RevSeq, revokeTakesEffect)
 	return nil
 }
 

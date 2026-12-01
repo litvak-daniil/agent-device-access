@@ -19,9 +19,13 @@ next to you. This page shows what happens in between. Every claim is checked aga
 7. **Relays**: public message boards (**Nostr** relays). They pass sealed envelopes between you and the device. They
    cannot open them.
 8. **Issuer** (optional): the owner's own Supabase project. It holds the owner key and hands out passes to signed-in
-   members by a rule the owner set. Without it the owner signs passes on their own computer.
+   members by a rule the owner set. Without it the owner signs passes on their own computer. So whoever controls that
+   project can sign a pass for every device that trusts the owner key; and while it is down, passes already given keep
+   working until they expire, but no new pass, renewal or revocation goes out (with an issuer, `revoke` only asks it:
+   `cli/owner_issuer.go`, `revoke`).
 
-There is no server of ours. The device only calls out on port 443.
+Commands and answers pass through no server anyone has to run or trust: they travel sealed over the public relays, the
+board is public, and the device checks the pass itself. The device only calls out on port 443.
 
 ## 2. One command, end to end
 
@@ -50,8 +54,9 @@ sequenceDiagram
 1. **The command.** The words after `--` are joined with spaces, as `ssh` does. The CLI will wait the command's timeout
    (60 s by default) plus 30 s (`cli/user.go`, `runExec`).
 2. **Your pass.** It comes from `DEVICE_ACCESS_BUNDLE`, or from the secret store of your computer (the macOS Keychain, or
-   a file only you can read). The CLI checks that the pass names you and your key. With an issuer, it may first get a
-   fresh pass (section 4). Without a pass naming the device, nothing is sent (`cli/request.go`, `userFor`).
+   a file only you can read). The CLI checks that the pass names you and your key. With an issuer, it first asks the
+   issuer whether the pass is still good and may get a fresh one by your rule (section 4). Without a pass naming the
+   device, nothing is sent (`cli/request.go`, `userFor`).
 3. **Find the device.** The pass lists each device by name and key. From the device's key the CLI computes where its
    record lies on the board, reads it from every gateway and keeps the newest one whose signature checks. A record
    older than one the CLI saw before is refused (an old copy replayed). The record holds the device's two public keys
@@ -118,7 +123,7 @@ device can read it only after its checks passed.
 4. **The relays.** Sealed events only. They are "ephemeral" in Nostr, which means relays are not supposed to keep them.
    We cannot check what a relay really does; the content is encrypted either way.
 5. **The issuer's database** (only with an issuer): the members and their rules, the registered devices, every pass
-   signed with its id, key, devices and times, pending requests, and an audit row per step (who, when, what). Never the
+   signed with its id, key, devices, times and the holder's email, and an audit row per step (who, when, what). Never the
    members' private keys, and never commands or output. Only the owner and the function read it. The owner key is a
    secret of the function.
 
@@ -154,8 +159,11 @@ device can read it only after its checks passed.
 3. At the first `exec`, the CLI asks the issuer what the rule covers, makes a key on Anna's computer, and sends only
    its public half. The issuer checks the rule, signs a pass with the owner key, and returns it. Anna's private key
    never leaves her computer.
-4. At half of the pass's life, the next command asks again by itself. `device-access logout` revokes her passes.
-   (`cli/login.go`, `cli/request.go`, `supabase/functions/issuer/`; details in `docs/issuer.md`)
+4. Before every later command the CLI asks the issuer whether the pass is still live and still names the device's
+   key; when it was revoked (the owner narrowed the rule or removed Anna), or half of its life is gone, it gets a new
+   one by the rule as it is then. Outside the rule nothing waits: the owner widens it with `member add`.
+   `device-access logout` revokes her passes. (`cli/login.go`, `cli/request.go`, `cli/renewal.go`,
+   `supabase/functions/issuer/`; details in `docs/issuer.md`)
 
 **Updating a device and rolling back** (`device-access update box`, `device-access rollback box`). Both need a pass that
 allows `exec`.

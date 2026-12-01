@@ -5,15 +5,15 @@
 import { supabaseAccess } from "./lib.ts";
 import type { Env } from "./lib.ts";
 import type {
-  ApprovedRequest,
   Auth,
   Db,
   Deps,
   Device,
+  DeviceOutcome,
   LivePass,
   Member,
+  OwnerPass,
   OwnerRecordState,
-  PendingRequest,
   Rule,
   User,
 } from "./handlers.ts";
@@ -127,26 +127,6 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       const rows = await rest("GET", `devices?select=name,node_key&name=in.${list}`) as DeviceRow[];
       return rows.map(deviceOf);
     },
-    async approvedRequests(userId) {
-      const rows = await rest(
-        "GET",
-        `requests?select=id,sender_key,devices,kinds,days,agent&user_id=${eq(userId)}&status=eq.approved` +
-          "&order=created_at.asc,id.asc",
-      ) as Array<
-        { id: string; sender_key: string; devices: string[]; kinds: string[]; days: number; agent: string | null }
-      >;
-      return rows.map((row) => ({
-        id: row.id,
-        senderKey: row.sender_key,
-        devices: row.devices,
-        kinds: row.kinds,
-        days: row.days,
-        agent: row.agent,
-      }) satisfies ApprovedRequest);
-    },
-    async pendingRequests() {
-      return await rpc("issuer_pending", {}) as PendingRequest[];
-    },
     async passOwner(jti) {
       const passes = await rest("GET", `passes?select=user_id&jti=${eq(jti)}`) as Array<{ user_id: string }>;
       if (passes.length > 0) return { userId: passes[0].user_id };
@@ -165,33 +145,17 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     async grant(pass) {
       const answer = await rpc("issuer_grant", {
         p_user_id: pass.userId,
-        p_request_id: pass.requestId,
+        p_email: pass.email,
         p_jti: pass.jti,
         p_sub: pass.sub,
         p_sender_key: pass.senderKey,
         p_hosts: pass.hosts,
         p_kinds: pass.kinds,
+        p_days: pass.days,
         p_exp: pass.exp,
         p_via: pass.via,
       }) as SqlAnswer;
-      return outcomeOf("issuer_grant", answer, ["granted", "approval_used", "too_many_passes"]);
-    },
-    async request(request) {
-      const result = await rpc("issuer_request", {
-        p_user_id: request.userId,
-        p_sender_key: request.senderKey,
-        p_devices: request.devices,
-        p_kinds: request.kinds,
-        p_days: request.days,
-        p_agent: request.agent,
-      }) as { request_id: string; outcome: "created" | "repeated" | "replaced" };
-      return { requestId: result.request_id, outcome: result.outcome };
-    },
-    async approve(requestId, by) {
-      const result = await rpc("issuer_approve", { p_request_id: requestId, p_by: by }) as {
-        outcome: "approved" | "not_pending" | "no_rule";
-      };
-      return result.outcome;
+      return outcomeOf("issuer_grant", answer, ["granted", "too_many_passes", "no_rule", "outside_rule"]);
     },
     async revokeAndNext(jti, by, byOwner) {
       const answer = await rpc("revoke_and_next", { p_jti: jti, p_by: by, p_by_owner: byOwner }) as SqlAnswer;
@@ -204,17 +168,12 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
           jtis: answer.jtis as string[],
         };
       }
-      if (outcome === "too_many") {
-        const limitOf = answer.limit_of;
-        if (limitOf !== "users" && limitOf !== "record") {
-          throw new Error(`revoke_and_next answered too_many with limit_of ${JSON.stringify(limitOf)}`);
-        }
-        return { outcome, count: answer.count as number, limit: answer.limit as number, limitOf };
-      }
+      if (outcome === "too_many") return { outcome, count: answer.count as number, limit: answer.limit as number };
       return { outcome };
     },
     async upsertDevice(by, name, nodeKey) {
-      await rpc("issuer_upsert_device", { p_by: by, p_name: name, p_key: nodeKey });
+      const answer = await rpc("issuer_upsert_device", { p_by: by, p_name: name, p_key: nodeKey }) as SqlAnswer;
+      return deviceOutcome("issuer_upsert_device", answer, ["stored", "key_taken", "full"]);
     },
     async importOwnerRecord(by, revSeq, timestampUs, revoked, passes) {
       const answer = await rpc("issuer_import", {
@@ -247,7 +206,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       return await rpc("issuer_user_id", { p_email: email }) as string | null;
     },
     async addMember(member) {
-      return await rpc("issuer_member_add", {
+      const answer = await rpc("issuer_member_add", {
         p_by: member.by,
         p_user_id: member.userId,
         p_user_created: member.userCreated,
@@ -256,7 +215,9 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_kinds: member.kinds,
         p_max_days: member.maxDays,
         p_may_add_devices: member.mayAddDevices,
-      }) as { outcome: "added" | "updated"; sub: string };
+      }) as SqlAnswer;
+      const outcome = outcomeOf("issuer_member_add", answer, ["added", "updated"]);
+      return { outcome, sub: answer.sub as string, uncovered: answer.uncovered as number };
     },
     async members() {
       const rows = await rpc("issuer_members", {}) as Array<RuleRow & { email: string | null }>;
@@ -269,15 +230,32 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       ) as LivePass[];
       return rows.map((row) => ({ jti: row.jti, exp: row.exp }));
     },
-    async removeMember(by, userId) {
-      const answer = await rpc("issuer_member_remove", { p_by: by, p_user_id: userId }) as SqlAnswer;
-      const outcome = outcomeOf("issuer_member_remove", answer, ["removed", "revoked", "too_many"]);
-      const ruleDeleted = answer.rule_deleted as boolean;
-      if (outcome === "removed") return { outcome, ruleDeleted };
-      if (outcome === "too_many") return { outcome, count: answer.count as number, limit: answer.limit as number };
+    async removeMember(by, userId, email) {
+      const answer = await rpc("issuer_member_remove", { p_by: by, p_user_id: userId, p_email: email }) as SqlAnswer;
+      outcomeOf("issuer_member_remove", answer, ["removed"]);
+      return {
+        found: answer.found as boolean,
+        ruleDeleted: answer.rule_deleted as boolean,
+        devicesRemoved: answer.devices_removed as string[],
+        live: answer.live as number,
+        listed: answer.listed as number,
+        ownerPasses: answer.owner_passes as OwnerPass[],
+      };
+    },
+    async revokeMember(by, userId, email, remove) {
+      const answer = await rpc("issuer_revoke_member", {
+        p_by: by,
+        p_user_id: userId,
+        p_email: email,
+        p_remove: remove,
+      }) as SqlAnswer;
+      const outcome = outcomeOf("issuer_revoke_member", answer, ["nothing", "revoked", "too_many"]);
+      if (outcome === "nothing") return { outcome };
+      if (outcome === "too_many") {
+        return { outcome, count: answer.count as number, limit: answer.limit as number, live: answer.live as LivePass[] };
+      }
       return {
         outcome,
-        ruleDeleted,
         revoked: answer.revoked as string[],
         revSeq: answer.rev_seq as number,
         timestampUs: answer.timestamp_us as number,
@@ -286,7 +264,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     },
     async addDevice(by, name, nodeKey) {
       const answer = await rpc("issuer_add_device", { p_by: by, p_name: name, p_key: nodeKey }) as SqlAnswer;
-      return outcomeOf("issuer_add_device", answer, ["stored", "taken"]);
+      return deviceOutcome("issuer_add_device", answer, ["stored", "taken", "key_taken", "full"]);
     },
     async removeDevice(by, name, byOwner) {
       const answer = await rpc("issuer_remove_device", { p_by: by, p_name: name, p_by_owner: byOwner }) as SqlAnswer;
@@ -303,6 +281,17 @@ function outcomeOf<const Outcome extends string>(sqlFunction: string, answer: Sq
   const outcome = outcomes.find((known) => known === answer.outcome);
   if (outcome === undefined) throw new Error(`${sqlFunction} answered the outcome ${JSON.stringify(answer.outcome)}`);
   return outcome;
+}
+
+/** A device function's answer; key_taken names the device that holds the key when the SQL says (the owner's call). */
+function deviceOutcome(
+  sqlFunction: string,
+  answer: SqlAnswer,
+  outcomes: Array<DeviceOutcome["outcome"]>,
+): DeviceOutcome {
+  const outcome = outcomeOf(sqlFunction, answer, outcomes);
+  if (outcome === "key_taken") return { outcome, holder: typeof answer.name === "string" ? answer.name : null };
+  return { outcome };
 }
 
 type DeviceRow = { name: string; node_key: string };

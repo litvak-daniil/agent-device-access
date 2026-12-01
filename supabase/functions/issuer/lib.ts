@@ -11,7 +11,9 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 // 40 + 1 + 23 keeps the sub within NAME_PATTERN.
 export const AGENT_PATTERN = /^[A-Za-z0-9-]{1,23}$/;
 export const MAX_DAYS = 30; // the longest pass, for a rule and for the owner (design §6)
-export const MAX_DEVICES = 64; // the most devices one pass names
+// The most devices one pass names, and so the most the issuer registers (issuer_upsert_device and issuer_add_device,
+// migration *_issuer_rules_only.sql, refuse the next): a request for "*" names them all.
+export const MAX_DEVICES = 64;
 // A rule's devices {*} cover every device of the owner, present and future; a request for ["*"] names every device
 // registered at that moment (design §3.11).
 export const ALL_DEVICES = "*";
@@ -24,14 +26,18 @@ export const INVITE_MAX_S = 7 * DAY_S; // sign-invite: exp within 7 days (design
 export const MAX_RECORD_BYTES = 1000; // pkarr.MaxPacketBytes
 const MAX_PAYLOAD_BYTES = 72 + MAX_RECORD_BYTES; // pkarr.MaxPayloadBytes: signature, timestamp, DNS packet
 // The most jtis one owner record holds for every rev_seq up to 2^53 - 1 (owner_record's check): 24, the same as Go
-// for any rev_seq below 10^17. lib.test.ts builds 24 and 25 to keep this true. The database applies it (and the 16
-// a user may fill, design §3.8.1) in revoke_and_next and issuer_import, migration *_issuer_review_fixes.sql.
+// for any rev_seq below 10^17. lib.test.ts builds 24 and 25 to keep this true. The database applies it in
+// issuer_revoke_member for member remove, migration *_issuer_rules_only.sql.
 export const MAX_REVOKED_IN_RECORD = 24;
-// The most live (unrevoked, unexpired) passes one user holds through a rule or an approval: the owner's reserve in the
-// owner record (24 - the users' 16), so the owner can always revoke every pass of one user whose session was stolen
-// (review round 2, B1). The owner's own passes are not counted. issuer_grant (migration *_issuer_live_pass_cap.sql)
-// applies the same number.
+// The most live (unrevoked, unexpired) passes one user holds not granted via "owner" (by rule; by an approval before
+// approvals were removed): the places in the owner record kept for member remove, so that one member remove always
+// lists every live pass of the member (design §3.12.3). The owner's own passes (`pass`, via "owner") are not counted.
+// issuer_grant (migration *_issuer_rules_only.sql) applies the same number.
 export const MAX_LIVE_PASSES_PER_USER = 8;
+// Every revoke but member remove (a user's own, logout, the owner's revoke of one pass, a narrowed rule's, import)
+// stops at this many listed, so the last MAX_LIVE_PASSES_PER_USER places stay for member remove (design §3.12.3).
+// revoke_and_next, issuer_import and issuer_revoke_member without p_remove apply the same number.
+export const MAX_LISTED_BY_REVOKE = MAX_REVOKED_IN_RECORD - MAX_LIVE_PASSES_PER_USER;
 // POST /import: every exp is at most this far ahead, the longest pass plus a day (design §3.8.5).
 export const IMPORT_EXP_AHEAD_S = (MAX_DAYS + 1) * DAY_S;
 
@@ -417,8 +423,9 @@ export function readConfig(env: Env): Config {
   const ownerSeed = required(env, "OWNER_SEED");
   if (seedBytes(ownerSeed) === null) throw new Misconfigured("OWNER_SEED is not b64 of a 32-byte seed");
   const admins = commaList(required(env, "ISSUER_ADMINS")).map((id) => id.toLowerCase());
-  const badAdmin = admins.find((id) => !UUID_PATTERN.test(id));
-  if (badAdmin !== undefined) throw new Misconfigured(`ISSUER_ADMINS: "${badAdmin}" is not a user id`);
+  // The entry's place, not its text: the 500 answer reaches callers without a token, and the log keeps it.
+  const badAdmin = admins.findIndex((id) => !UUID_PATTERN.test(id));
+  if (badAdmin !== -1) throw new Misconfigured(`ISSUER_ADMINS: entry ${badAdmin + 1} is not a user id (a uuid)`);
   if (admins.length === 0) throw new Misconfigured("ISSUER_ADMINS is not set");
   const gateways = commaList(required(env, "PKARR_GATEWAYS"));
   const gatewaysProblem = urlsProblem("PKARR_GATEWAYS", gateways, ["http://", "https://"]);

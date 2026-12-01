@@ -1,7 +1,8 @@
 """The pass issuer on Supabase, live (docs/design/supabase-issuer.md): the owner's commands work without a second factor
 and need it once he enrolled one, the owner adds a device through the issuer, users make their own keys and get passes
-by the owner's rule or his approval, a user revokes his own pass and the device refuses it, the owner imports the Mac's
-ledger and revokes a pass of it, and the issuer's audit holds every step and no secret.
+by the owner's rule only (a request outside it is refused, naming the member add that would widen it), a user revokes
+his own pass and the device refuses it while his CLI gets a fresh pass by the rule, the owner imports the Mac's ledger
+and revokes a pass of it, and the issuer's audit holds every step and no secret.
 
 Stand: the Supabase test project set up by supabase/README.md, or a local stack of supabase/ (CONTRIBUTING.md, "The
 issuer test on a local Supabase") (the migrations, the function `issuer` with a test OWNER_SEED, ISSUER_ADMINS naming
@@ -17,7 +18,7 @@ Configuration, all required; a missing one fails the test with its name:
   DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE  a 0600 file with the project's secret key sb_secret_...; only the test uses
                                            it, as the apikey header: the Auth admin API for its users and the admin's
                                            factors, PostgREST for the rules row and the reads of devices, passes,
-                                           imported passes, requests and audit
+                                           imported passes and audit
   DEVICE_ACCESS_TEST_ADMIN_EMAIL           the admin user, listed in ISSUER_ADMINS
   DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE   a 0600 file with the admin's password: piped into the owner CLI's `login
                                            --password` (I8); the test's own password grant gives the admin's aal1
@@ -41,46 +42,48 @@ Declared before the first run (2026-11-28); I6 and I7 extended before run 3 (202
       the public key of A's store item request-key, A's user id, the rule's sub and K; neither that row nor its grant
       row (via rule) has a field named like a seed or holds A's seed; then 10 of 10 `exec device-access-test --
       echo ok-<i>` exit 0 and print ok-<i>.
-  I3  A's `request --kinds info,exec --days 5` (over max_days) exits 1 (from 2026-12-01; 0 before) with a pending
-      request id on stdout; the owner's `approve`
-      lists it with A's email; `approve <id>` exits 0; the same request again exits 0 with a pass whose exp is now +
-      5 days (120 s either way) and whose grant row says via approval of that id; the approval is then used up: the
-      same request a third time gets no pass (exit 1, a new pending id), A holds only the passes of I2 and I3, one
-      grant row names the id, the request is `used`, and the owner's `approve <id>` again is refused 404 "no pending
-      request".
-  I4  B (no rule): `request device-access-test` exits 1 (from 2026-12-01; 0 before) with a pending request id on
-      stdout; the owner's `approve <id>` exits 1
-      with the issuer's 409 "the requester has no rule"; the request stays pending and B holds no pass.
+  I3  A's `request --kinds info,exec --days 5` (over max_days) exits 1, nothing on stdout, with the issuer's 403 "5 days
+      (your rule gives up to 2): outside your rule; a pass comes only from your rule, so ask the owner to widen it:
+      device-access member add <your email> --devices device-access-test --kinds info,exec --days 5 --no-add"; A
+      holds only the pass of I2. (Until 2026-12-01 the request waited for the owner's approval, the owner approved it
+      and the same request got a 5-day pass; the approvals were removed then, design §3.12, before any run of this.)
+  I4  B (no rule): `request device-access-test` exits 1 with the issuer's 403 "you have no rule in this group, so no
+      pass: ask the owner to add you with device-access member add <your email>"; B holds no pass. (Until 2026-12-01
+      it waited for an approval the owner could not give.)
   I5  The owner's `pass ci-agent --devices device-access-test --kinds info --days 1` exits 0 with a jti; A's `revoke
       <that jti>` exits 1 with the issuer's 404 "<jti> is not a pass of yours"; the pass is not revoked and no revoke
       or publish row names it.
-  I6  A's `revoke <jti of I2>` exits 0 and lists at least one gateway that answered 2xx; the passes row is revoked by
-      A; `exec` with the I2 pass (a copy of A's store made right after I2) is refused "token revoked" within 360 s
-      after the revoke (OWNER_RECORD_EVERY_S is 300); the seconds measured are in the transcript; then `exec` with
-      the I3 pass (another jti, A's store) prints still-ok; (run 3 on) the audit's publish row of that revoke has a
-      read_back entry whose timestampUs equals the row's timestamp_us for at least one gateway (handlers.ts
-      revokeRoute keeps each gateway's read {gateway, status, timestampUs, detail} as it is).
-  I7  The audit rows of this run (ids above the largest before it, users admin, A and B) hold grant (I2 via rule, I3
-      via approval, ci-agent via owner), pending (I3, I4), approve (I3), revoke and publish (I6; I9 with by_owner
-      true), import (I9: applied false, rev_seq 0, timestamp_us 1, revoked_stored 0, passes_stored 1), sign_invite and
-      device (I1) and refuse (I8 403 second factor on /requests after the factor, I3's second approval 404, I4 409, I5
-      404, I9 A's 404); no row has a field named like a seed, a token or a pass (except passes_stored,
+  I6  A's `revoke <jti of I2>` exits 0 and says "revoked <jti>; the issuer published owner record rev_seq"; the passes
+      row is revoked by A; `exec` with the I2 pass (a copy of A's store made right after I2, run without the issuer,
+      so its CLI sends the pass as it is) is refused "token revoked" within 360 s after the revoke
+      (OWNER_RECORD_EVERY_S is 300); the seconds measured are in the transcript; then A's `exec` (his own store, whose
+      I2 pass is revoked) prints still-ok after it said "got a pass of <sub> by your rule through the issuer (the
+      issuer no longer lists it as live: it was revoked)" (from 2026-12-01: GET /me answers the live passes, design
+      §3.12.5; until then the I3 pass carried it); (run 3 on) the audit's publish row of that revoke has a read_back
+      entry whose timestampUs equals the row's timestamp_us for at least one gateway (handlers.ts publishState keeps
+      each gateway's read {gateway, status, timestampUs, detail} as it is; a user's answer no longer carries them).
+  I7  The audit rows of this run (ids above the largest before it, users admin, A and B) hold grant (I2 via rule, I6's
+      fresh pass via rule, ci-agent via owner), revoke and publish (I6; I9 with by_owner true), import (I9: applied
+      false, rev_seq 0, timestamp_us 1, revoked_stored 0, passes_stored 1), sign_invite and device (I1) and refuse (I8
+      403 second factor on /members after the factor, I3 403 outside the rule, I4 403 no rule, I5 404, I9 A's 404);
+      no row has a field named like a seed, a token or a pass (except passes_stored,
       issuer_import's count), a signed blob (a pass or an access token), or the text of any secret the test holds (a
       TOTP code aside: the issuer never receives one, and six digits match inside timestamps by chance).
 
 Declared before run 3 (2026-11-29); I8 extended before run 5 (2026-11-29); its two approves with an aal1 session
-changed on 2026-12-01 with the factor rule of design §3.11 (optional, enforced once enrolled), before any run of it:
+changed on 2026-12-01 with the factor rule of design §3.11 (optional, enforced once enrolled), before any run of it;
+its owner command is `member list` (GET /members) instead of `approve` from 2026-12-01 (design §3.12):
   I8  The admin's aal1 session (the test's password grant, the admin without any factor) as
-      DEVICE_ACCESS_ISSUER_TOKEN: `approve` exits 0 (until 2026-12-01 it was refused 403); the
+      DEVICE_ACCESS_ISSUER_TOKEN: `member list` exits 0 (until 2026-12-01 it was refused 403); the
       owner's `login --password --email <admin>`, the password on stdin, exits 0 and stores an aal1 session (no
       factor yet); `mfa enroll` exits 0: it printed an otpauth URI of SHA1, 6 digits and 30 s naming the secret it
       printed next, and took the RFC 6238 code of that secret; a new aal1 session of the admin (the test's password
-      grant again: Auth ended the first one at the verification) as DEVICE_ACCESS_ISSUER_TOKEN: `approve` exits 1 with
-      the issuer's 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
-      `login --password --email <admin>` again, with the
+      grant again: Auth ended the first one at the verification) as DEVICE_ACCESS_ISSUER_TOKEN: `member list` exits 1
+      with the issuer's 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in
+      again"; `login --password --email <admin>` again, with the
       password and the code of a later 30 s step on stdin, exits 0 and stores a session whose access token's payload
       has aal "aal2" and sub the admin's id; (run 5 on) that stored session is made to look expired (its expires_at
-      in the owner's file store rewritten to an hour ago) and the owner's `approve`, sent through a loopback relay
+      in the owner's file store rewritten to an hour ago) and the owner's `member list`, sent through a loopback relay
       that forwards the CLI's own calls to the project and writes them to the transcript, refreshes it with exactly
       one POST /auth/v1/token?grant_type=refresh_token answered 200 and exits 0, and the session it stored has
       another access token, an expires_at in the future, aal "aal2" and sub the admin's id. Every later owner call
@@ -138,6 +141,13 @@ CI_AGENT = "ci-agent"
 RULE_KINDS = ["info", "exec"]
 RULE_MAX_DAYS = 2
 OVER_RULE_DAYS = 5
+# handlers.ts outsideRule and NO_RULE_TEXT: the 403 of a request outside the rule (A's rule of add_rule: may not add
+# devices, hence --no-add) and of a user without a rule.
+OUTSIDE_RULE = (
+    f"{OVER_RULE_DAYS} days (your rule gives up to {RULE_MAX_DAYS}): outside your rule; a pass comes only from your "
+    "rule, so ask the owner to widen it: device-access member add <your email> --devices device-access-test --kinds "
+    f"info,exec --days {OVER_RULE_DAYS} --no-add"
+)
 DAY_S = 24 * 60 * 60
 EXP_SLACK_S = 120  # the Mac's clock against the Edge Function's
 EXECS = 10
@@ -149,7 +159,10 @@ RETURN_ROWS = "return=representation"  # PostgREST's Prefer: the rows written or
 FORBIDDEN_FIELD_WORDS = ("seed", "token", "pass")
 # Field names that hold a forbidden word and no secret: issuer_import's audit row counts the passes it stored.
 NOT_SECRET_FIELDS = frozenset({"passes_stored"})
-NO_RULE = "the requester has no rule, so a pass would have no sub: add a rules row for the user first"
+AUDIT_REASON_CHARS = 200  # handlers.ts shortText: a longer refusal is kept as its first 200 characters and "..."
+NO_RULE = (
+    "you have no rule in this group, so no pass: ask the owner to add you with device-access member add <your email>"
+)
 SECOND_FACTOR = "the owner's commands need a second factor: run device-access mfa enroll, then log in again"
 SESSION_ACCOUNT = "issuer-session"  # cli/store.go issuerSessionAccount: b64 of JSON {access_token, refresh_token, ..}
 REFRESH_PATH = "/auth/v1/token?grant_type=refresh_token"  # cli/issuer.go accessToken, authGrant("refresh_token")
@@ -165,7 +178,6 @@ NO_CODE_YET = 0  # the step of 1970-01-01T00:00:00Z: every step now is after it
 # I9; the answer's rev_seq and timestamp_us are the stored owner record's (issuer_import), not the Mac's.
 IMPORT_ANSWER = {"applied": False, "revoked_stored": 0, "passes_stored": 1}
 GATEWAY_LINE = re.compile(r"^(\S+)  (\d+)  ", re.MULTILINE)  # cli/owner_issuer.go revoke: gateway, status, detail
-UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 JTI_TO_REVOKE = re.compile(r"device-access revoke ([0-9a-f]{32})")
 
 
@@ -538,8 +550,7 @@ class IssuerRun:
     b: User
     rule_sub: str
     node_key: str = ""
-    jtis: dict[str, str] = field(default_factory=dict)  # by the step that made the pass ("I2", "I3", "I9") or CI_AGENT
-    request_ids: dict[str, str] = field(default_factory=dict)  # by step: "I3", "I4"
+    jtis: dict[str, str] = field(default_factory=dict)  # by the step that made the pass ("I2", "I6", "I9") or CI_AGENT
 
     def owner(self, *args: str) -> subprocess.CompletedProcess[str]:
         return self.t.device_access(*args, timeout_s=ISSUER_CALL_TIMEOUT_S)
@@ -555,6 +566,14 @@ class IssuerRun:
     def a_with_i2_pass(self) -> User:
         """A with the copy of his store made right after I2: its default user still holds the pass of I2."""
         return dataclasses.replace(self.a, config_dir=self.workdir / "a-with-i2-pass")
+
+    def order_without_issuer(self, user: User, *args: str) -> subprocess.CompletedProcess[str]:
+        """An order of the user's CLI in the local mode (no DEVICE_ACCESS_ISSUER, no sign-in link in his config dir):
+        it sends the pass of its store as it is, without asking the issuer whether it is still live."""
+        time.sleep(LIVE_PACE_S)
+        return self.t.device_access(
+            *args, timeout_s=ISSUER_CALL_TIMEOUT_S, env={**user.env(), "DEVICE_ACCESS_ISSUER": ""}
+        )
 
     def audit_rows(self) -> list[dict[str, Any]]:
         people = ",".join((self.admin_id, self.a.user_id, self.b.user_id))
@@ -595,7 +614,7 @@ def test_issuer(request: pytest.FixtureRequest) -> None:
         start_device(t)
         cleanup.callback(purge_device, t)
         tunnel.start()
-        for step in (i1_add, i2_rule_grant, i3_approval, i4_no_rule, i5_not_yours, i6_revoke, i9_import, i7_audit):
+        for step in (i1_add, i2_rule_grant, i3_outside_rule, i4_no_rule, i5_not_yours, i6_revoke, i9_import, i7_audit):
             step(run)
     failed = {name: c.detail for name, c in t.criteria.items() if not c.passed}
     assert not failed and len(t.criteria) == 9, f"failed {failed}; recorded {sorted(t.criteria)}"
@@ -679,16 +698,16 @@ def i8_owner_login(t: Transcript, scrub: Scrubber, setup: IssuerSetup, project: 
     """The admin's aal1 session works while he has no factor. Once his factor is verified, Auth ends his aal1 sessions
     (internal/api/mfa.go verifyTOTPFactor, InvalidateSessionsWithAALLessThan), so the refusal takes a new one."""
     no_factor = t.device_access(
-        "approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": admin.access_token}
+        "member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": admin.access_token}
     )
     first = owner_login(t, setup, f"{setup.admin_password}\n")
     first_session = stored_session(t, scrub) if first.returncode == 0 else "-"
     enrolled = enroll_factor(t, scrub)
     with_factor = project.password_grant(setup.admin_email, setup.admin_password, "admin with a factor")
     aal1 = t.device_access(
-        "approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": with_factor.access_token}
+        "member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER_TOKEN": with_factor.access_token}
     )
-    refused = aal1.returncode == 1 and f"the issuer answered 403 to GET /requests: {SECOND_FACTOR}" in aal1.stderr
+    refused = aal1.returncode == 1 and f"the issuer answered 403 to GET /members: {SECOND_FACTOR}" in aal1.stderr
     code_time = typing_step(enrolled.step) * TOTP_STEP_S
     code = scrub.hide_code("code typed into the second login", totp(enrolled.key, code_time))
     second = owner_login(t, setup, f"{setup.admin_password}\n{code}\n")
@@ -702,11 +721,11 @@ def i8_owner_login(t: Transcript, scrub: Scrubber, setup: IssuerSetup, project: 
     t.record(
         "I8",
         ok,
-        f"approve with the aal1 session and no factor exit {no_factor.returncode}; login exit {first.returncode}, "
+        f"member list with the aal1 session and no factor exit {no_factor.returncode}; login exit {first.returncode}, "
         f"stored session {first_session}; mfa enroll exit {enrolled.done.returncode}, otpauth URI of SHA1, 6 digits, "
-        f"30 s naming the printed secret: {enrolled.uri_names_the_secret}; approve with a new aal1 session exit "
+        f"30 s naming the printed secret: {enrolled.uri_names_the_secret}; member list with a new aal1 session exit "
         f"{aal1.returncode}, refused 403 second factor: {refused}; login with a code of a "
-        f"later step exit {second.returncode}, stored session {second_session}; approve with the stored session "
+        f"later step exit {second.returncode}, stored session {second_session}; member list with the stored session "
         f"made to look expired exit {refresh.listed.returncode}, refresh grants relayed {refresh.refreshes}, stored "
         f"session {refresh.session}, another access token and expires_at in the future: {refresh.renewed}",
     )
@@ -740,7 +759,7 @@ def owner_config_dir(t: Transcript) -> Path:
 
 @dataclass(frozen=True)
 class Refresh:
-    """I8's refresh: the owner's `approve` with the stored session made to look expired, through a ProjectRelay."""
+    """I8's refresh: the owner's `member list` with the stored session made to look expired, through a ProjectRelay."""
 
     listed: subprocess.CompletedProcess[str]
     refreshes: list[RelayedCall]  # the relayed calls to REFRESH_PATH
@@ -759,7 +778,9 @@ def refresh_expired_session(t: Transcript, scrub: Scrubber, setup: IssuerSetup) 
     write_store_item(config_dir, SESSION_ACCOUNT, b64(expired.encode()))
     t.note(f"I8: the stored session's expires_at set to {expired_at}, {EXPIRED_AGO_S} s ago")
     with ProjectRelay(t, scrub, setup) as relay:
-        listed = t.device_access("approve", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER": relay.url})
+        listed = t.device_access(
+            "member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER": relay.url}
+        )
     refreshes = [call for call in relay.calls if call.path == REFRESH_PATH]
     session = stored_session(t, scrub) if listed.returncode == 0 else "-"
     after = json.loads(unb64(store_item(config_dir, SESSION_ACCOUNT)))
@@ -969,69 +990,32 @@ def public_key_of(seed: str) -> str:
     return b64(Ed25519PrivateKey.from_private_bytes(unb64(seed)).public_key().public_bytes_raw())
 
 
-def i3_approval(run: IssuerRun) -> None:
+def i3_outside_rule(run: IssuerRun) -> None:
     t, a = run.t, run.a
-    ask = ("request", DEVICE, "--kinds", "info,exec", "--days", str(OVER_RULE_DAYS))
-    asked = run.as_user(a, *ask)
-    request_id = asked.stdout.strip()
-    run.request_ids["I3"] = request_id
-    pending = asked.returncode == 1 and is_request_id(request_id) and "waiting for the owner's approval" in asked.stderr
-    listed = run.owner("approve")
-    shown = f"{request_id}  {a.email}  devices {DEVICE}  kinds exec,info  days {OVER_RULE_DAYS}  agent -  since "
-    in_list = listed.returncode == 0 and any(line.startswith(shown) for line in listed.stdout.splitlines())
-    approved = run.owner("approve", request_id)
-    approved_ok = approved.returncode == 0 and f"approved {request_id}" in approved.stderr
-    sent_at = time.time()
-    again = run.as_user(a, *ask)
-    jti = granted_jti(run, again)
-    run.jtis["I3"] = jti
-    rows = run.pass_rows(f"jti=eq.{jti}")
-    exp_ok = len(rows) == 1 and abs(rows[0]["exp"] - (sent_at + OVER_RULE_DAYS * DAY_S)) <= EXP_SLACK_S
-    third = run.as_user(a, *ask)
-    new_id = third.stdout.strip()
-    no_second_pass = third.returncode == 1 and is_request_id(new_id) and new_id != request_id
-    re_approved = run.owner("approve", request_id)
-    not_pending = f"the issuer answered 404 to POST /approve: no pending request {request_id}"
-    refused = re_approved.returncode == 1 and not_pending in re_approved.stderr
+    asked = run.as_user(a, "request", DEVICE, "--kinds", "info,exec", "--days", str(OVER_RULE_DAYS))
+    refused = asked.returncode == 1 and asked.stdout == ""
+    refused = refused and f"the issuer answered 403 to POST /pass: {OUTSIDE_RULE}" in asked.stderr
     a_jtis = {row["jti"] for row in run.pass_rows(f"user_id=eq.{a.user_id}")}
-    status = run.project.select("requests", f"select=status&id=eq.{request_id}")
-    grants = [row["detail"] for row in run.grant_rows()]
-    uses = [(grant["jti"], grant["via"]) for grant in grants if grant["request_id"] == request_id]
-    ok = pending and in_list and approved_ok and again.returncode == 0 and jti != "" and exp_ok
-    ok = ok and no_second_pass and refused and a_jtis == {run.jtis["I2"], jti} and status == [{"status": "used"}]
-    ok = ok and uses == [(jti, "approval")]
+    ok = refused and a_jtis == {run.jtis["I2"]}
     t.record(
         "I3",
         ok,
-        f"pending {request_id!r}: {pending}; listed with A's email: {in_list}; approve exit {approved.returncode}; "
-        f"the same request again: exit {again.returncode}, jti {jti!r}, exp now + {OVER_RULE_DAYS} days: {exp_ok}; "
-        f"a third time: exit {third.returncode}, a new pending id instead of a pass: {no_second_pass}; approve again "
-        f"refused 404: {refused}; A's passes are those of I2 and I3: {a_jtis == {run.jtis['I2'], jti}}; request "
-        f"{status}; grants of the approval {uses}",
+        f"request over max_days exit {asked.returncode}, stdout {asked.stdout!r}, refused 403 naming the member add "
+        f"that widens the rule: {refused}; A's passes are I2's only: {a_jtis == {run.jtis['I2']}}",
     )
-
-
-def is_request_id(text: str) -> bool:
-    return UUID.fullmatch(text) is not None
 
 
 def i4_no_rule(run: IssuerRun) -> None:
     b = run.b
     asked = run.as_user(b, "request", DEVICE, "--kinds", "info", "--days", "1")
-    request_id = asked.stdout.strip()
-    run.request_ids["I4"] = request_id
     run.scrub.hide_secret("seed of B", store_item(b.config_dir, "request-key"))
-    approved = run.owner("approve", request_id)
-    refused = approved.returncode == 1 and f"the issuer answered 409 to POST /approve: {NO_RULE}" in approved.stderr
-    status = run.project.select("requests", f"select=status&id=eq.{request_id}")
+    refused = asked.returncode == 1 and f"the issuer answered 403 to POST /pass: {NO_RULE}" in asked.stderr
     b_passes = run.pass_rows(f"user_id=eq.{b.user_id}")
-    ok = asked.returncode == 1 and is_request_id(request_id) and refused
-    ok = ok and status == [{"status": "pending"}] and b_passes == []
+    ok = refused and b_passes == []
     run.t.record(
         "I4",
         ok,
-        f"request exit {asked.returncode}, pending {request_id!r}; approve exit {approved.returncode}, refused 409 "
-        f"no rule: {refused}; request {status}; B's passes {len(b_passes)}",
+        f"request exit {asked.returncode}, refused 403 no rule: {refused}; B's passes {len(b_passes)}",
     )
 
 
@@ -1049,7 +1033,7 @@ def i5_not_yours(run: IssuerRun) -> None:
     untouched = len(rows) == 1 and rows[0]["revoked_at"] is None
     untouched = untouched and rows[0]["user_id"] == run.admin_id and rows[0]["sub"] == CI_AGENT
     revocations = [row for row in run.audit_rows() if row["action"] in ("revoke", "publish")]
-    named = [row["action"] for row in revocations if row["detail"]["jti"] == jti]
+    named = [row["action"] for row in revocations if row["detail"].get("jti") == jti]
     ok = made.returncode == 0 and jti != "" and refused and untouched and named == []
     run.t.record(
         "I5",
@@ -1071,14 +1055,13 @@ def i6_revoke(run: IssuerRun) -> None:
     t, a = run.t, run.a
     jti = run.jtis["I2"]
     revoked = run.as_user(a, "revoke", jti)
-    answered = [(gateway, int(status)) for gateway, status in GATEWAY_LINE.findall(revoked.stdout)]
-    taken = [gateway for gateway, status in answered if 200 <= status < 300]
+    said = revoked.returncode == 0 and f"revoked {jti}; the issuer published owner record rev_seq" in revoked.stderr
     rows = run.pass_rows(f"jti=eq.{jti}")
     marked = len(rows) == 1 and rows[0]["revoked_at"] is not None and rows[0]["revoked_by"] == a.user_id
     old_pass = run.a_with_i2_pass()
 
     def refused_as_revoked() -> bool:
-        done = run.order(old_pass, "exec", DEVICE, "--", "true")
+        done = run.order_without_issuer(old_pass, "exec", DEVICE, "--", "true")
         return done.returncode == EXEC_FAILED and "token revoked" in done.stderr
 
     refused_s = until(refused_as_revoked, REVOCATION_LIMIT_S, REVOCATION_POLL_S) if revoked.returncode == 0 else None
@@ -1086,16 +1069,23 @@ def i6_revoke(run: IssuerRun) -> None:
     t.note(f"exec with the revoked pass of I2 refused 'token revoked' {refused_s} s after the revoke returned")
     t.device("journalctl -u device-access-node --no-pager -o short-iso | grep 'board: owner record'; true")
     still = run.order(a, "exec", DEVICE, "--", "echo still-ok")
-    still_ok = still.returncode == 0 and still.stdout.strip() == "still-ok"
+    replaced = (
+        f"got a pass of {run.rule_sub} by your rule through the issuer (the issuer no longer lists it as live: it was "
+        "revoked)" in still.stderr
+    )
+    still_ok = still.returncode == 0 and still.stdout.strip() == "still-ok" and replaced
+    fresh = [row["jti"] for row in run.pass_rows(f"user_id=eq.{a.user_id}&revoked_at=is.null")]
+    run.jtis["I6"] = fresh[0] if len(fresh) == 1 else ""
     in_time = refused_s is not None and refused_s <= REVOCATION_LIMIT_S
     read_back = read_back_gateways(run, a.user_id, jti)
-    ok = revoked.returncode == 0 and taken != [] and marked and in_time and still_ok and read_back != []
+    ok = said and marked and in_time and still_ok and len(fresh) == 1 and read_back != []
     t.record(
         "I6",
         ok,
-        f"revoke exit {revoked.returncode}; gateways {answered}; passes row revoked by A: {marked}; refused 'token "
-        f"revoked' after {refused_s} s (limit {REVOCATION_LIMIT_S:.0f}); the I3 pass exec exit {still.returncode}, "
-        f"still-ok: {still_ok}; gateways that read back the published timestamp (audit) {read_back}",
+        f"revoke exit {revoked.returncode}, said the published rev_seq: {said}; passes row revoked by A: {marked}; "
+        f"refused 'token revoked' after {refused_s} s (limit {REVOCATION_LIMIT_S:.0f}); A's exec exit "
+        f"{still.returncode}, still-ok after a fresh pass by the rule: {still_ok}; A's live passes now {len(fresh)}; "
+        f"gateways that read back the published timestamp (audit) {read_back}",
     )
 
 
@@ -1168,29 +1158,24 @@ class ExpectedRow:
 def i7_audit(run: IssuerRun) -> None:
     rows = run.audit_rows()
     admin, a, b = run.admin_id, run.a.user_id, run.b.user_id
-    jti2, jti3, ci_jti, imported_jti = run.jtis["I2"], run.jtis["I3"], run.jtis[CI_AGENT], run.jtis["I9"]
-    approved_id, no_rule_id = run.request_ids["I3"], run.request_ids["I4"]
+    jti2, jti6, ci_jti, imported_jti = run.jtis["I2"], run.jtis["I6"], run.jtis[CI_AGENT], run.jtis["I9"]
     imported = {"rev_seq": 0, "timestamp_us": 1, **IMPORT_ANSWER}
     expected = [
         ExpectedRow("grant via rule (I2)", "grant", a, {"jti": jti2, "via": "rule"}),
-        ExpectedRow("grant via approval (I3)", "grant", a, {"jti": jti3, "via": "approval", "request_id": approved_id}),
+        ExpectedRow("grant via rule of the fresh pass (I6)", "grant", a, {"jti": jti6, "via": "rule"}),
         ExpectedRow("grant via owner (I5)", "grant", admin, {"jti": ci_jti, "via": "owner", "sub": CI_AGENT}),
-        ExpectedRow("pending (I3)", "pending", a, {"request_id": approved_id}),
-        ExpectedRow("pending (I4)", "pending", b, {"request_id": no_rule_id}),
-        ExpectedRow("approve (I3)", "approve", admin, {"request_id": approved_id, "user_id": a}),
         ExpectedRow("revoke (I6)", "revoke", a, {"jti": jti2}),
         ExpectedRow("publish (I6)", "publish", a, {"jti": jti2}),
         ExpectedRow("sign_invite (I1)", "sign_invite", admin, {"name": DEVICE}),
         ExpectedRow("device (I1)", "device", admin, {"name": DEVICE, "key": run.node_key}),
+        # The audit keeps a refusal's reason cut to 200 characters (handlers.ts shortText); OUTSIDE_RULE is longer.
         ExpectedRow(
-            "refuse of the second approval (I3)",
+            "refuse outside the rule (I3)",
             "refuse",
-            admin,
-            {"route": "/approve", "status": 404, "reason": f"no pending request {approved_id}"},
+            a,
+            {"route": "/pass", "status": 403, "reason": OUTSIDE_RULE[:AUDIT_REASON_CHARS] + "..."},
         ),
-        ExpectedRow(
-            "refuse without a rule (I4)", "refuse", admin, {"route": "/approve", "status": 409, "reason": NO_RULE}
-        ),
+        ExpectedRow("refuse without a rule (I4)", "refuse", b, {"route": "/pass", "status": 403, "reason": NO_RULE}),
         ExpectedRow(
             "refuse of another's pass (I5)",
             "refuse",
@@ -1201,7 +1186,7 @@ def i7_audit(run: IssuerRun) -> None:
             "refuse without a second factor (I8)",
             "refuse",
             admin,
-            {"route": "/requests", "status": 403, "reason": SECOND_FACTOR},
+            {"route": "/members", "status": 403, "reason": SECOND_FACTOR},
         ),
         ExpectedRow("import (I9)", "import", admin, imported),
         ExpectedRow(

@@ -2,6 +2,38 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. Passes from the issuer come only by the member's current rule: the approvals are gone. `device-access approve`,
+   `GET /requests`, `POST /approve` and the table `requests` are removed (an approval never expired, and it outlived a
+   member remove and a narrowed rule). A request outside the rule exits 1 with the issuer's 403, which names what is
+   outside and the `member add <your email> --devices .. --kinds .. --days ..` that would widen the rule. `request`
+   stays, for a pass by the rule now: for an agent name of its own (`--agent`) or narrower than the rule.
+2. `member remove` deletes the rule and the devices the member added first, whatever the owner record holds, so no new
+   pass is granted from then on; then it revokes the member's live passes. Every other revoke (a user's own, `logout`,
+   the owner's revoke of one pass, a narrowed rule's) and `import` stop at 16 listed revoked passes, so the last 8 of
+   the 24 are always there for one member remove (a member holds at most 8 live passes). A member remove that did not
+   publish publishes when run again; one that finds no room says until when the passes stay valid. It names the passes
+   the owner signed with `pass` for the member's name, with their revoke command, and finds a member whose Auth user
+   was deleted in the dashboard by the email now kept on their passes.
+3. `member add` with a narrower rule revokes the member's live passes wider than it, and says so; their next `info` or
+   `exec` gets a pass by the new rule.
+4. Before every `info` and `exec` with a pass from the issuer, the CLI asks the issuer (`GET /me`, at most 20 s) whether
+   the pass is still live and names the device's current node key, and gets a fresh pass by the rule first when it was
+   revoked or the device was paired again; a renewal asks for what the pass had, cut to the rule as it is then. When
+   the issuer does not answer, a valid pass still carries the order, with one stderr line.
+5. The issuer: the grant reads the rule again under the user's lock; the cap of 8 live passes counts only passes not
+   signed by the owner's `pass`; one node key per device name and at most 64 devices; an owner's re-pin makes the
+   device his; `GET /me` lists the owner's devices by his rule too (every device in `all_devices`); a user's revoke
+   answer carries no gateway's text; a bad `ISSUER_ADMINS` entry is named by its place; an oversized body is refused
+   before it is read. Migration `20261201200000_issuer_rules_only.sql`, then the function (supabase/README.md,
+   "Updating a project of v0.8.0 to passes by rule only", with the rollback). SQL scenarios on a real Postgres:
+   `supabase test db`.
+6. The local mode: `pass --days` is 1 to 30 (a pass over 31 days blocked `import`, and `--days 106752` gave an exp in
+   1989); `revoke` of a pass that expired over a day ago is refused as unknown instead of publishing a record that
+   lists nothing. `use` takes the renewal lock, so a renewal never writes over a bundle kept meanwhile. `add` through
+   an issuer says which issuer and owner key the device will trust.
+
 ## 0.8.0 (2026-12-01)
 
 1. `logout` revokes the passes this machine got from the issuer (`POST /revoke`, a user's own), then deletes them and

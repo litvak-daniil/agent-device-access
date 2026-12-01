@@ -214,8 +214,8 @@ func TestMFAEnrollVerifiesOneCodeAndKeepsTheAAL2Session(t *testing.T) {
 	if err := writeJSON(store, issuerSessionAccount, session); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("approve"); code != 0 {
-		t.Fatalf("approve after the session expired: exit %d %s", code, stderr)
+	if code, _, stderr := runMain("member", "list"); code != 0 {
+		t.Fatalf("member list after the session expired: exit %d %s", code, stderr)
 	}
 	if session := storedSession(t, store); session.AccessToken != fakeJWT("access-2", "aal2") || session.RefreshToken != "refresh-2" {
 		t.Fatalf("the refreshed session %+v", session)

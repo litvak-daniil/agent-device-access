@@ -11,7 +11,11 @@ One Supabase project holds the owner key and issues passes by the owner's rules
    [`20261130120000_issuer_live_pass_cap.sql`](migrations/20261130120000_issuer_live_pass_cap.sql) (§3.9: at most 8
    live passes per user); [`20261201120000_issuer_lab_members.sql`](migrations/20261201120000_issuer_lab_members.sql)
    (§3.11: members from the command line, a rule of every device, members who add devices, removing a member or a
-   device).
+   device); [`20261201200000_issuer_rules_only.sql`](migrations/20261201200000_issuer_rules_only.sql) (§3.12: passes
+   only by rule, the approvals dropped; the grant checks the rule again; 16 places for revokes and 8 for member remove;
+   member remove in two steps; a narrowed rule revokes what it no longer covers; one node key per device, at most 64).
+   [`tests/issuer_rules_test.sql`](tests/issuer_rules_test.sql): the SQL functions' scenarios on a real Postgres
+   (pgTAP, `supabase test db`; CONTRIBUTING.md).
 2. [`config.toml`](config.toml): Auth (no public sign-up; Google on, the default of `device-access login`; GitHub off;
    email and password for users that have one; TOTP for the optional second factor; the CLI's login redirect) and the
    function `issuer` with `verify_jwt = true`.
@@ -24,7 +28,7 @@ One Supabase project holds the owner key and issues passes by the owner's rules
 ## The owner's one-time setup
 
 Run from the repository root with Supabase CLI 3.4 or later (`supabase --version`). Each `push`, `deploy` and `set`
-shows what it changes and asks before writing. The Mac's state is imported before the first member (step 8).
+shows what it changes and asks before writing. The Mac's state is imported before the first member (step 9).
 
 1. Create the project: <https://supabase.com/dashboard>, New project, free plan. Turn on a second factor for the
    Supabase account: whoever controls the project can sign any pass. In Project Settings, API Keys, check that a
@@ -107,14 +111,37 @@ shows what it changes and asks before writing. The Mac's state is imported befor
     from the owner's `known_devices`; `device-access add` registers each new one. A pass names only a registered
     device.
 
-One owner record lists at most 24 unexpired revoked passes. Users may fill it to 16; the last 8 are the owner's: a
-user's revoke beyond 16 is refused with 409 "the revocation list has no room left for users; ask the owner to revoke".
-A revoked pass stays listed until a day after it expires, so short passes (`--days 1`) keep the list short.
+One owner record lists at most 24 unexpired revoked passes. Every revoke that adds a pass (a user's own, `logout`, the
+owner's revoke of one pass, a narrowed `member add`) and the import stop at 16, with 409 "the owner record has no room
+for this revoke: ..."; the last 8 are for `member remove` only, so one member remove always has room for a member's 8
+live passes (design §3.12.3). A revoked pass stays listed until a day after it expires, so short passes
+(`--days 1`) keep the list short.
 
-The audit of every grant, refusal, pending request, approval, revocation, publication (with what each gateway served
-before and after), signed invite, device added or removed, member added or removed, and import is the table `audit`
-(Table Editor); the function logs one line per call (Edge Functions, issuer, Logs) with the caller's id and `aal`,
-without secrets, tokens, passes or emails.
+The audit of every grant, refusal, revocation, publication (with what each gateway served before and after), signed
+invite, device added or removed, member added or removed, and import is the table `audit` (Table Editor); the
+function logs one line per call (Edge Functions, issuer, Logs) with the caller's id and `aal`, without secrets, tokens,
+passes or emails. Nothing deletes `audit` or `passes` rows by itself: how long to keep them is the owner's
+([`docs/issuer.md`](../docs/issuer.md), "What the issuer keeps about a member" 6).
+
+### Updating a project of v0.8.0 to passes by rule only
+
+In this order, right after each other (the migration's header says why):
+
+1. Check that no two devices share a node key, or the migration stops on its unique index and applies nothing:
+   `select node_key, count(*) from public.devices group by 1 having count(*) > 1` in the SQL editor returns no row.
+2. `supabase db push --remote` applies `20261201200000_issuer_rules_only.sql`: it drops the table `requests` and the
+   approval functions, adds `via` and `email` to `passes` (filled from the audit's grant rows and from Auth), a unique
+   index on `devices.node_key`, and replaces the grant, revoke, import, member and device functions.
+3. `supabase functions deploy issuer`. Between steps 2 and 3 the function of v0.8.0 grants no pass (500: the grant it
+   calls is gone), answers `/requests`, `/approve` and member remove with 500, and takes a device refusal for done (add
+   no device in that minute); revoke, import and member add work. Nothing is granted wrongly.
+4. No secret and no Auth setting changes. Members may keep their CLI of v0.8.0 (a request outside the rule then exits 1
+   with the issuer's 403 instead of a request id); the new CLI also checks a pass before every order.
+
+Rollback: the function of v0.8.0 needs the old schema back first, in a new migration (the old functions' text is in
+`20261128215654_issuer.sql`, `20261130120000_issuer_live_pass_cap.sql` and `20261201120000_issuer_lab_members.sql`);
+then `supabase functions deploy issuer` from v0.8.0. Redeploying the old function alone leaves it failing as in step
+3. A pass granted in between keeps working either way.
 
 ### Updating a project of v0.4.0 to the member flow
 
@@ -145,9 +172,9 @@ A missing one answers every call with 500 `issuer misconfigured: <NAME> is not s
 
 1. `OWNER_SEED` (set by the owner): b64url without padding of the 32-byte Ed25519 owner seed, the same text as the
    Keychain item `owner-key`. Never logged or returned; whoever reads it can sign passes.
-2. `ISSUER_ADMINS` (set by the owner): comma-separated Auth user ids of the owner. They may call `/requests`,
-   `/approve`, `/import`, `/members`, `/member-add`, `/member-remove`, `/sign-invite`, `/devices` and `/device-remove`
-   for any device, name a `sub` in `/pass`, revoke any pass and fill the owner record to 24. An admin with a verified
+2. `ISSUER_ADMINS` (set by the owner): comma-separated Auth user ids of the owner. They may call `/import`,
+   `/members`, `/member-add`, `/member-remove`, `/sign-invite`, `/devices` and `/device-remove` for any device, name a
+   `sub` in `/pass` and revoke any pass. A bad entry is a 500 that names its place, not its text. An admin with a verified
    second factor does so only from a session that used it (`aal2`); at `aal1` he is then a user like any other.
 3. `PKARR_GATEWAYS` (set by the owner): comma-separated Pkarr gateway URLs. On revoke the issuer reads the owner
    record from every one (a verified record newer than its state is a 409; no answer from any is a 502), writes

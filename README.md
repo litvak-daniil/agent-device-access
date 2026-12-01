@@ -1,8 +1,10 @@
 # agent-device-access
 
 Run a command on a remote computer, as a person or an AI agent: `device-access exec <device> -- <command>`, with
-Linux, macOS or Windows on either side. No port to open and no server of ours: the device itself checks the sender's
-**pass**, a permission the owner signed (which devices, which kinds of order, until when).
+Linux, macOS or Windows on either side. No port to open, and commands and answers pass through no server anyone has
+to run or trust: they travel sealed over public relays, the device's address is on a public board, and the device
+itself checks the sender's **pass**, a permission the owner signed (which devices, which kinds of order, until when). The optional issuer is the owner's own Supabase project: it holds the
+owner key and hands out passes to signed-in members; without it the owner signs passes on their own computer.
 
 **New here? [How it works in 2 minutes](docs/how-it-works.md)**: who is who, one command end to end, what is stored where.
 
@@ -56,7 +58,8 @@ The owner added your email and sent you the sign-in link.
 `device-access devices` lists the devices you may use and whether each is online; `device-access info <device>` gives
 its OS, memory and free disk. `exec` runs the command as root in `/bin/sh` (as SYSTEM in `cmd.exe` on a Windows device). If
 the owner lets you add devices (the default), `device-access add <name>` works for you as in [Owner](#owner) 1. A
-pass outside your rule, the owner's approval, the renewal: [`docs/issuer.md`](docs/issuer.md).
+pass for an agent or narrower than your rule, what to ask the owner when your rule does not cover a device, the
+renewal: [`docs/issuer.md`](docs/issuer.md).
 
 ## Owner
 
@@ -110,7 +113,7 @@ signs the answer. It needs only outbound TCP 443 and DNS.
 
 1. [`docs/reference.md`](docs/reference.md): the quick start the tests run, every command, examples with their
    output, where everything lives, the known limits, what it has run on.
-2. [`docs/issuer.md`](docs/issuer.md): a group with an issuer (members, the sign-in link, passes by rule, approval,
+2. [`docs/issuer.md`](docs/issuer.md): a group with an issuer (members, the sign-in link, passes by rule only,
    renewal); [`supabase/README.md`](supabase/README.md): setting the issuer up.
 3. [`docs/release.md`](docs/release.md): the release build, and how to check a binary.
 4. [`ARCHITECTURE.md`](ARCHITECTURE.md): each path step by step with the code that does it;

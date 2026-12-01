@@ -62,7 +62,7 @@ func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
 	checkDispatch(t, []dispatchCase{{[]string{"bogus"}, 2, usageStart}, {[]string{"use"}, 2, usageStart}})
 
 	t.Setenv(issuerKeyEnv, "")
-	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"init", "now"}, {"login", "now"}, {"mfa"}, {"request"}, {"approve", "a", "b"}}
+	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"init", "now"}, {"login", "now"}, {"mfa"}, {"request"}, {"member", "a", "b"}}
 	for _, args := range commands {
 		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + noIssuerKeyErr}})
 	}
@@ -103,8 +103,10 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 		{[]string{"request", "bad/name"}, 1, "device-access: request works only in the issuer mode"},
 		{[]string{"request", "jetson-1", "--days", "0"}, 1, "device-access: request works only in the issuer mode"},
 		{[]string{"import", "now"}, 2, usageStart},
-		{[]string{"approve", "-x"}, 2, usageStart},
-		{[]string{"approve", "a", "b"}, 2, usageStart},
+		{[]string{"member", "remove", "-x"}, 2, usageStart},
+		{[]string{"member", "remove", "a", "b"}, 2, usageStart},
+		// approve is gone with the approvals (design §3.12.1): an unknown command now.
+		{[]string{"approve"}, 2, usageStart},
 	})
 }
 

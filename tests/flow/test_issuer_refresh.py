@@ -40,7 +40,7 @@ def fake_jwt(name: str, aal: str) -> str:
 
 class FakeProject:
     """Supabase Auth's refresh grant (supabase/auth internal/api/token_refresh.go: {refresh_token} in, the
-    AccessTokenResponse of internal/tokens/service.go out, at the session's level) and the issuer's GET /requests, for
+    AccessTokenResponse of internal/tokens/service.go out, at the session's level) and the issuer's GET /members, for
     the tokens it issued; every call that reached it is listed. A unit double: it proves the CLI's refresh and the
     transcript relay against the shapes read in those sources, not against Supabase. The real refresh is proven only by
     `-m issuer` (tests/flow/test_issuer.py i8_owner_login, which calls refresh_expired_session against the project)."""
@@ -72,10 +72,10 @@ class FakeProject:
             expires_at = int(time.time()) + 3600
             token = {"access_token": self.access_token, "token_type": "bearer", "expires_in": 3600}
             return 200, {**token, "expires_at": expires_at, "refresh_token": self.refresh_token, "user": user}
-        if method == "GET" and path == "/functions/v1/issuer/requests":
+        if method == "GET" and path == "/functions/v1/issuer/members":
             if headers.get("authorization") != f"Bearer {self.access_token}":
                 return 401, {"error": "the access token is not valid or has expired: log in again"}
-            return 200, {"requests": []}
+            return 200, {"members": []}
         return 404, {"error": f"no route {path}"}
 
 
@@ -127,7 +127,7 @@ def test_a_stored_session_made_to_look_expired_is_refreshed_once_through_the_rel
     assert refresh.refreshes == [RelayedCall("POST", REFRESH_PATH, 200)]
     assert refresh.session == f"aal2 of {ADMIN_ID}"
     assert refresh.renewed
-    assert project.calls == [f"POST {REFRESH_PATH}", "GET /functions/v1/issuer/requests"]
+    assert project.calls == [f"POST {REFRESH_PATH}", "GET /functions/v1/issuer/members"]
     written = "\n".join(scrub(line) for line in t.lines)
     assert written.count("grant_type=refresh_token") == 1
     for value in ("refresh-1", "refresh-2", fake_jwt("access-1", "aal2"), fake_jwt("access-2", "aal2"), ADMIN_EMAIL):

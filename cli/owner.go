@@ -26,7 +26,21 @@ const (
 	// expired by then, also with a clock a day behind.
 	revokedKeptAfterExpiry = day
 	pollEvery              = 5 * time.Second
+	// maxPassDays: the longest pass, in both modes and for a member's rule: the issuer's MAX_DAYS
+	// (supabase/functions/issuer/lib.ts). A local pass that ends further away would block `import`, which takes an
+	// exp at most 31 days ahead.
+	maxPassDays = 30
+	// revokeTakesEffect: what a revoke says once the owner record that lists the pass is published, in both modes.
+	revokeTakesEffect = "devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back"
 )
+
+// checkDays: --days is a whole number from 1 to maxPassDays.
+func checkDays(days int) error {
+	if days < 1 || days > maxPassDays {
+		return fmt.Errorf("--days %d is not a whole number from 1 to %d", days, maxPassDays)
+	}
+	return nil
+}
 
 // downloadURL: a scheme, a host and a path, nothing a shell would read differently inside single quotes.
 var (
@@ -127,21 +141,6 @@ func runImport(e *env, args []string) error {
 		return needIssuer("import")
 	}
 	return importLedger(e.iss, e.store, e.out)
-}
-
-// runApprove reads `approve [<id>]`: no id lists the requests that wait.
-func runApprove(e *env, args []string) error {
-	if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
-		return errUsage
-	}
-	if e.iss == nil {
-		return needIssuer("approve")
-	}
-	id := ""
-	if len(args) == 1 {
-		id = args[0]
-	}
-	return approve(e.iss, id, e.out)
 }
 
 func runAdd(e *env, args []string) error {
@@ -280,6 +279,10 @@ func (o *owner) add(opts addOptions) error {
 	code, err := o.publishCode(opts.device, blob)
 	if err != nil {
 		return err
+	}
+	if o.iss != nil {
+		// The kept sign-in link makes every owner command go to its group's issuer: say which one this device will trust.
+		o.out.say("this device will trust the owner key %s of %s: a pass works on it only when that issuer signed it", wire.B64(ownerPub), o.iss.identityText())
 	}
 	osName := opts.os.name
 	which := ""
@@ -480,8 +483,11 @@ func (o *owner) pass(user string, devices, kinds []string, days int) (string, wi
 	if err := wire.CheckKinds(kinds); err != nil {
 		return "", wire.Token{}, err
 	}
-	if days < 1 || len(devices) == 0 {
-		return "", wire.Token{}, errors.New("give --devices and --days of at least 1")
+	if len(devices) == 0 {
+		return "", wire.Token{}, errors.New("give --devices")
+	}
+	if err := checkDays(days); err != nil {
+		return "", wire.Token{}, err
 	}
 	_, senderKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -535,13 +541,13 @@ func (o *owner) remove(device string) error {
 			from += " and " + o.known.path
 		}
 	}
-	o.out.say("removed %s from %s: no new pass names it. A pass granted before still names it and works on it until it expires (device-access revoke <jti> ends one sooner); the device keeps running until sudo device-access uninstall runs on it",
+	o.out.say("removed %s from %s: no new pass names it. A pass granted before still names it and works on it until it expires (device-access revoke <jti> ends one sooner); the device keeps running until sudo device-access uninstall runs on it. Added again, it has a new node key: a bundle made before (device-access pass) names the old one and no longer reaches it, so give new bundles; a member's device-access gets a new pass by itself",
 		device, from)
 	return nil
 }
 
 // devices lists the devices with their board records: in the issuer mode the ones the caller's rule covers as the
-// issuer holds them (GET /me; every one for the owner), in the local mode the ones enrolled on this machine.
+// issuer holds them (GET /me; every one for the owner, all_devices), in the local mode the ones enrolled on this machine.
 func (o *owner) devices() error {
 	if o.iss != nil {
 		return o.issuerDevices()
@@ -572,10 +578,14 @@ func (o *owner) issuerDevices() error {
 	if err != nil {
 		return err
 	}
-	if len(me.Registered) == 0 {
-		o.out.print(fmt.Sprintf("no device in the issuer %s that your rule covers", o.iss.base))
+	shown, whose := me.Registered, "that your rule covers"
+	if me.Admin && me.AllDevices != nil {
+		shown, whose = me.AllDevices, "(you are the owner: every device)" // the owner sees every device, rule or not
 	}
-	for _, device := range me.Registered {
+	if len(shown) == 0 {
+		o.out.print(fmt.Sprintf("no device in the issuer %s %s", o.iss.base, whose))
+	}
+	for _, device := range shown {
 		name, key := withoutControls(device.Name), withoutControls(device.NodeKey)
 		o.out.print(fmt.Sprintf("%s  node key %s  %s", name, key, deviceState(o.board, device.NodeKey)))
 	}

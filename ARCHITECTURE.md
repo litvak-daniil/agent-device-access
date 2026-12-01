@@ -25,8 +25,8 @@ a link names a file or a declaration that is not there. Contract sections are qu
 4. **Board**: two public Pkarr gateways in front of the Mainline DHT; signed records only. **Channel**: three public
    Nostr relays; signed events with encrypted content. Both are trusted for nothing (CONTRACT "Parties and keys" 4).
 5. **Issuer** (optional): one Supabase project; the owner seed as the function's secret `OWNER_SEED`, a rule per
-   member (the `rules` table is the list of members), the registered devices, the ledger of passes, the pending
-   requests, the revocations and the audit (`supabase/migrations`).
+   member (the `rules` table is the list of members), the registered devices, the ledger of passes, the revocations
+   and the audit (`supabase/migrations`).
 
 Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are derived from it
 ([`keys.Derive`](keys/keys.go); CONTRACT "Parties and keys" 5).
@@ -123,8 +123,15 @@ interface `ownerMode`.
    the email's local part as a unique `sub` (`issuer_member_add`). The member's Google sign-in under that email links
    to the user while sign-up is off ([`docs/issuer.md`](docs/issuer.md)).
    [`handlers.memberAddRoute`](supabase/functions/issuer/handlers.ts), [`lib.subBaseFromEmail`](supabase/functions/issuer/lib.ts).
-3. **`member remove`** deletes the rule and revokes the member's live passes in one owner record, published as a
-   revoke is. [`handlers.memberRemoveRoute`](supabase/functions/issuer/handlers.ts).
+3. **`member add` again** with a narrower rule writes it under the member's grant lock, then revokes the member's
+   live passes that the new rule does not cover, in one owner record published as a revoke is; the member's next
+   `info` or `exec` gets a pass by the new rule. [`handlers.revokeMemberPasses`](supabase/functions/issuer/handlers.ts).
+4. **`member remove`** deletes the rule and the devices the member added first, with no publication and no room
+   needed in the owner record, so no new pass is granted from then on (`issuer_member_remove`); then it revokes the
+   member's live passes into the 8 places of the owner record that only member remove fills
+   (`issuer_revoke_member`), and publishes. A member remove that did not publish publishes when run again. The
+   owner's own passes for the member's name are named in the answer, not revoked.
+   [`handlers.memberRemoveRoute`](supabase/functions/issuer/handlers.ts), [`cli.memberRemove`](cli/member.go).
 
 ## Get a pass from the issuer
 
@@ -134,47 +141,50 @@ interface `ownerMode`.
    kept as `issuer-session`. [`cli.runLogin`](cli/user.go), [`cli.issuerFromLink`](cli/signin_link.go),
    [`cli.login`](cli/login.go), [`cli.loginPassword`](cli/login.go), [`issuer.secondFactor`](cli/mfa.go),
    [`cli.keepLogin`](cli/login.go).
-2. **`exec jetson-1 -- uname -a` with no pass naming jetson-1.** For a logged-in user without a pass, or whose pass
-   from the issuer (one with its renewal item) does not name the device, `GET /me` gives the rule and the registered
-   devices it covers; a rule that does not cover the device stops the command with what to run. Otherwise this
-   machine's key asks `POST /pass` for every device the rule covers (`*` for a rule of every device), its kinds, one
-   day, under the renewal lock, looking again under it. A bundle is never replaced. [`cli.userFor`](cli/request.go),
-   [`cli.passByRule`](cli/request.go), [`issuer.me`](cli/member.go),
-   [`handlers.meRoute`](supabase/functions/issuer/handlers.ts).
-3. **`request jetson-1 --kinds info,exec --days 1 [--agent claude]`**, for what the rule does not cover. This
-   machine's key for that agent name is made once and kept, so an approved request and a renewal get a pass for the
-   same key. Only its public key is sent, in `POST /pass`, under the renewal lock. [`cli.request`](cli/request.go),
-   [`cli.requestKey`](cli/request.go), [`issuer.requestPass`](cli/issuer.go); design §3.3.
-4. **The issuer decides.** The access token must be a user of the project. A request for `*` names every registered
-   device (at most 64); every device named must be registered (404 otherwise). An owner naming `sub` gets the pass
-   `via: "owner"`; a request inside the user's rule (devices, or every device for a rule of `*`; kinds; at most
-   `max_days`) gets it `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; a request matching an approval the
-   owner gave (same key, devices, kinds, agent) gets it `via: "approval"`; any other is stored as pending and answered
-   202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused with a 409 that
-   says when the first of the user's live passes expires and that `logout` on another machine frees its passes (an
-   owner's pass is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
+2. **`exec jetson-1 -- uname -a` with no pass yet.** For a logged-in user without a pass, `GET /me` gives the rule
+   and the registered devices it covers; a rule that does not cover the device stops the command with the `member
+   add` to ask the owner for. Otherwise this machine's key asks `POST /pass` for every device the rule covers (`*`
+   for a rule of every device), its kinds, one day, under the renewal lock, looking again under it. A bundle is never
+   replaced. [`cli.userFor`](cli/request.go), [`cli.firstPass`](cli/request.go), [`cli.coverErr`](cli/request.go),
+   [`issuer.me`](cli/member.go), [`handlers.meRoute`](supabase/functions/issuer/handlers.ts).
+3. **`request jetson-1 --kinds info --days 1 [--agent claude]`**, a pass by the rule now, for an agent name of its
+   own or narrower than the rule. This machine's key for that agent name is made once and kept, so a renewal gets a
+   pass for the same key. Only its public key is sent, in `POST /pass`, under the renewal lock. Outside the rule the
+   issuer refuses it (403) with the `member add` that would widen the rule; nothing waits.
+   [`cli.request`](cli/request.go), [`cli.requestKey`](cli/request.go), [`issuer.requestPass`](cli/issuer.go);
+   design §3.12.
+4. **The issuer decides.** The access token must be a user of the project. An owner naming `sub` gets the pass
+   `via: "owner"`, for named devices or `*` (every registered device, at most 64). Anyone else needs a rule (403
+   otherwise); a request outside it (a device it does not name, registered or not, a kind, more days than `max_days`)
+   is a 403 naming the `member add` that would widen it; `*` is every registered device the rule covers. The grant
+   signs the pass and records it with its audit row, `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; the
+   database reads the rule again under the user's lock (409 when it changed meanwhile) and refuses a user's ninth live
+   pass not granted via owner with a 409 that says when the first of them expires and that `logout` on another
+   machine frees its passes. [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
    [`handlers.passRoute`](supabase/functions/issuer/handlers.ts),
-   [`handlers.allHosts`](supabase/functions/issuer/handlers.ts),
+   [`handlers.outsideRule`](supabase/functions/issuer/handlers.ts),
+   [`handlers.ruleHosts`](supabase/functions/issuer/handlers.ts),
    [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
-   [`handlers.insideRule`](supabase/functions/issuer/handlers.ts),
-   [`handlers.approves`](supabase/functions/issuer/handlers.ts),
    [`handlers.grant`](supabase/functions/issuer/handlers.ts).
-5. **Approval.** On 202 `request` prints the request id and exits 1; the owner lists and approves with `approve`, and
-   the user sends the same `request` again. [`cli.approve`](cli/request.go),
-   [`handlers.approveRoute`](supabase/functions/issuer/handlers.ts).
-6. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. Its jti and exp
-   go to `issuer-passes` first, then the item `renewal:<name>` (its renewal off unless `via` is `rule` or absent), then
-   the pass as `sender:<name>`, the default user. [`cli.issuedIdentity`](cli/issuer.go),
-   [`cli.recordIssued`](cli/logout.go), [`cli.grantedRenewal`](cli/renewal.go), [`cli.keep`](cli/user.go); CONTRACT
-   "Senders" 2.
-7. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
-   due, unless a renewal failed less than an hour ago and the pass is still valid. The command takes
-   `renewal.lock` (flock(2), LockFileEx on Windows; 5 s, longer when the pass has run out), looks again, sends the
-   same request on the same key, and stores the new pass; the old one stays valid until its expiry. A 202 turns
-   renewal off; a failure leaves a valid pass in use with one stderr line, and stops a run-out one naming `login` and
-   the same `request`.
-   [`cli.renewIfDue`](cli/renewal.go), [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go),
-   [`cli.renew`](cli/renewal.go), [`cli.failed`](cli/renewal.go); [`docs/issuer.md`](docs/issuer.md), "Renewal".
+5. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. Its jti and exp
+   go to `issuer-passes` first, then the item `renewal:<name>` (what it was asked for), then the pass as
+   `sender:<name>`; `request` and the first pass make it the default user. [`cli.getPass`](cli/request.go),
+   [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go), [`cli.newRenewal`](cli/renewal.go);
+   CONTRACT "Senders" 2.
+6. **Before every order: checked, and renewed by the rule.** Before every `info` and `exec` with a pass that has a
+   renewal item, `GET /me` (at most 20 s) says whether the pass is still live and which node key the issuer holds for
+   the device. A pass the issuer no longer lists (revoked: a narrowed rule, member remove, logout), one that does not
+   name the device, one that names an old node key (the device was paired again), or one that ran out is replaced
+   before the order; one past half its life is replaced unless a renewal failed less than an hour ago. The new pass is
+   what the old one was asked for, cut to the rule of the moment (devices it covers, kinds it allows, at most
+   `max_days`), on the same key, under `renewal.lock` (flock(2), LockFileEx on Windows), looking again under it; the
+   old one stays valid until its expiry unless revoked. When the issuer cannot be asked, a valid pass carries the order
+   with one stderr line; one that cannot carry it stops the command naming why.
+   [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
+   [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go);
+   [`docs/issuer.md`](docs/issuer.md), "Renewal".
+7. **`use`** keeps a bundle under the same lock, so a renewal never writes over a bundle kept meanwhile.
+   [`cli.use`](cli/user.go).
 8. **`logout`.** Under the renewal lock, every live pass this machine got from the issuer (`issuer-passes`, and a
    `sender:<name>` whose renewal item names its key) is revoked with `POST /revoke`, as a user revokes their own, so
    its place under the cap is free at once; then those passes' items and `issuer-session` are deleted, also after a
@@ -193,7 +203,7 @@ interface `ownerMode`.
    the default user. The pass's `sub` must be the user's name and its `sender_key` the seed's public key, or nothing
    is sent. [`cli.userFor`](cli/request.go), [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go);
    CONTRACT "Senders" 2.
-3. **A pass by rule, or renew if due**, as above. [`cli.passByRule`](cli/request.go), [`cli.renewIfDue`](cli/renewal.go).
+3. **A pass by rule, checked and renewed**, as above. [`cli.firstPass`](cli/request.go), [`cli.checkedPass`](cli/renewal.go).
 4. **Find the device.** Its node key comes from the pass's `hosts` (a device not named there is an error). The
    newest device record whose signature checks is read from every gateway; one older than a timestamp seen before
    is refused as a rollback (`board-timestamps.json`). It gives the device's Nostr key, X25519 key and relays; a record
@@ -260,7 +270,8 @@ interface `ownerMode`.
 
 ## Revoke
 
-1. **Local mode.** `revoke <jti>` must name a pass in the ledger or one revoked before. The newest owner record on
+1. **Local mode.** `revoke <jti>` must name a pass in the ledger or one revoked before, that expired less than a day
+   ago (one that expired earlier is no longer listed, so it is refused as unknown). The newest owner record on
    the board is read first; one newer than this Mac's last is another writer's (the issuer), and the revoke stops
    before anything is stored. The jti is added, passes expired more than a day ago are dropped, `rev_seq` goes up,
    the record must fit one packet, the state is stored, published through every gateway and read back.
@@ -268,8 +279,9 @@ interface `ownerMode`.
    [`localMode.checkNoNewerOwnerRecord`](cli/owner_local.go), [`records.ParseOwner`](records/records.go);
    CONTRACT "Board" 5.2, "Senders" 5.
 2. **Issuer mode.** The same command sends `POST /revoke`: the owner revokes any pass, a user their own. The issuer
-   reads the board, refuses with 409 when a newer owner record is there, stores the next state (users fill it to 16
-   revoked passes, the owner to 24), publishes and reads back. `member remove` publishes the same way.
+   reads the board, refuses with 409 when a newer owner record is there, stores the next state (a revoke that adds a
+   pass stops at 16 listed, the owner's and a narrowed rule's too; the last 8 of the 24 are for `member remove`),
+   publishes and reads back. `member remove` and `member add` publish the same way.
    [`issuerMode.revoke`](cli/owner_issuer.go), [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts),
    [`handlers.checkBoard`](supabase/functions/issuer/handlers.ts),
    [`handlers.publishState`](supabase/functions/issuer/handlers.ts).

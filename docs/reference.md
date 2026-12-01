@@ -143,8 +143,8 @@ encrypted to their recipient (CONTRACT.md, "Parties and keys").
 
 ## Commands
 
-`device-access` with no command prints them all. Exit codes: 0 done, 1 an error or not done yet (`request` waiting for
-approval, `add` whose device has not joined), 2 a usage error; `exec` exits with the device's exit code, or 255.
+`device-access` with no command prints them all. Exit codes: 0 done, 1 an error or not done yet (`add` whose device
+has not joined), 2 a usage error; `exec` exits with the device's exit code, or 255.
 
 1. Owner: `init`; `add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds
    info,exec] [--relays ..] [--wait 10m]` (makes the owner key when there is none, local mode; the downloads are
@@ -153,10 +153,16 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
    `<URL>.sha256`, over https only; with an issuer a member who may add devices runs it too); `enroll <device>` (finish
    an `add` that stopped waiting); `remove <device>` (off the issuer's list and this machine's `known_devices`; the
    device keeps running until `sudo device-access uninstall` on it, and a pass granted before keeps working on it until
-   it expires); `pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by
-   `pass`); `devices` (the enrolled ones, or with an issuer the ones your rule covers as the issuer holds them).
-2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]`,
-   `member list`, `member remove <email>`, `link` (prints the sign-in link), `approve [<id>]`, `import`.
+   it expires; added again, the device has a new node key, so a bundle made before names the old one and no longer
+   reaches it: give new bundles, while a member's CLI gets a new pass by itself); `pass <user> --devices a,b [--kinds info,exec] [--days 7]` (`--days` 1 to 30); `revoke <jti>` (the
+   jti is printed by `pass`; a pass that expired over a day ago is no longer listed, so its revoke is refused);
+   `devices` (the enrolled ones, or with an issuer the ones your rule covers as the issuer holds them, every one for
+   the owner).
+2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]`
+   (`--days` 1 to 30; a narrower rule for a member revokes their live passes wider than it), `member list`,
+   `member remove <email>` (deletes the rule and the devices the member added, then revokes their live passes; names
+   your own passes for the member's name with their revoke command), `link` (prints the sign-in link), `import`.
+   There is no `approve`: a pass comes only from a member's rule, or from your `pass`.
 3. User: `use <bundle>|-` (`-` reads the pasted bundle from stdin: no process list, no shell history); `status`;
    `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept passes, `--sender <name>` or
    `DEVICE_ACCESS_SENDER` picks one. With an issuer: `login [<sign-in link>] [--provider google|github]` or
@@ -164,8 +170,10 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
    this machine got from the issuer, which frees their places under the cap of 8 live passes per user, then deletes
    them and the session here; at Supabase Auth the session stays valid until its tokens expire; a pass the issuer did
    not revoke is named with its expiry and logout exits 1); `mfa enroll`; `request <device>,..|'*'
-   [--kinds info] [--days 1] [--agent NAME]` (defaults `--kinds info --days 1`; the same agent name again replaces the
-   kept pass of that name). How a group uses them: [`issuer.md`](issuer.md). With a pass that grants `exec`:
+   [--kinds info] [--days 1] [--agent NAME]` (a pass by your rule now, for an agent name of its own or narrower than
+   the rule; defaults `--kinds info --days 1`, at most 30; the same agent name again replaces the kept pass of that
+   name; outside your rule it exits 1 with the `member add` that would widen it). How a group uses them:
+   [`issuer.md`](issuer.md). With a pass that grants `exec`:
    `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m]` (by default this binary's
    release, `v0.8.0`) and `rollback <device> [--wait 5m]` ("Updating and rolling back").
 4. Device, as root or Administrator: `join [<code>|<invite>|-] [--gateways ..]` (no argument: the code or the invite is read from stdin, asked for on a
@@ -293,9 +301,10 @@ device-access: got a pass of anna by your rule through the issuer: devices jetso
 Linux <the machine's own hostname> 5.15.148-tegra ... aarch64 GNU/Linux
 ```
 
-The pass renews itself at half its life; a device the rule covers but the pass does not name (added later) gets a new
-pass by the same rule on the first `exec` there. Outside the rule, `device-access request <device> --kinds exec` asks
-the owner, who runs `device-access approve <id>` ([`issuer.md`](issuer.md)).
+The pass renews itself at half its life, by the rule as it is then; before every order it is checked with the issuer,
+and a pass that was revoked, does not name the device (one added later) or names an old node key of it is replaced
+first by a pass by the same rule. Outside the rule nothing waits: ask the owner to widen it with the `member add` the
+refusal names ([`issuer.md`](issuer.md)).
 
 **Taking access away.** `pass` printed the jti; `status` shows it too. A device takes the revocation within 5 minutes.
 In the local mode (no issuer: the owner key on the owner's computer):
@@ -319,7 +328,7 @@ $ device-access status
 issuer https://<ref>.supabase.co (from the sign-in link in ~/.config/device-access/sign-in-link)
 member anna (anna@example.com): devices all; kinds info,exec; passes of up to 7 days; may add devices
 user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
-renews itself from 2026-12-02 01:10 UTC (half its life) with the same request to the issuer
+renews itself by your rule from 2026-12-02 01:10 UTC (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again
 jetson-1  online (record published 12m0s ago, node v0.8.0)
 $ device-access devices
 jetson-1  node key <node key>  online (record published 12m0s ago, node v0.8.0)

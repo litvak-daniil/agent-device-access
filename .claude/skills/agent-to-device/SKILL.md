@@ -93,6 +93,7 @@ a usage error exits 2.
 5. Exit 255 and `is not signed by`, `answers order ... of host`, `could not check the pass`, or `older than ... seen
    before`: the answer or the board record cannot be relied on. Stop and tell the owner; do not repeat a changing
    command.
-6. A stderr line `device-access: renewed the pass`, `... was not renewed` or `... does not renew itself` is about a
-   pass got with `request`, not about the device: the exit code is still the command's, so do not repeat the command
-   for it. When the pass ran out instead, the error says what to run or to ask the owner.
+6. A stderr line `device-access: got a pass of ... by your rule`, `... was not renewed` or `... was not checked with
+   the issuer` is about a pass from the issuer, not about the device: the exit code is still the command's, so do not
+   repeat the command for it. When the pass cannot carry the order instead (it ran out, or was revoked and no new one
+   came), or the rule does not cover the device, the error says what to run or what to ask the owner.

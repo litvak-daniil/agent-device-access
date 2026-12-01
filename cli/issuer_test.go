@@ -48,9 +48,6 @@ type (
 		Agent     *string  `json:"agent"`
 		Sub       *string  `json:"sub"`
 	}
-	contractApprove struct {
-		RequestID string `json:"request_id"`
-	}
 	contractRevoke struct {
 		Jti string `json:"jti"`
 	}
@@ -146,21 +143,18 @@ type fakeIssuer struct {
 	code          string // the auth code the pkce grant takes
 	challenge     string // the code challenge the browser took to /authorize
 	calls         []string
-	grantAtOnce   bool // a user's POST /pass is inside the rule; else it waits until approved
+	grantAtOnce   bool // a user's POST /pass is inside the rule whatever f.rule says; else f.rule decides
 	passes        []contractPass
-	pendingReqs   map[string]contractPass
-	approved      map[string]contractPass
-	nextID        int
-	devices       map[string]string // registered with POST /devices (or by the test): name, node key
-	joinOnSign    bool              // a device joins under every invite the fake signs
-	joined        map[string]string // the node key of the device that joined under the invite of each name
+	granted       map[string]*grantedPass // every pass the fake signed, by jti: GET /me answers the live ones
+	devices       map[string]string       // registered with POST /devices (or by the test): name, node key
+	joinOnSign    bool                    // a device joins under every invite the fake signs
+	joined        map[string]string       // the node key of the device that joined under the invite of each name
 	invites       []wire.Invite
 	devicesStatus int      // when not 0, what POST /devices answers
 	revokeStatus  int      // what POST /revoke answers: 200, 502 (stored, not published) or 409 (the users' list is full)
 	revoked       []string // the jti of every POST /revoke, in the order they came
 	tamper        string   // "invite": sign another invite seed; "jti": name another jti; "sender": sign for another key;
-	// "escapes": terminal escapes in the request ids, created_at and the answer's jti, and an owner's pass put up for
-	// approval
+	// "escapes": terminal escapes in the answer's jti and in the refusal of a request outside the rule
 
 	aal        string // the level of every session the fake issues: aal1 until a factor is verified
 	password   string // the password the password grant takes; "" takes none
@@ -177,10 +171,8 @@ type fakeIssuer struct {
 	renamedSub string        // when set, the rule's sub in a user's pass instead of "anna" (the owner renamed the rule)
 	passStatus int           // when not 0, what POST /pass answers, with the platform's {"message"}
 	duringPass func()        // when set, runs as a user's pass is granted, before the answer: another command meanwhile
-	// sendVia: a 200 of POST /pass says how the pass was granted ("via": rule, approval, owner), as an issuer deployed
-	// after that field does; false, the default, answers as one deployed before it.
-	sendVia  bool
-	otherVia string // when set with sendVia, the via of a user's granted pass instead: a value this CLI does not know
+	meStatus   int           // when not 0, what GET /me answers, with the platform's {"message"}
+	noLive     bool          // GET /me answers without "live", as a function deployed before it
 
 	// The member flow (design §3.11). admin: the caller is the owner (true unless a test plays a member); rule: the caller's
 	// rule, which grants a user's POST /pass inside it and which GET /me answers (nil: no rule).
@@ -189,7 +181,11 @@ type fakeIssuer struct {
 	members        map[string]contractMember // by email, POST /member-add
 	memberRequests []contractMember
 	liveOfMember   []string // the jtis POST /member-remove revokes
-	removed        []string // the devices POST /device-remove took off
+	// removeStatus and removeFields: what POST /member-remove answers instead of 200, and fields its answer adds.
+	removeStatus int
+	removeFields map[string]any
+	revokedByAdd []string // the jtis POST /member-add revokes: the member's live passes the new rule does not cover
+	removed      []string // the devices POST /device-remove took off
 	// withoutMemberRoutes: the function of v0.4.0, which answers 404 to the routes the member flow added.
 	withoutMemberRoutes bool
 }
@@ -209,7 +205,7 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	}
 	_, owner, _ := ed25519.GenerateKey(rand.Reader)
 	f := &fakeIssuer{
-		t: t, owner: owner, gateway: gateway, pendingReqs: map[string]contractPass{}, approved: map[string]contractPass{},
+		t: t, owner: owner, gateway: gateway, granted: map[string]*grantedPass{},
 		devices: map[string]string{}, joined: map[string]string{}, revokeStatus: http.StatusOK,
 		aal: "aal1", totpCode: testTOTPCode, challenges: map[string]string{}, admin: true, members: map[string]contractMember{},
 	}
@@ -270,26 +266,19 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]any{"owner_key": wire.B64(f.owner.Public().(ed25519.PublicKey))})
 	case "POST /pass":
 		f.pass(w, r)
-	case "GET /requests":
-		f.requests(w)
-	case "POST /approve":
-		var body contractApprove
-		if decode(f.t, w, r, &body) {
-			pass, ok := f.pendingReqs[body.RequestID]
-			if !ok {
-				reply(w, http.StatusNotFound, map[string]any{"error": "no pending request " + body.RequestID})
-				return
-			}
-			delete(f.pendingReqs, body.RequestID)
-			f.approved[body.RequestID] = pass
-			reply(w, http.StatusOK, map[string]any{"status": "approved"})
-		}
 	case "POST /revoke":
 		var body contractRevoke
 		if decode(f.t, w, r, &body) {
 			f.revoked = append(f.revoked, body.Jti)
-			if f.revokeStatus == http.StatusConflict { // handlers.ts USERS_FULL_TEXT: nothing was stored
-				reply(w, http.StatusConflict, map[string]any{"error": "the revocation list has no room left for users; ask the owner to revoke"})
+			if f.revokeStatus == http.StatusConflict { // handlers.ts revokeFullText: nothing was stored
+				reply(w, http.StatusConflict, map[string]any{"error": "the owner record has no room for this revoke: 17 revoked passes would be listed, over the 16 a revoke may list"})
+				return
+			}
+			if pass, ok := f.granted[body.Jti]; ok && f.revokeStatus != http.StatusNotFound {
+				pass.revoked = true
+			}
+			if f.revokeStatus == http.StatusNotFound {
+				reply(w, http.StatusNotFound, map[string]any{"error": body.Jti + " is not a pass this issuer granted or imported"})
 				return
 			}
 			results := []map[string]any{{"gateway": "https://pkarr.pubky.app", "status": 503, "detail": "unavailable"}}
@@ -489,8 +478,20 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// pass grants an admin's pass for its sub, a user's within the rule or with an approval of the same request, and puts
-// any other in the pending list (§3.3.2, §3.3.4).
+// grantedPass is a pass the fake signed: GET /me lists it as live until it is revoked or expires.
+type grantedPass struct {
+	exp     float64
+	revoked bool
+}
+
+// The refusals of handlers.ts passRoute that the CLI prints.
+const (
+	fakeNoRule      = "you have no rule in this group, so no pass: ask the owner to add you with device-access member add <your email>"
+	fakeOutsideRule = "outside your rule; a pass comes only from your rule, so ask the owner to widen it: device-access member add <your email>"
+)
+
+// pass grants an admin's pass for its sub and a user's inside the rule (§3.3.2, §3.12.1), and refuses any other with
+// the issuer's 403.
 func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	var body contractPass
 	if !decode(f.t, w, r, &body) {
@@ -505,25 +506,29 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.passStatus, map[string]any{"message": "the function is not available"})
 		return
 	}
-	if isAllDevices(body.Devices) { // every device registered now, by name
-		body.Devices = slices.Sorted(maps.Keys(f.devices))
+	if isAllDevices(body.Devices) { // every device registered now (that the rule covers), by name
+		body.Devices = nil
+		for _, name := range slices.Sorted(maps.Keys(f.devices)) {
+			if body.Sub != nil || f.rule == nil || f.rule.covers(name) {
+				body.Devices = append(body.Devices, name)
+			}
+		}
 	}
 	var sub, via string
 	switch {
-	case body.Sub != nil && f.tamper != "escapes":
+	case body.Sub != nil:
 		sub, via = *body.Sub, "owner"
-	case body.Sub == nil && (f.grantAtOnce || f.insideRule(body)):
+	case f.grantAtOnce || f.insideRule(body):
 		sub, via = f.userSub(body), "rule"
-	case body.Sub == nil && f.useApproval(body):
-		sub, via = f.userSub(body), "approval"
+	case f.rule == nil:
+		reply(w, http.StatusForbidden, map[string]any{"error": fakeNoRule})
+		return
 	default:
-		f.nextID++
-		id := fmt.Sprintf("req-%d", f.nextID)
+		refusal := "the device or kind asked: " + fakeOutsideRule
 		if f.tamper == "escapes" {
-			id += testEscape
+			refusal += testEscape
 		}
-		f.pendingReqs[id] = body
-		reply(w, http.StatusAccepted, map[string]any{"request_id": id, "status": "pending"})
+		reply(w, http.StatusForbidden, map[string]any{"error": refusal})
 		return
 	}
 	token := wire.Token{V: wire.Version, Typ: "token", Sub: sub, SenderKey: body.SenderKey, Kinds: body.Kinds,
@@ -555,17 +560,12 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	if f.duringPass != nil && body.Sub == nil {
 		f.duringPass()
 	}
-	answer := map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub}
-	if f.sendVia {
-		answer["via"] = via
-		if f.otherVia != "" && body.Sub == nil {
-			answer["via"] = f.otherVia
-		}
-	}
-	reply(w, http.StatusOK, answer)
+	f.granted[token.Jti] = &grantedPass{exp: token.Exp}
+	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub, "via": via})
 }
 
-// insideRule: the caller's rule covers every device and kind of the request, for at most its days.
+// insideRule: the caller's rule covers every device and kind of the request, for at most its days (handlers.ts
+// outsideRule finds none).
 func (f *fakeIssuer) insideRule(body contractPass) bool {
 	if f.rule == nil || body.Days > f.rule.MaxDays {
 		return false
@@ -592,15 +592,34 @@ func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
 	return true
 }
 
-// me is GET /me: the caller's rule and the registered devices it covers (every one for the owner).
+// me is GET /me: the caller's rule, the registered devices it covers, every device for the owner, and the live passes.
 func (f *fakeIssuer) me(w http.ResponseWriter) {
-	registered := []map[string]string{}
+	if f.meStatus != 0 {
+		reply(w, f.meStatus, map[string]any{"message": "the function is not available"})
+		return
+	}
+	registered, all := []map[string]string{}, []map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(f.devices)) {
-		if f.admin || (f.rule != nil && f.rule.covers(name)) {
-			registered = append(registered, map[string]string{"name": name, "node_key": f.devices[name]})
+		device := map[string]string{"name": name, "node_key": f.devices[name]}
+		all = append(all, device)
+		if f.rule != nil && f.rule.covers(name) {
+			registered = append(registered, device)
 		}
 	}
-	reply(w, http.StatusOK, map[string]any{"email": testEmail, "admin": f.admin, "rule": f.rule, "registered": registered})
+	answer := map[string]any{"email": testEmail, "admin": f.admin, "rule": f.rule, "registered": registered}
+	if f.admin {
+		answer["all_devices"] = all
+	}
+	if !f.noLive {
+		live := []string{}
+		for _, jti := range slices.Sorted(maps.Keys(f.granted)) {
+			if pass := f.granted[jti]; !pass.revoked && pass.exp > float64(time.Now().Unix()) {
+				live = append(live, jti)
+			}
+		}
+		answer["live"] = live
+	}
+	reply(w, http.StatusOK, answer)
 }
 
 // member is GET /members, POST /member-add and POST /member-remove, for the owner only.
@@ -635,9 +654,14 @@ func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string
 		if existed {
 			outcome = "updated"
 		}
-		reply(w, http.StatusOK, map[string]any{"email": body.Email, "user_id": fakeUUID(7), "user_created": !existed, "rule": outcome,
+		answer := map[string]any{"email": body.Email, "user_id": fakeUUID(7), "user_created": !existed, "rule": outcome,
 			"sub": strings.Split(body.Email, "@")[0], "devices": body.Devices, "kinds": body.Kinds, "max_days": body.MaxDays,
-			"may_add_devices": body.MayAddDevices})
+			"may_add_devices": body.MayAddDevices, "revoked": f.revokedByAdd}
+		if len(f.revokedByAdd) > 0 {
+			answer["rev_seq"], answer["timestamp_us"] = 5, int64(1795187811500248)
+			answer["results"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""}}
+		}
+		reply(w, http.StatusOK, answer)
 	case "/member-remove":
 		var body contractEmail
 		if !decode(f.t, w, r, &body) {
@@ -645,13 +669,19 @@ func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string
 		}
 		_, existed := f.members[body.Email]
 		delete(f.members, body.Email)
-		answer := map[string]any{"email": body.Email, "rule_deleted": existed, "revoked": f.liveOfMember}
+		answer := map[string]any{"email": body.Email, "rule_deleted": existed, "revoked": f.liveOfMember,
+			"devices_removed": []string{}, "owner_passes": []map[string]any{}}
+		maps.Copy(answer, f.removeFields)
 		if len(f.liveOfMember) > 0 {
 			answer["rev_seq"], answer["timestamp_us"] = 4, int64(1795187811500247)
 			answer["results"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""}}
 			answer["read_back"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "timestamp_us": int64(1795187811500247)}}
 		}
-		reply(w, http.StatusOK, answer)
+		status := http.StatusOK
+		if f.removeStatus != 0 {
+			status = f.removeStatus
+		}
+		reply(w, status, answer)
 	}
 }
 
@@ -665,36 +695,6 @@ func (f *fakeIssuer) userSub(body contractPass) string {
 		sub += "_" + *body.Agent
 	}
 	return sub
-}
-
-// useApproval uses up an approval of the same sender key, devices and kinds, for at most its days.
-func (f *fakeIssuer) useApproval(body contractPass) bool {
-	for id, approved := range f.approved {
-		if approved.SenderKey == body.SenderKey && slices.Equal(approved.Devices, body.Devices) && slices.Equal(approved.Kinds, body.Kinds) && body.Days <= approved.Days {
-			delete(f.approved, id)
-			return true
-		}
-	}
-	return false
-}
-
-func (f *fakeIssuer) requests(w http.ResponseWriter) {
-	ids := make([]string, 0, len(f.pendingReqs))
-	for id := range f.pendingReqs {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	rows := []map[string]any{}
-	for _, id := range ids {
-		pass := f.pendingReqs[id]
-		createdAt := testCreatedAt
-		if f.tamper == "escapes" {
-			createdAt += "\x1b[2J"
-		}
-		rows = append(rows, map[string]any{"id": id, "email": testEmail, "devices": pass.Devices, "kinds": pass.Kinds,
-			"days": pass.Days, "agent": pass.Agent, "created_at": createdAt})
-	}
-	reply(w, http.StatusOK, map[string]any{"requests": rows})
 }
 
 // signInvite checks what §3.3.6 lists and signs; with joinOnSign a device joins under the invite at once: its
@@ -906,12 +906,12 @@ func TestAnExpiredSessionIsRefreshedOnceBeforeTheCall(t *testing.T) {
 	}
 	f.with(func() { f.refresh = "refresh-1" })
 	for range 2 {
-		if code, _, stderr := runMain("approve"); code != 0 || !strings.Contains(stderr, "no request waits for approval") {
-			t.Fatalf("approve exit %d: %s", code, stderr)
+		if code, _, stderr := runMain("member", "list"); code != 0 || !strings.Contains(stderr, "no member yet") {
+			t.Fatalf("member list exit %d: %s", code, stderr)
 		}
 	}
 	f.with(func() {
-		want := []string{"POST /auth/v1/token?grant_type=refresh_token", "GET /functions/v1/issuer/requests", "GET /functions/v1/issuer/requests"}
+		want := []string{"POST /auth/v1/token?grant_type=refresh_token", "GET /functions/v1/issuer/members", "GET /functions/v1/issuer/members"}
 		if !slices.Equal(f.calls, want) {
 			t.Errorf("calls %v", f.calls)
 		}
@@ -924,7 +924,7 @@ func TestAnExpiredSessionIsRefreshedOnceBeforeTheCall(t *testing.T) {
 	if err := writeJSON(store, issuerSessionAccount, expired); err != nil {
 		t.Fatal(err)
 	}
-	code, _, stderr := runMain("approve")
+	code, _, stderr := runMain("member", "list")
 	if code != 1 || !strings.Contains(stderr, "the issuer session expired and its refresh failed (Supabase Auth answered 400 to the refresh_token grant: Invalid Refresh Token: Refresh Token Not Found (invalid_grant)): run device-access login") {
 		t.Fatalf("a refused refresh: exit %d %s", code, stderr)
 	}
@@ -935,45 +935,45 @@ func TestTheIssuerTokenStandsInForTheSession(t *testing.T) {
 	f, _ := newIssuerTest(t)
 	t.Setenv(issuerTokenEnv, "ci-token")
 	f.with(func() { f.access = "ci-token" })
-	if code, _, stderr := runMain("approve"); code != 0 {
-		t.Fatalf("approve exit %d: %s", code, stderr)
+	if code, _, stderr := runMain("member", "list"); code != 0 {
+		t.Fatalf("member list exit %d: %s", code, stderr)
 	}
 	f.with(func() {
-		if !slices.Equal(f.calls, []string{"GET /functions/v1/issuer/requests"}) {
+		if !slices.Equal(f.calls, []string{"GET /functions/v1/issuer/members"}) {
 			t.Errorf("calls %v", f.calls)
 		}
 	})
 }
 
-// TestARequestOutsideTheRuleWaitsForApprovalThenGetsThePassForTheSameKey is §3.1.3: 202, the owner lists and approves,
-// the same request again gets the pass for the key made on the first request, kept as `use` keeps a bundle.
-func TestARequestOutsideTheRuleWaitsForApprovalThenGetsThePassForTheSameKey(t *testing.T) {
+// TestARequestOutsideTheRuleIsRefusedAndNothingIsKept is §3.12.1: nothing waits on the owner; the issuer's 403 names
+// the member add that widens the rule, request exits 1 with it, and no pass or default user is kept. Inside the rule
+// the same request gets the pass for the key made on the first one.
+func TestARequestOutsideTheRuleIsRefusedAndNothingIsKept(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	nodeA, nodeB := randomKey(), randomKey()
-	f.with(func() { f.devices["jetson-1"], f.devices["pi-2"] = nodeA, nodeB })
+	f.with(func() {
+		f.devices["jetson-1"], f.devices["pi-2"] = nodeA, nodeB
+		f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"jetson-1"}, Kinds: []string{"info", "exec"}, MaxDays: 2}
+	})
 	args := []string{"request", "jetson-1,pi-2", "--kinds", "info,exec", "--days", "3", "--agent", "claude"}
 	code, stdout, stderr := runMain(args...)
-	if code != 1 || stdout != "req-1\n" || !strings.Contains(stderr, "device-access: waiting for the owner's approval: ask the owner to run device-access approve req-1, then run this request again") {
-		t.Fatalf("request exit %d: %q %s", code, stdout, stderr)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "the issuer answered 403 to POST /pass: the device or kind asked: "+fakeOutsideRule) {
+		t.Fatalf("request outside the rule: exit %d %q %s", code, stdout, stderr)
 	}
 	seed, found, err := store.Read(requestKeyAccount("claude"))
 	if err != nil || !found {
 		t.Fatalf("no request key for claude: %v", err)
 	}
-	if _, found, _ := store.Read(defaultSenderAccount); found {
-		t.Fatal("a pending request made a default user")
+	for _, account := range []string{defaultSenderAccount, senderAccount("anna_claude"), renewalAccount("anna_claude")} {
+		if _, found, _ := store.Read(account); found {
+			t.Fatalf("a refused request kept %s", account)
+		}
 	}
-	code, stdout, stderr = runMain("approve")
-	if want := "req-1  " + testEmail + "  devices jetson-1,pi-2  kinds info,exec  days 3  agent claude  since " + testCreatedAt + "\n"; code != 0 || stdout != want {
-		t.Fatalf("approve exit %d: %q %s", code, stdout, stderr)
-	}
-	if code, _, stderr := runMain("approve", "req-1"); code != 0 || !strings.Contains(stderr, "approved req-1") {
-		t.Fatalf("approve req-1 exit %d: %s", code, stderr)
-	}
+	f.with(func() { f.rule.Devices, f.rule.MaxDays = []string{"*"}, 3 }) // the owner widened the rule
 	code, stdout, stderr = runMain(args...)
 	if code != 0 || !strings.HasPrefix(stdout, "pass of anna_claude: jti ") || !strings.Contains(stderr, "it is the default user now") {
-		t.Fatalf("request again exit %d: %q %s", code, stdout, stderr)
+		t.Fatalf("request inside the widened rule: exit %d %q %s", code, stdout, stderr)
 	}
 	key, err := wire.Seed(seed)
 	if err != nil {
@@ -990,9 +990,8 @@ func TestARequestOutsideTheRuleWaitsForApprovalThenGetsThePassForTheSameKey(t *t
 		!slices.Equal(id.token.Hosts, []wire.HostEntry{{Name: "jetson-1", Key: nodeA}, {Name: "pi-2", Key: nodeB}}) {
 		t.Fatalf("the kept user %+v %v", id.token, err)
 	}
-	var token wire.Token
-	if err := wire.Open(f.owner.Public().(ed25519.PublicKey), id.pass, &token); err != nil || !strings.Contains(stdout, token.Jti) {
-		t.Fatalf("the kept pass is not the owner's: %v", err)
+	if code, _, stderr := runMain("request", "jetson-1", "--days", "31"); code != 1 || !strings.Contains(stderr, "--days 31 is not a whole number from 1 to 30") {
+		t.Fatalf("--days 31: exit %d %s", code, stderr)
 	}
 }
 
@@ -1123,6 +1122,11 @@ func TestIssuerModePassHasTheIssuerSignForTheNamedUser(t *testing.T) {
 	if code, _, stderr := runMain("pass", "bob", "--devices", "nope"); code != 1 || !strings.Contains(stderr, "the issuer answered 404 to POST /pass: unknown device nope") {
 		t.Fatalf("an unknown device: exit %d %s", code, stderr)
 	}
+	for _, days := range []string{"0", "31", "106752"} {
+		if code, _, stderr := runMain("pass", "bob", "--devices", "jetson-1", "--days", days); code != 1 || !strings.Contains(stderr, "--days "+days+" is not a whole number from 1 to 30") {
+			t.Fatalf("--days %s: exit %d %s", days, code, stderr)
+		}
+	}
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
@@ -1144,8 +1148,14 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 	if code, _, stderr := runMain("init"); code != 1 || !strings.Contains(stderr, "the owner key lives in the issuer") {
 		t.Fatalf("init exit %d: %s", code, stderr)
 	}
+	// A jti the issuer does not know is not this issuer's: the error says which issuer was asked (the kept link's).
+	f.with(func() { f.revokeStatus = http.StatusNotFound })
+	code, _, stderr = runMain("revoke", jti)
+	if code != 1 || !strings.Contains(stderr, "is not a pass this issuer granted or imported; that is the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER), which knows only the passes it granted or imported") {
+		t.Fatalf("revoke of an unknown jti: exit %d %s", code, stderr)
+	}
 	f.with(func() {
-		if !slices.Equal(f.calls, []string{"POST /functions/v1/issuer/revoke", "POST /functions/v1/issuer/revoke"}) {
+		if !slices.Equal(f.calls, []string{"POST /functions/v1/issuer/revoke", "POST /functions/v1/issuer/revoke", "POST /functions/v1/issuer/revoke"}) {
 			t.Errorf("calls %v", f.calls)
 		}
 	})
@@ -1153,38 +1163,27 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 }
 
 // TestAnIssuerErrorReachesTheTerminalWithoutItsEscapes: the error text of a 4xx answer is shown without its control
-// characters, so an OSC 52 sequence in it cannot write to the clipboard. The fake echoes the id it was asked for.
+// characters, so an OSC 52 sequence in it cannot write to the clipboard.
 func TestAnIssuerErrorReachesTheTerminalWithoutItsEscapes(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
-	code, _, stderr := runMain("approve", "req-9\x1b]52;c;aGVsbG8=\x07")
-	if code != 1 || !strings.Contains(stderr, "the issuer answered 404 to POST /approve: no pending request req-9]52;c;aGVsbG8=") ||
-		strings.ContainsAny(stderr, "\x1b\x07") {
-		t.Fatalf("approve exit %d: %q", code, stderr)
+	f.with(func() {
+		f.tamper, f.devices["jetson-1"] = "escapes", randomKey()
+		f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"pi-2"}, Kinds: []string{"info"}, MaxDays: 1}
+	})
+	code, _, stderr := runMain("request", "jetson-1")
+	if code != 1 || !strings.Contains(stderr, fakeOutsideRule+"]52;c;aGVsbG8=") || strings.ContainsAny(stderr, "\x1b\x07") {
+		t.Fatalf("request exit %d: %q", code, stderr)
 	}
 }
 
-// TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes: a request id (request, an owner's pass put up for approval),
-// the rows of approve's list and the jti an answer names are shown without their control characters.
+// TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes: the jti an answer names is shown without its control characters.
 func TestTheIssuersIDsReachTheTerminalWithoutTheirEscapes(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
-	f.with(func() { f.tamper, f.devices["jetson-1"] = "escapes", randomKey() })
 	shown := "]52;c;aGVsbG8="
-	code, stdout, stderr := runMain("request", "jetson-1")
-	if code != 1 || stdout != "req-1"+shown+"\n" || !strings.Contains(stderr, "device-access approve req-1"+shown+", then") || strings.ContainsAny(stdout+stderr, "\x1b\x07") {
-		t.Fatalf("a pending request: exit %d %q %q", code, stdout, stderr)
-	}
-	code, stdout, stderr = runMain("approve")
-	if want := "req-1" + shown + "  " + testEmail + "  devices jetson-1  kinds info  days 1  agent -  since " + testCreatedAt + "[2J\n"; code != 0 || stdout != want || strings.ContainsAny(stderr, "\x1b\x07") {
-		t.Fatalf("approve's list: exit %d %q %q", code, stdout, stderr)
-	}
-	code, _, stderr = runMain("pass", "bob", "--devices", "jetson-1")
-	if code != 1 || !strings.Contains(stderr, "the issuer put the pass of bob up for approval (request req-2"+shown+") instead of signing it") || strings.ContainsAny(stderr, "\x1b\x07") {
-		t.Fatalf("an owner's pass up for approval: exit %d %q", code, stderr)
-	}
-	f.with(func() { f.grantAtOnce = true })
-	code, _, stderr = runMain("request", "jetson-1")
+	f.with(func() { f.tamper, f.grantAtOnce, f.devices["jetson-1"] = "escapes", true, randomKey() })
+	code, _, stderr := runMain("request", "jetson-1")
 	if code != 1 || !regexp.MustCompile(`the issuer's answer names the pass [0-9a-f]{32}`+regexp.QuoteMeta(shown)+`, but the pass it holds is [0-9a-f]{32}`).MatchString(stderr) || strings.ContainsAny(stderr, "\x1b\x07") {
 		t.Fatalf("an answer naming another jti: exit %d %q", code, stderr)
 	}
@@ -1224,11 +1223,11 @@ func TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin(t *testing.T) {
 	}
 	t.Setenv(issuerKeyEnv, testAPIKey)
 	t.Setenv(issuerEnv, "http://issuer.example.com")
-	if code, _, stderr := runMain("approve"); code != 1 || !strings.Contains(stderr, "is not the project URL") {
+	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "is not the project URL") {
 		t.Fatalf("an http:// issuer off the loopback: exit %d %s", code, stderr)
 	}
 	t.Setenv(issuerEnv, f.url)
-	if code, _, stderr := runMain("approve"); code != 1 || !strings.Contains(stderr, "not logged in to the issuer") {
+	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "not logged in to the issuer") {
 		t.Fatalf("no session: exit %d %s", code, stderr)
 	}
 	f.with(func() {
@@ -1271,7 +1270,33 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if err != nil || state.RevSeq != 1 || state.Revoked[id.token.Jti] != id.token.Exp {
 		t.Fatalf("revocations %+v %v", state, err)
 	}
-	for _, args := range [][]string{{"login"}, {"login", "--password"}, {"mfa", "enroll"}, {"import"}, {"request", "jetson-1"}, {"approve"}} {
+	// Finding 2: --days is 1 to 30 in the local mode too, checked before anything is signed; 30 days is an exp 30 days
+	// ahead, in seconds (a time.Duration of 106752 days and more overflowed to an exp in 1989).
+	for _, days := range []string{"0", "31", "106752"} {
+		if code, _, stderr := runMain("pass", "alice", "--devices", "jetson-1", "--days", days); code != 1 || !strings.Contains(stderr, "--days "+days+" is not a whole number from 1 to 30") {
+			t.Fatalf("pass --days %s exit %d: %s", days, code, stderr)
+		}
+	}
+	code, stdout, stderr = runMain("pass", "alice", "--devices", "jetson-1", "--days", "30")
+	month, err := identityFromBundle(stdout, "stdout")
+	if want := float64(time.Now().Add(30 * day).Unix()); code != 0 || err != nil || month.token.Exp < want-60 || month.token.Exp > want+60 {
+		t.Fatalf("pass --days 30 exit %d: %s; exp %v, want about %v (%v)", code, stderr, month.token.Exp, want, err)
+	}
+	// Finding 13: a pass that expired over a day ago is not listed any more: its revoke is refused as an unknown one,
+	// and nothing is stored or published.
+	old := strings.Repeat("0", 31) + "1"
+	ledger, _ := readJSON[map[string]float64](store, passesAccount)
+	ledger[old] = float64(time.Now().Add(-2 * day).Unix())
+	if err := writeJSON(store, passesAccount, ledger); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runMain("revoke", old); code != 1 || !strings.Contains(stderr, old+" is not a pass this owner granted, or it expired over a day ago") {
+		t.Fatalf("revoke of a pass expired two days ago: exit %d %s", code, stderr)
+	}
+	if after, _ := readJSON[revocations](store, revocationsAccount); after.RevSeq != 1 {
+		t.Fatalf("a refused revoke stored rev_seq %d", after.RevSeq)
+	}
+	for _, args := range [][]string{{"login"}, {"login", "--password"}, {"mfa", "enroll"}, {"import"}, {"request", "jetson-1"}, {"member", "list"}} {
 		command := args[0]
 		if command == "mfa" {
 			command = "mfa enroll"

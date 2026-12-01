@@ -35,20 +35,21 @@ owner (on the owner's computer: macOS, Linux or Windows):
                                         this machine's); it keeps running until uninstall runs on it, and a
                                         pass granted before keeps working on it until it expires
   pass <user> --devices a,b [--kinds info,exec] [--days 7]
-                                        print the user's bundle, a secret like an API key
+                                        print the user's bundle, a secret like an API key; --days 1 to 30
   revoke <jti>                          revoke a pass and publish the owner record
   devices                               the devices and their board records: the enrolled ones, or in issuer
                                         mode the ones your rule covers as the issuer holds them
-  approve [<id>]                        issuer mode: list the requests that wait for approval, or approve one
   import                                issuer mode, once, on the machine that held the owner key: send its passes
                                         and revocations (never the owner key) to the issuer, so that the issuer
                                         publishes above its owner record and can revoke its passes
   member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]
                                         issuer mode: make the person a member: their user (Google sign-in under
                                         that email) and their rule; by default every device, info and exec,
-                                        passes up to 7 days, and they may add devices
+                                        passes up to 7 days (1 to 30), and they may add devices; for a member
+                                        already added, a narrower rule revokes their live passes wider than it
   member list                           issuer mode: the members and their rules
-  member remove <email>                 issuer mode: delete the member's rule and revoke their live passes
+  member remove <email>                 issuer mode: delete the member's rule and the devices they added, then
+                                        revoke their live passes
   link                                  issuer mode: print the sign-in link to give the members
 user (a person or an agent, on macOS, Linux or Windows):
   use <bundle>|-                        keep a bundle in this machine's store as the default user; - reads stdin
@@ -83,11 +84,11 @@ user (a person or an agent, on macOS, Linux or Windows):
                                         and that session from the store (Supabase Auth ends the session only
                                         when its tokens expire); a kept sign-in link stays
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
-                                        issuer mode: ask for a pass for this machine's own key (one per
-                                        agent name, so the same name again replaces the kept pass); a pass
-                                        comes back and becomes the default user, or the request waits for the
-                                        owner's approval: its id on stdout, exit 1; then run it again. info
-                                        and exec send the same request again once half the pass's life is gone
+                                        issuer mode: get a pass by your rule now, for this machine's own key
+                                        (one per agent name: --agent gets <you>_<agent> a key and pass of its
+                                        own); it becomes the default user; outside your rule it is refused,
+                                        naming the member add that would widen the rule. info and exec get
+                                        a pass by your rule by themselves
 issuer mode, a group (without these and without a kept sign-in link: the local mode, the owner key on this machine):
   DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co, which wins over a kept sign-in
                                         link; the issuer holds the owner key: init refuses, and add, enroll,
@@ -132,7 +133,6 @@ var commands = map[string]command{
 	"pass":    {"owner", runPass},
 	"revoke":  {"owner", runRevoke},
 	"devices": {"owner", runDevices},
-	"approve": {"owner", runApprove},
 	"import":  {"owner", runImport},
 	"member":  {"owner", runMember},
 	"link":    {"owner", runLink},

@@ -38,10 +38,8 @@ type renewalItem struct {
 	Days      int      `json:"days"`
 	Agent     string   `json:"agent,omitempty"`
 	Granted   int64    `json:"granted"`
-	Via       string   `json:"via,omitempty"`
 	FailedAt  int64    `json:"failed_at,omitempty"`
 	Failure   string   `json:"failure,omitempty"`
-	Off       string   `json:"off,omitempty"`
 }
 
 func readRenewalItem(t *testing.T, store fileStore, name string) (renewalItem, bool) {
@@ -73,12 +71,17 @@ func writeRenewalItem(t *testing.T, store fileStore, name string, item renewalIt
 	}
 }
 
-// requestGranted runs `request` against the fake inside the rule, with the pass signed as if granted ago and the
-// stored grant time moved back as much: the store then looks as it would ago after a real grant. It returns the user
-// the pass was kept for.
+// requestGranted runs `request` against the fake inside the rule (every device, info and exec, 7 days, unless the
+// test set another), with the pass signed as if granted ago and the stored grant time moved back as much: the store
+// then looks as it would ago after a real grant. It returns the user the pass was kept for.
 func requestGranted(t *testing.T, f *fakeIssuer, store fileStore, ago time.Duration, args ...string) identity {
 	t.Helper()
-	f.with(func() { f.grantAtOnce, f.issuedAgo = true, ago })
+	f.with(func() {
+		f.grantAtOnce, f.issuedAgo = true, ago
+		if f.rule == nil {
+			f.rule = everyDevice()
+		}
+	})
 	code, stdout, stderr := runMain(append([]string{"request"}, args...)...)
 	f.with(func() { f.issuedAgo = 0 })
 	if code != 0 || !strings.HasPrefix(stdout, "pass of ") {
@@ -92,41 +95,8 @@ func requestGranted(t *testing.T, f *fakeIssuer, store fileStore, ago time.Durat
 	if !found {
 		t.Fatalf("request kept the pass of %s without the item renewal:%s", id.name, id.name)
 	}
-	if item.Jti != id.token.Jti || item.SenderKey != id.token.SenderKey || item.Granted < time.Now().Add(-time.Minute).Unix() || item.FailedAt != 0 || item.Failure != "" || item.Off != "" {
+	if item.Jti != id.token.Jti || item.SenderKey != id.token.SenderKey || item.Granted < time.Now().Add(-time.Minute).Unix() || item.FailedAt != 0 || item.Failure != "" {
 		t.Fatalf("the item request wrote: %+v for the pass %s", item, id.token.Jti)
-	}
-	item.Granted -= int64(ago / time.Second)
-	writeRenewalItem(t, store, id.name, item)
-	return id
-}
-
-// requestApproved runs `request` against the fake outside the rule (202), has the owner approve it, and runs the same
-// request again, which gets the pass from that approval, signed as if granted ago; the stored grant time moves back as
-// much. It returns the user the pass was kept for.
-func requestApproved(t *testing.T, f *fakeIssuer, store fileStore, ago time.Duration, args ...string) identity {
-	t.Helper()
-	f.with(func() { f.grantAtOnce = false })
-	request := append([]string{"request"}, args...)
-	code, requestID, stderr := runMain(request...)
-	if code != 1 || !strings.HasPrefix(requestID, "req-") {
-		t.Fatalf("request %v exit %d: %q %s", args, code, requestID, stderr)
-	}
-	if code, _, stderr := runMain("approve", strings.TrimSpace(requestID)); code != 0 {
-		t.Fatalf("approve %s exit %d: %s", requestID, code, stderr)
-	}
-	f.with(func() { f.issuedAgo = ago })
-	code, stdout, stderr := runMain(request...)
-	f.with(func() { f.issuedAgo = 0 })
-	if code != 0 || !strings.HasPrefix(stdout, "pass of ") {
-		t.Fatalf("request %v after the approval exit %d: %q %s", args, code, stdout, stderr)
-	}
-	id, err := loadIdentity(store, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	item, found := readRenewalItem(t, store, id.name)
-	if !found {
-		t.Fatalf("request kept the pass of %s without the item renewal:%s", id.name, id.name)
 	}
 	item.Granted -= int64(ago / time.Second)
 	writeRenewalItem(t, store, id.name, item)
@@ -346,7 +316,14 @@ func holdRenewalLock(t *testing.T) func() {
 	return release
 }
 
-// (1) A pass past half its life is renewed with the same request on the same key; the new pass is stored and the
+// renewedLine is the start of the stderr line of a pass got by the rule in place of another, for that reason.
+func renewedLine(name, why string) string {
+	return "device-access: got a pass of " + name + " by your rule through the issuer (" + why + "): "
+}
+
+const pastHalfLife = "the old one was past half its life"
+
+// (1) A pass past half its life is renewed with what it was asked for, by the rule, on the same key; the new pass is stored and the
 // order goes out with it; the old pass is not revoked; the default user stays.
 func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T) {
 	f, store := newIssuerTest(t)
@@ -362,7 +339,7 @@ func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T)
 		t.Fatal(err)
 	}
 	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" ||
-		!strings.Contains(stderr, "device-access: renewed the pass of anna_claude through the issuer; the new pass "+renewed.token.Jti+" is valid until "+passExpiry(renewed.token.Exp)) {
+		!strings.Contains(stderr, renewedLine("anna_claude", pastHalfLife)+"devices jetson-1, kinds info,exec, valid until "+passExpiry(renewed.token.Exp)) {
 		t.Fatalf("exec exit %d: %q %s", code, stdout, stderr)
 	}
 	if got := device.received(t); len(got) == 0 || slices.ContainsFunc(got, func(pass string) bool { return pass != renewed.pass }) {
@@ -378,7 +355,7 @@ func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T)
 	}
 	item, _ := readRenewalItem(t, store, "anna_claude")
 	if item.Jti != renewed.token.Jti || item.Granted < time.Now().Add(-time.Minute).Unix() || item.Agent != "claude" || item.Days != 1 ||
-		!slices.Equal(item.Devices, []string{"jetson-1"}) || !slices.Equal(item.Kinds, []string{"info", "exec"}) || item.FailedAt != 0 || item.Off != "" {
+		!slices.Equal(item.Devices, []string{"jetson-1"}) || !slices.Equal(item.Kinds, []string{"info", "exec"}) || item.FailedAt != 0 {
 		t.Fatalf("the item after the renewal: %+v", item)
 	}
 	if calls := issuerCalls(f); slices.Contains(calls, "POST /functions/v1/issuer/revoke") {
@@ -388,13 +365,14 @@ func TestAPassPastHalfItsLifeIsRenewedAndTheOrderCarriesTheNewPass(t *testing.T)
 		t.Fatalf("the default user is %q", name)
 	}
 	code, stdout, stderr = runMain("status")
-	if want := "renews itself from " + halfLifeText(item, renewed.token.Exp) + " (half its life) with the same request to the issuer\n"; code != 0 || !strings.Contains(stdout, want) {
+	if want := "renews itself by your rule from " + halfLifeText(item, renewed.token.Exp) + " (half its life); before each info or exec it is checked with the issuer"; code != 0 || !strings.Contains(stdout, want) {
 		t.Fatalf("status exit %d: %q %s, want the line %q", code, stdout, stderr, want)
 	}
 }
 
-// (2) A pass with more than half its life left: no call to the issuer, no store write, nothing new on stderr.
-func TestAFreshPassMakesNoCallToTheIssuer(t *testing.T) {
+// (2) A pass with more than half its life left, live and naming the device's key: one GET /me before each order, no
+// POST /pass, no store write, nothing on stderr.
+func TestAGoodPassIsCheckedWithTheIssuerAndNotRenewed(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
@@ -406,24 +384,24 @@ func TestAFreshPassMakesNoCallToTheIssuer(t *testing.T) {
 			t.Fatalf("info exit %d: %q %q", code, stdout, stderr)
 		}
 	}
-	if got := issuerCalls(f); !slices.Equal(got, calls) {
+	if got := issuerCalls(f); !slices.Equal(got[len(calls):], []string{"GET /functions/v1/issuer/me", "GET /functions/v1/issuer/me"}) {
 		t.Fatalf("the issuer was called: %v", got[len(calls):])
 	}
 	if itemFile(t, store, "renewal:anna") != itemBefore || itemFile(t, store, senderAccount("anna")) != passBefore {
-		t.Fatal("a command with a fresh pass wrote the store")
+		t.Fatal("a command with a good pass wrote the store")
 	}
 	if got := device.received(t); len(got) != 2 || got[0] != id.pass || got[1] != id.pass {
 		t.Fatalf("the device got %d orders", len(got))
 	}
 	item, _ := readRenewalItem(t, store, "anna")
-	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "renews itself from "+halfLifeText(item, id.token.Exp)+" (half its life)") {
+	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "renews itself by your rule from "+halfLifeText(item, id.token.Exp)+" (half its life)") {
 		t.Fatalf("status exit %d: %q", code, stdout)
 	}
 }
 
-// (3) The issuer cannot be reached and the pass is still valid: the order goes out with the old pass, one stderr line
-// names the failure, and no command asks the issuer again within the hour; after it, the next one does.
-func TestAnIssuerThatIsDownLeavesTheValidPassInUseAndIsAskedAgainOnlyAfterAnHour(t *testing.T) {
+// (3) The issuer cannot be reached and the pass is still valid: the order goes out with it, and one stderr line says it
+// was not checked; once the issuer is back, the next command renews it.
+func TestAnIssuerThatIsDownLeavesTheValidPassInUse(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
@@ -433,45 +411,69 @@ func TestAnIssuerThatIsDownLeavesTheValidPassInUseAndIsAskedAgainOnlyAfterAnHour
 	t.Setenv(issuerEnv, down)
 	code, stdout, stderr := runMain("info", "jetson-1")
 	if code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || strings.Count(stderr, "\n") != 1 ||
-		!strings.Contains(stderr, "device-access: the pass of anna was not renewed (") || !strings.Contains(stderr, refused) ||
-		!strings.Contains(stderr, "it stays valid until "+passExpiry(old.token.Exp)) {
+		!strings.Contains(stderr, "device-access: the pass of anna was not checked with the issuer (GET /me failed: ") || !strings.Contains(stderr, refused) ||
+		!strings.Contains(stderr, "the order goes with it as it is, valid until "+passExpiry(old.token.Exp)) {
 		t.Fatalf("info with the issuer down: exit %d %q %q", code, stdout, stderr)
 	}
+	t.Setenv(issuerEnv, f.url)
+	code, stdout, stderr = runMain("info", "jetson-1")
+	renewed, _ := loadIdentity(store, "anna")
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
+		t.Fatalf("info once the issuer is back: exit %d %q %q", code, stdout, stderr)
+	}
+	if got := device.received(t); len(got) != 2 || got[0] != old.pass || got[1] != renewed.pass {
+		t.Fatalf("the device got %d orders", len(got))
+	}
+}
+
+// (3b) The issuer answers GET /me but refuses the renewal of a good pass (here a 503 of POST /pass, as at the cap of live
+// passes): the order goes out with the old pass, one stderr line names the failure, and within the hour no command
+// asks for a new pass again (only GET /me); after it, the next one does.
+func TestARefusedRenewalOfAGoodPassIsAskedAgainOnlyAfterAnHour(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
+	f.with(func() { f.passStatus = http.StatusServiceUnavailable })
+	code, stdout, stderr := runMain("info", "jetson-1")
+	refused := "the issuer answered 503 to POST /pass: the function is not available"
+	if code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || strings.Count(stderr, "\n") != 1 ||
+		!strings.Contains(stderr, "device-access: the pass of anna was not renewed ("+refused+"); it stays valid until "+passExpiry(old.token.Exp)) {
+		t.Fatalf("info with the renewal refused: exit %d %q %q", code, stdout, stderr)
+	}
 	item, _ := readRenewalItem(t, store, "anna")
-	if item.Jti != old.token.Jti || item.FailedAt < time.Now().Add(-time.Minute).Unix() || !strings.Contains(item.Failure, refused) || item.Off != "" {
+	if item.Jti != old.token.Jti || item.FailedAt < time.Now().Add(-time.Minute).Unix() || item.Failure != refused {
 		t.Fatalf("the item after the failed renewal: %+v", item)
 	}
 	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "; the last try, at "+passExpiry(float64(item.FailedAt))+", failed: ") ||
 		!strings.Contains(stdout, "; the next try is after "+passExpiry(float64(item.FailedAt+3600))) {
 		t.Fatalf("status after the failure: exit %d %q", code, stdout)
 	}
-
-	t.Setenv(issuerEnv, f.url) // the issuer is back, but within the hour nobody asks it
-	calls, itemBefore := issuerCalls(f), itemFile(t, store, "renewal:anna")
+	f.with(func() { f.passStatus = 0 }) // the issuer would grant now, but within the hour nobody asks it
+	passes, itemBefore := len(passRequests(f)), itemFile(t, store, "renewal:anna")
 	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" {
 		t.Fatalf("exec within the hour: exit %d %q %q", code, stdout, stderr)
 	}
-	if got := issuerCalls(f); !slices.Equal(got, calls) || itemFile(t, store, "renewal:anna") != itemBefore {
-		t.Fatalf("within the hour after a failure the issuer was asked (%v) or the item written", got[len(calls):])
+	if len(passRequests(f)) != passes || itemFile(t, store, "renewal:anna") != itemBefore {
+		t.Fatal("within the hour after a failure a pass was asked for or the item written")
 	}
-	if got := device.received(t); len(got) != 2 || got[1] != old.pass {
-		t.Fatalf("the device got %d orders", len(got))
-	}
-
 	item.FailedAt -= 3601 // the hour has passed
 	writeRenewalItem(t, store, "anna", item)
 	code, stdout, stderr = runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
-	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "renewed the pass of anna") {
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
 		t.Fatalf("info an hour later: exit %d %q %q", code, stdout, stderr)
 	}
 	if item, _ := readRenewalItem(t, store, "anna"); item.FailedAt != 0 || item.Failure != "" {
 		t.Fatalf("the failure outlived the renewal: %+v", item)
 	}
+	if got := device.received(t); len(got) != 3 {
+		t.Fatalf("the device got %d orders", len(got))
+	}
 }
 
-// (4) The issuer cannot be reached and the pass has run out: an error that names the failure and the commands that
-// fix it, and no order goes out. A run-out pass is tried on every command: once the issuer is back, the next works.
+// (4) The issuer cannot be reached and the pass has run out: an error that names the failure and the fix, and no order
+// goes out. Once the issuer is back, the next command works.
 func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -483,66 +485,85 @@ func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) 
 	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}} {
 		code, stdout, stderr := runMain(args...)
 		wantCode := map[string]int{"info": 1, "exec": 255}[args[0]]
-		if code != wantCode || stdout != "" || !strings.Contains(stderr, "device-access: the pass of anna ran out at "+passExpiry(old.token.Exp)+" and was not renewed: ") ||
-			!strings.Contains(stderr, refused) || !strings.Contains(stderr, "run device-access login if the issuer session is gone, then device-access request jetson-1 --kinds info --days 1\n") {
+		if code != wantCode || stdout != "" || !strings.Contains(stderr, "device-access: the pass of anna ran out at "+passExpiry(old.token.Exp)+", and no new one came: GET /me failed: ") ||
+			!strings.Contains(stderr, refused) {
 			t.Fatalf("%v with a run-out pass and the issuer down: exit %d %q %q", args, code, stdout, stderr)
 		}
+	}
+	f.with(func() { f.passStatus = http.StatusServiceUnavailable })
+	t.Setenv(issuerEnv, f.url)
+	code, _, stderr := runMain("info", "jetson-1")
+	if code != 1 || !strings.Contains(stderr, "the pass of anna cannot carry this order (it ran out at "+passExpiry(old.token.Exp)+"), and the issuer gave no new one: the issuer answered 503 to POST /pass") ||
+		!strings.Contains(stderr, "; run device-access login if the issuer session is gone\n") {
+		t.Fatalf("info with a run-out pass and the renewal refused: exit %d %q", code, stderr)
 	}
 	if got := device.received(t); len(got) != 0 {
 		t.Fatalf("an order went out with a run-out pass: %d", len(got))
 	}
-	t.Setenv(issuerEnv, f.url)
+	f.with(func() { f.passStatus = 0 })
 	code, stdout, stderr := runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
-	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "renewed the pass of anna") {
-		t.Fatalf("info once the issuer is back: exit %d %q %q", code, stdout, stderr)
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
+		t.Fatalf("info once the issuer grants: exit %d %q %q", code, stdout, stderr)
 	}
 }
 
-// (5) A renewal that comes back "waits for the owner's approval" turns automatic renewal off: every command says what
-// to do, none asks the issuer again, so no second request is queued; a manual request granted at once turns it on.
-func TestARenewalThatWaitsForApprovalTurnsRenewalOffWithoutASecondRequest(t *testing.T) {
+// (5) Findings 5 and 6: the owner narrows the rule and the issuer revokes the passes wider than it. The next command sees
+// the pass is no longer live (GET /me) and, before the order, gets a pass by the new rule: the request the old pass
+// was got with, cut to what the rule covers now (one device, one kind, at most max_days), on the same key.
+func TestARevokedPassIsReplacedByAPassByTheNarrowedRule(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
-	// A two-day pass granted 25 h ago: past half its life, valid for 23 h more. Then the owner narrows the rule, so
-	// the same request is outside it.
-	old := requestGranted(t, f, store, 25*time.Hour, "jetson-1", "--days", "2")
-	f.with(func() { f.grantAtOnce = false })
-	off := "device-access: the pass of anna does not renew itself: its renewal waits for the owner's approval (request req-1): " +
-		"ask the owner to run device-access approve req-1, then run device-access request jetson-1 --kinds info --days 2\n"
-	for i := range 2 {
-		code, stdout, stderr := runMain("info", "jetson-1")
-		if code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != off {
-			t.Fatalf("info %d after the renewal waits: exit %d %q %q", i, code, stdout, stderr)
-		}
+	newFakeDevice(t, f, "pi-2")
+	old := requestGranted(t, f, store, time.Hour, "jetson-1,pi-2", "--kinds", "info,exec", "--days", "3")
+	f.with(func() {
+		f.grantAtOnce = false
+		f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"jetson-1"}, Kinds: []string{"info"}, MaxDays: 1}
+		f.granted[old.token.Jti].revoked = true // member add revoked it: wider than the new rule
+	})
+	code, stdout, stderr := runMain("info", "jetson-1")
+	fresh, _ := loadIdentity(store, "anna")
+	if code != 0 || fresh.token.Jti == old.token.Jti || stdout != "ran with pass "+fresh.token.Jti+"\n" ||
+		!strings.Contains(stderr, renewedLine("anna", "the issuer no longer lists it as live: it was revoked")+"devices jetson-1, kinds info, valid until ") {
+		t.Fatalf("info after the rule was narrowed: exit %d %q %q", code, stdout, stderr)
 	}
-	var pending int
-	f.with(func() { pending = len(f.pendingReqs) })
-	if passes := passRequests(f); len(passes) != 2 || pending != 1 {
-		t.Fatalf("POST /pass %d times, %d requests queued", len(passes), pending)
+	passes := passRequests(f)
+	last := passes[len(passes)-1]
+	if !slices.Equal(last.Devices, []string{"jetson-1"}) || !slices.Equal(last.Kinds, []string{"info"}) || last.Days != 1 || last.SenderKey != passes[0].SenderKey {
+		t.Fatalf("the pass asked by the narrowed rule: %+v", last)
 	}
-	if got := device.received(t); len(got) != 2 || got[0] != old.pass || got[1] != old.pass {
-		t.Fatalf("the device got %d orders", len(got))
+	if got := device.received(t); len(got) != 1 || got[0] != fresh.pass {
+		t.Fatalf("the device got %d orders, not with the new pass", len(got))
 	}
-	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "\ndoes not renew itself: its renewal waits for the owner's approval (request req-1)") {
-		t.Fatalf("status with renewal off: exit %d %q", code, stdout)
+	// A rule that no longer covers the device at all: the command stops and names the member add to ask for.
+	f.with(func() { f.rule.Devices, f.granted[fresh.token.Jti].revoked = []string{"pi-2"}, true })
+	code, _, stderr = runMain("exec", "jetson-1", "--", "true")
+	if code != execFailed || !strings.Contains(stderr, "the pass of anna cannot carry this order (the issuer no longer lists it as live: it was revoked), and the issuer gave no new one: your rule now covers none of the devices jetson-1") {
+		t.Fatalf("exec with a rule of other devices: exit %d %q", code, stderr)
 	}
+}
 
-	// A manual request granted at once turns renewal on again; when that pass, run out, meets the narrowed rule, the
-	// command stops and says what to do.
-	requestGranted(t, f, store, 49*time.Hour, "jetson-1", "--days", "2") // ran out an hour ago
-	f.with(func() { f.grantAtOnce = false })
-	offAgain := "the pass of anna ran out at "
-	for i := range 2 {
-		code, _, stderr := runMain("info", "jetson-1")
-		if code != 1 || !strings.Contains(stderr, offAgain) || !strings.Contains(stderr, " and does not renew itself: its renewal waits for the owner's approval (request req-2): ask the owner to run device-access approve req-2, then run device-access request jetson-1 --kinds info --days 2\n") {
-			t.Fatalf("info %d with a run-out pass whose renewal waits: exit %d %q", i, code, stderr)
-		}
+// (5b) Finding 3: the device was removed and added again, so it has a new node key under the same name. The pass names
+// the old key; GET /me names the new one; the next command gets a pass by the rule that names the new key and sends
+// the order to the device that runs now.
+func TestAPassForAPairedAgainDeviceIsReplacedBeforeTheOrder(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	before := newFakeDevice(t, f, "jetson-1")
+	old := requestGranted(t, f, store, time.Hour, "jetson-1")
+	after := newFakeDevice(t, f, "jetson-1") // paired again: the issuer holds its key now
+	code, stdout, stderr := runMain("info", "jetson-1")
+	fresh, _ := loadIdentity(store, "anna")
+	if code != 0 || fresh.token.Jti == old.token.Jti || stdout != "ran with pass "+fresh.token.Jti+"\n" || hostKey(fresh, "jetson-1") != after.key() ||
+		!strings.Contains(stderr, renewedLine("anna", "jetson-1 was paired again: the issuer holds another node key for it")) {
+		t.Fatalf("info after the device was paired again: exit %d %q %q", code, stdout, stderr)
 	}
-	f.with(func() { pending = len(f.pendingReqs) })
-	if passes := passRequests(f); len(passes) != 4 || pending != 2 {
-		t.Fatalf("POST /pass %d times, %d requests queued", len(passes), pending)
+	if got := after.received(t); len(got) != 1 || got[0] != fresh.pass {
+		t.Fatalf("the device that runs now got %d orders", len(got))
+	}
+	if got := before.received(t); len(got) != 0 {
+		t.Fatalf("the old node key got %d orders", len(got))
 	}
 }
 
@@ -573,7 +594,7 @@ func TestTwoCommandsAtHalfLifeAskTheIssuerOnce(t *testing.T) {
 		if r.code != 0 {
 			t.Fatalf("info exit %d: %q %q", r.code, r.stdout, r.stderr)
 		}
-		renewedLines += strings.Count(r.stderr, "renewed the pass of anna")
+		renewedLines += strings.Count(r.stderr, renewedLine("anna", pastHalfLife))
 	}
 	renewed, _ := loadIdentity(store, "anna")
 	if passes := passRequests(f); len(passes) != 2 || renewedLines != 1 || renewed.token.Jti == old.token.Jti {
@@ -606,7 +627,7 @@ func TestTwoCommandsWithARunOutPassTryTheFailingIssuerOnce(t *testing.T) {
 	time.Sleep(time.Second)
 	release()
 	for range 2 {
-		if stderr := <-results; !strings.Contains(stderr, "ran out at ") || !strings.Contains(stderr, "the issuer answered 503 to POST /pass: the function is not available") {
+		if stderr := <-results; !strings.Contains(stderr, "it ran out at ") || !strings.Contains(stderr, "the issuer answered 503 to POST /pass: the function is not available") {
 			t.Fatalf("info with a run-out pass and the issuer failing: %q", stderr)
 		}
 	}
@@ -647,22 +668,26 @@ func TestARequestTakesTheRenewalLockBeforeItAsks(t *testing.T) {
 	}
 }
 
-// (6b) A command that cannot get the lock within a few seconds goes on with its still-valid pass and asks nothing.
+// (6b) A command that cannot get the lock within a few seconds goes on with its still-valid pass and asks for no pass;
+// a command whose pass cannot carry the order waits longer, and says to run it again (finding 13).
 func TestACommandThatCannotTakeTheLockGoesOnWithTheValidPass(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
 	holdRenewalLock(t)
-	calls := issuerCalls(f)
+	passes := len(passRequests(f))
 	started := time.Now()
 	code, stdout, stderr := runMain("info", "jetson-1")
 	// It waited for the lock (so it found the pass due) and gave up after about 5 s.
 	if took := time.Since(started); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" || took < 5*time.Second || took > 20*time.Second {
 		t.Fatalf("info with the lock held: exit %d %q %q after %v", code, stdout, stderr, took)
 	}
-	if got := issuerCalls(f); !slices.Equal(got, calls) {
-		t.Fatalf("the issuer was asked: %v", got[len(calls):])
+	if len(passRequests(f)) != passes {
+		t.Fatal("a pass was asked for without the lock")
+	}
+	if _, err := lockRenewal(100 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "for 100ms: run this command again once that one is done") {
+		t.Fatalf("the lock-busy error: %v", err)
 	}
 }
 
@@ -741,7 +766,7 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
 	requestGranted(t, f, store, 13*time.Hour, "jetson-1", "--agent", "claude")
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "renewed the pass") {
+	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, renewedLine("anna_claude", pastHalfLife)) {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	stored, _, _ := store.Read(senderAccount("anna_claude"))
@@ -789,14 +814,15 @@ func TestAHalfWrittenStoreStillRenews(t *testing.T) {
 	writeRenewalItem(t, store, "anna", item)
 	code, stdout, stderr := runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
-	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "renewed the pass of anna") {
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "device-access: got a pass of anna by your rule") {
 		t.Fatalf("info with a half-written store: exit %d %q %q", code, stdout, stderr)
 	}
 }
 
-// (8c) A pass kept with `use` while a renewal waits for the issuer stays: `use` takes no lock, so the renewal reads
-// sender:<name> again before it writes, and leaves a pass that changed meanwhile.
-func TestAPassKeptWithUseDuringARenewalIsNotOverwritten(t *testing.T) {
+// (8c) Finding 13: `use` takes the renewal lock, so a bundle kept while a renewal waits for the issuer is stored after
+// the renewal stored its pass, never under it: the renewal's order goes with the renewed pass, and the bundle is the
+// pass kept afterwards.
+func TestABundleKeptDuringARenewalIsStoredAfterIt(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
@@ -809,152 +835,73 @@ func TestAPassKeptWithUseDuringARenewalIsNotOverwritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	used := make(chan string, 1)
 	f.with(func() {
 		f.duringPass = func() {
-			if code, _, stderr := runMain("use", strings.TrimSpace(ownerBundle)); code != 0 {
-				t.Errorf("use while the renewal waits: exit %d %s", code, stderr)
-			}
+			go func() {
+				code, _, stderr := runMain("use", strings.TrimSpace(ownerBundle))
+				used <- fmt.Sprintf("exit %d: %s", code, stderr)
+			}()
+			time.Sleep(500 * time.Millisecond) // use waits for the lock the renewal holds
 		}
 	})
 	code, stdout, stderr := runMain("info", "jetson-1")
-	if code != 0 || stdout != "ran with pass "+byOwner.token.Jti+"\n" || strings.Contains(stderr, "renewed") {
+	renewed := strings.TrimPrefix(strings.TrimSpace(stdout), "ran with pass ")
+	if code != 0 || renewed == byOwner.token.Jti || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
 		t.Fatalf("info: exit %d %q %q", code, stdout, stderr)
 	}
+	if result := <-used; !strings.HasPrefix(result, "exit 0: ") {
+		t.Fatalf("use %s", result)
+	}
 	if kept, err := loadIdentity(store, "anna"); err != nil || kept.token.Jti != byOwner.token.Jti {
-		t.Fatalf("the renewal wrote over the pass kept with use: %v", err)
+		t.Fatalf("the pass kept after both is not the bundle's: %v", err)
 	}
-	if passes := passRequests(f); len(passes) != 3 || len(device.received(t)) != 1 {
-		t.Fatalf("POST /pass %d times", len(passes))
+	if got := device.received(t); len(got) != 1 {
+		t.Fatalf("the device got %d orders", len(got))
 	}
 }
 
-// (9) The issuer renews the pass under another name (the owner renamed the rule): the CLI does not keep a pass for a
-// user other than the one it renews, turns renewal off for this pass and says how to take the new name.
-func TestARenewalUnderAnotherNameTurnsRenewalOff(t *testing.T) {
+// (9) The issuer grants the fresh pass under another name (the owner removed the member and added them again, so the
+// rule's name changed): the pass is kept under its own name, becomes the default user, and the order goes with it.
+func TestARenewalUnderAnotherNameKeepsThePassUnderThatName(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
-	newFakeDevice(t, f, "jetson-1")
-	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
+	device := newFakeDevice(t, f, "jetson-1")
+	requestGranted(t, f, store, 13*time.Hour, "jetson-1")
 	f.with(func() { f.renamedSub = "ann" })
-	want := "device-access: the pass of anna does not renew itself: the issuer renewed it as the pass of ann (the owner renamed your rule): " +
-		"run device-access request jetson-1 --kinds info --days 1 to keep that one\n"
-	for i := range 2 {
-		if code, stdout, stderr := runMain("info", "jetson-1"); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != want {
-			t.Fatalf("info %d: exit %d %q %q", i, code, stdout, stderr)
-		}
+	code, stdout, stderr := runMain("info", "jetson-1")
+	renamed, err := loadIdentity(store, "")
+	if err != nil || code != 0 || renamed.name != "ann" || stdout != "ran with pass "+renamed.token.Jti+"\n" ||
+		!strings.Contains(stderr, renewedLine("ann", pastHalfLife+"; the issuer names you ann now, not anna")) {
+		t.Fatalf("info: exit %d %q %q (%v)", code, stdout, stderr, err)
 	}
-	if passes := passRequests(f); len(passes) != 2 {
-		t.Fatalf("POST /pass %d times", len(passes))
+	if item, found := readRenewalItem(t, store, "ann"); !found || item.Jti != renamed.token.Jti {
+		t.Fatalf("the item of ann: %+v", item)
 	}
-	if _, found, _ := store.Read(senderAccount("ann")); found {
-		t.Fatal("the pass of ann was kept")
+	if got := device.received(t); len(got) != 1 || got[0] != renamed.pass {
+		t.Fatalf("the device got %d orders", len(got))
 	}
 }
 
-// (10) An issuer that says how it granted the pass: "rule" renews at half its life, as an answer without "via" does,
-// and the item keeps the word.
-func TestAPassTheIssuerGrantedByRuleRenewsAtHalfLife(t *testing.T) {
+// (10) An item an earlier device-access wrote for a pass from the owner's approval ("via": "approval", "off" set) renews
+// by the rule like any other: approvals are gone, and the pass's rule is what counts now.
+func TestAnItemOfAPassFromAnApprovalRenewsByTheRule(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
-	f.with(func() { f.sendVia = true })
 	newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	if item, _ := readRenewalItem(t, store, "anna"); item.Via != "rule" {
-		t.Fatalf("the item request wrote: %+v", item)
+	item, _ := readRenewalItem(t, store, "anna")
+	legacy := map[string]any{"jti": item.Jti, "sender_key": item.SenderKey, "devices": item.Devices, "kinds": item.Kinds, "days": item.Days,
+		"granted": item.Granted, "via": "approval", "off": "it came from the owner's approval, so the issuer will not grant it again by rule"}
+	if err := writeJSON(store, renewalAccount("anna"), legacy); err != nil {
+		t.Fatal(err)
 	}
 	code, stdout, stderr := runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
-	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "renewed the pass of anna") {
-		t.Fatalf("info at half-life: exit %d %q %q", code, stdout, stderr)
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna", pastHalfLife)) {
+		t.Fatalf("info with an item of a pass from an approval: exit %d %q %q", code, stdout, stderr)
 	}
-	if passes := passRequests(f); len(passes) != 2 || passes[1].SenderKey != passes[0].SenderKey {
-		t.Fatalf("POST /pass %d times: %+v", len(passes), passes)
-	}
-	if item, _ := readRenewalItem(t, store, "anna"); item.Jti != renewed.token.Jti || item.Via != "rule" || item.Off != "" || item.FailedAt != 0 {
-		t.Fatalf("the item after the renewal: %+v", item)
-	}
-}
-
-// (11) A pass the issuer says it granted from the owner's approval is kept and used, and never renews itself: no
-// command asks the issuer for it, so no request is queued for the owner. info and exec say nothing about it while it
-// is valid, status says why, and once it has run out the command stops and names the request to run.
-func TestAPassGrantedFromAnApprovalIsUsedAndNeverAsksTheIssuer(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.sendVia = true })
-	device := newFakeDevice(t, f, "jetson-1")
-	// A two-day pass granted 25 h ago: past half its life, valid for 23 h more.
-	old := requestApproved(t, f, store, 25*time.Hour, "jetson-1", "--days", "2")
-	off := "it came from the owner's approval, so the issuer will not grant it again by rule: when it runs out, run " +
-		"device-access request jetson-1 --kinds info --days 2 again, or ask the owner for a rule that covers it"
-	if item, _ := readRenewalItem(t, store, "anna"); item.Jti != old.token.Jti || item.Via != "approval" || item.Off != off || item.FailedAt != 0 {
-		t.Fatalf("the item request wrote: %+v", item)
-	}
-	calls, itemBefore := issuerCalls(f), itemFile(t, store, "renewal:anna")
-	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}, {"info", "jetson-1"}} {
-		if code, stdout, stderr := runMain(args...); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" {
-			t.Fatalf("%v with a valid pass from an approval: exit %d %q %q", args, code, stdout, stderr)
-		}
-	}
-	var pending int
-	f.with(func() { pending = len(f.pendingReqs) })
-	if got := issuerCalls(f); !slices.Equal(got, calls) || pending != 0 {
-		t.Fatalf("the issuer was asked %v, %d requests queued", got[len(calls):], pending)
-	}
-	if itemFile(t, store, "renewal:anna") != itemBefore {
-		t.Fatal("a command wrote the item of a pass that does not renew itself")
-	}
-	if got := device.received(t); len(got) != 3 || slices.ContainsFunc(got, func(pass string) bool { return pass != old.pass }) {
-		t.Fatalf("the device got %d orders, not all with the pass from the approval", len(got))
-	}
-	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "\ndoes not renew itself: "+off+"\n") {
-		t.Fatalf("status of a pass from an approval: exit %d %q", code, stdout)
-	}
-
-	// The same request approved again and granted as if 49 h ago: the two-day pass ran out an hour ago.
-	ranOut := requestApproved(t, f, store, 49*time.Hour, "jetson-1", "--days", "2")
-	calls = issuerCalls(f)
-	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}} {
-		code, stdout, stderr := runMain(args...)
-		wantCode := map[string]int{"info": 1, "exec": 255}[args[0]]
-		want := "device-access: the pass of anna ran out at " + passExpiry(ranOut.token.Exp) + " and does not renew itself: " + off + "\n"
-		if code != wantCode || stdout != "" || stderr != want {
-			t.Fatalf("%v with a run-out pass from an approval: exit %d %q %q", args, code, stdout, stderr)
-		}
-	}
-	f.with(func() { pending = len(f.pendingReqs) })
-	if got := issuerCalls(f); !slices.Equal(got, calls) || pending != 0 {
-		t.Fatalf("the issuer was asked %v, %d requests queued", got[len(calls):], pending)
-	}
-	if got := device.received(t); len(got) != 3 {
-		t.Fatalf("an order went out with a run-out pass: %d orders", len(got))
-	}
-}
-
-// (12) A via this CLI does not know (an issuer newer than the CLI) is not taken for a rule: renewal is off from the
-// start, and every info and exec says so, with the issuer's word quoted.
-func TestAViaThisCLIDoesNotKnowTurnsRenewalOffFromTheStart(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.sendVia, f.otherVia, f.grantAtOnce, f.issuedAgo = true, "later\x1b[2J", true, 13*time.Hour })
-	newFakeDevice(t, f, "jetson-1")
-	if code, stdout, stderr := runMain("request", "jetson-1"); code != 0 || !strings.HasPrefix(stdout, "pass of anna") {
-		t.Fatalf("request exit %d: %q %s", code, stdout, stderr)
-	}
-	f.with(func() { f.issuedAgo = 0 })
-	old, err := loadIdentity(store, "anna")
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := issuerCalls(f)
-	want := `device-access: the pass of anna does not renew itself: the issuer granted it via "later\x1b[2J", which this ` +
-		"device-access does not know: when it runs out, run device-access request jetson-1 --kinds info --days 1 again\n"
-	for range 2 {
-		if code, stdout, stderr := runMain("info", "jetson-1"); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != want {
-			t.Fatalf("info: exit %d %q %q", code, stdout, stderr)
-		}
-	}
-	if got := issuerCalls(f); !slices.Equal(got, calls) {
-		t.Fatalf("the issuer was asked: %v", got[len(calls):])
+	if _, found := readRenewalItem(t, store, "anna"); !found { // read strictly: no via, no off left
+		t.Fatal("no item after the renewal")
 	}
 }

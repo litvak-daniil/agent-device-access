@@ -15,17 +15,17 @@ log in and request a pass that the issuer grants by the owner's rules.
 Goals:
 1. A user's private key is made on the user's machine and never leaves it; the pass the issuer returns is not a secret.
 2. The owner key never leaves the issuer; the owner's Mac does not need it.
-3. Rules per user (devices, kinds, max days); a request inside the rule is granted at once, any other request waits
-   for the owner's approval.
+3. Rules per user (devices, kinds, max days); a request inside the rule is granted at once. (Until §3.12 any other
+   request waited for the owner's approval; since §3.12 it is refused, naming the rule that would cover it.)
 4. Revocation by the owner (any pass) or by the user (own passes) publishes the owner record from the issuer.
-5. Every grant, refusal, approval and revocation is in an audit table.
+5. Every grant, refusal and revocation is in an audit table.
 6. Nothing to run: free Supabase plan; the issuer is needed only to issue and revoke, never on the order path.
 7. The real Jetson moves without any change on the device: the existing owner key and owner-record state are
    imported into the issuer.
 
 Non-goals (could be goals, deliberately out):
 1. Hardware-bound user keys (Secure Enclave is P-256 only; TPM later). Keys live in the user's store as today.
-2. A web UI: the owner edits rules and reads the audit in the Supabase dashboard; approval is a CLI command.
+2. A web UI: the owner edits rules from the CLI (`member add`, §3.11) and reads the audit in the Supabase dashboard.
 3. Delegation chains (root key over an issuer key): needs a contract change.
 4. Keeping the project awake on the free plan: a paused project means no new passes or revocations until it is woken.
 
@@ -42,9 +42,8 @@ After:
 2. A user: `device-access login` (browser, GitHub or Google, OAuth PKCE), then `device-access request jetson,pi-2
    --kinds info,exec --days 3 [--agent claude]`. The CLI makes the user's key on first use, sends only its public
    key, receives the pass and keeps key + pass in its store as the default user, exactly as `use` does.
-3. Inside the rule: the pass comes back at once. Otherwise: the request is stored as pending and the CLI says so; the
-   owner runs `device-access approve` (lists pending) and `device-access approve <id>`; the user runs the same
-   `request` again and gets the pass.
+3. Inside the rule: the pass comes back at once. Otherwise the issuer refuses it (403) and names the `member add` that
+   would widen the rule (§3.12; until then the request waited for `device-access approve <id>`).
 4. Orders: unchanged (`info`, `exec`).
 5. Revoke: `device-access revoke <jti>` (owner: any pass; user: own pass) → the issuer marks it, signs the next owner
    record and puts it through every gateway; devices fetch it within OWNER_RECORD_EVERY_S (300 s).
@@ -71,18 +70,18 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 2. `POST /pass` → body `{"sender_key", "devices": [..], "kinds": [..], "days": n, "agent"?: name, "sub"?: name}`.
    `sub` only from an admin (the owner's `pass`; rules are not applied). A user's `sub` is the rule's `sub`, or
    `<rule.sub>_<agent>`. 200 `{"pass", "jti", "exp", "sub", "via"}`, `via` being how the pass was granted, the word
-   the grant's audit row keeps (`issuer_grant`, `detail.via`): `rule`, `approval` or `owner` (added 2026-12-01, §3.10;
-   a CLI that does not know the field ignores it); 202 `{"request_id", "status": "pending"}`; 400 bad input; 404
-   unknown device.
-3. `GET /requests` (admin) → `{"requests": [{"id", "email", "devices", "kinds", "days", "agent", "created_at"}]}`.
-4. `POST /approve` (admin) `{"request_id"}` → `{"status": "approved"}`. The next `/pass` of that user with the same
-   sender key, the same devices and kinds and at most those days uses the approval up.
+   the grant's audit row keeps (`issuer_grant`, `detail.via`): `rule` or `owner` (`approval` before §3.12); 400 bad
+   input; 403 no rule, or a request outside the rule, with the `member add` that would widen it (§3.12.1); 404 unknown
+   device; 409 the cap of §3.9, or the rule changed while the pass was signed.
+3. `GET /requests` and 4. `POST /approve`: removed by §3.12 (404 "no route").
 5. `POST /revoke` `{"jti"}` → admin: any pass; user: own pass; an already revoked jti publishes the current record
-   again. 200 `{"rev_seq", "timestamp_us", "results": [{"gateway", "status", "detail"}]}` when at least one gateway
-   took it, else 502 with the same body (the state is stored; revoke again republishes).
+   again. 200 `{"rev_seq", "timestamp_us", "results": [{"gateway", "status", "detail"}], "read_back"}` when at least
+   one gateway took it, else 502 with the same body (the state is stored; revoke again republishes). `results` and
+   `read_back` go to an admin only (§3.12.7); a user's answer is `{"rev_seq", "timestamp_us"}` and the `error`.
 6. `POST /sign-invite` (admin) `{"invite": {..wire.Invite..}}` → `{"blob"}`; checked: `v` 3, `typ` invite,
    `owner_key` = the issuer's key, name pattern, `exp` within 7 days.
-7. `POST /devices` (admin) `{"name", "key"}` → `{"ok": true}` (upsert).
+7. `POST /devices` (admin) `{"name", "key"}` → `{"ok": true}` (upsert); 409 when another name holds the key or 64
+   devices are registered (§3.12.6).
 8. `POST /import` (admin, once, for an existing owner key) `{"rev_seq", "timestamp_us", "revoked": {"<jti>": exp}}`
    → sets the owner record state when it is newer and stores the revoked jtis.
 9. Added by §3.11: `GET /me` (any user), `GET /members`, `POST /member-add`, `POST /member-remove` (admin),
@@ -100,9 +99,9 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 1. `devices(name pk, node_key, updated_at)`.
 2. `rules(user_id pk → auth.users, sub unique ^[A-Za-z0-9-]{1,40}$, devices[] (names, or `{*}` since §3.11), kinds[],
    max_days 1..30, note, may_add_devices (§3.11))`; `devices` also has `added_by` (§3.11).
-3. `requests(id, user_id, sender_key, devices[], kinds[], days, agent, status pending|approved|used, created_at,
-   decided_at, decided_by)`; at most one pending request per user.
-4. `passes(jti pk, user_id, sub, sender_key, hosts jsonb, kinds[], exp, issued_at, revoked_at, revoked_by)`.
+3. `requests`: dropped by §3.12 (it held the requests outside a rule that waited for an approval).
+4. `passes(jti pk, user_id, sub, sender_key, hosts jsonb, kinds[], exp, issued_at, revoked_at, revoked_by)`; since
+   §3.12 also `via` (`owner`, `rule`, `approval` before §3.12) and `email` (the holder's, lowercase, at the grant).
 5. `owner_record(id = 1, rev_seq, timestamp_us)`.
 6. `audit(id, at, user_id, action, detail jsonb)`.
 7. `revoke_and_next(jti, by)`: one transaction: mark the pass revoked (if not yet), `rev_seq + 1`,
@@ -124,12 +123,14 @@ and URL: byte vectors in `supabase/functions/issuer/testdata/vectors.json`, made
 4. Two revokes at once: serialized by `revoke_and_next` (row lock on `owner_record`); each publishes a newer
    timestamp; a node keeps the newest.
 
-### 3.8 Changes after the first review (binding; report `.worktrees/agent-device-access-issuer-review.md`, outside the repo)
+### 3.8 Changes after the first review (binding)
 
-1. Owner-record capacity (finding 1). One owner record lists at most 24 unexpired revoked jtis. 8 of them are kept for
-   the owner: a revoke by a non-admin is refused with 409 "the revocation list has no room left for users; ask the
-   owner to revoke" when the list would exceed 16; an admin revoke may fill it to 24. `/import` counts against the same
-   24. Nothing that is listed is ever dropped before its expiry plus one day.
+The first review's findings and what binds the issuer since, each point below with the finding it closes.
+
+1. Owner-record capacity (finding 1). One owner record lists at most 24 unexpired revoked jtis. Nothing that is listed
+   is ever dropped before its expiry plus one day. Until §3.12: 8 of them were kept for the owner (a non-admin's
+   revoke stopped at 16, an admin's at 24, `/import` at 24). Since §3.12.3: every revoke and `/import` stops at 16, and
+   the last 8 are member remove's.
 2. One writer of the owner record (finding 2). Before it publishes, every writer reads the newest owner record from
    every gateway and checks its signature with the owner key. If a verified record is newer than the writer's own
    last state, the writer publishes nothing and fails loud: the issuer with 409 "the board holds an owner record newer
@@ -147,7 +148,7 @@ and URL: byte vectors in `supabase/functions/issuer/testdata/vectors.json`, made
    with the text of 2, the state stays stored and nothing more is published. Nothing newer: 502 "no gateway took the
    owner record" or "published but not read back" when no gateway serves the new timestamp (the state is stored;
    revoke again republishes).
-4. The owner's routes need a second factor (finding 3; since §3.11 only once the owner has a verified one). `/requests`, `/approve`, `/sign-invite`, `/devices`, `/import`,
+4. The owner's routes need a second factor (finding 3; since §3.11 only once the owner has a verified one). `/members`, `/member-add`, `/member-remove`, `/sign-invite`, `/devices`, `/device-remove`, `/import`,
    `/pass` with `sub`, and `/revoke` of a pass that is not the caller's require the access token's claim `aal` =
    `aal2`; otherwise 403 "the owner's commands need a second factor: run device-access mfa enroll, then log in
    again". A user's own routes stay at `aal1`. The CLI: `mfa enroll` (TOTP: prints the otpauth URI and secret for an
@@ -169,37 +170,30 @@ and URL: byte vectors in `supabase/functions/issuer/testdata/vectors.json`, made
 
 ### 3.9 A cap on each user's live passes (binding; review round 2, finding B1, decided 2026-11-30)
 
-A user holds at most 8 live passes (unrevoked, unexpired) through a rule or an approval: `issuer_grant` counts them
-under a per-user advisory lock and answers `too_many_passes`, and `POST /pass` answers 409 "you hold 8 live passes,
-the most one user may hold: the first of them expires at <time> UTC and frees a place; device-access logout on a
-machine you no longer use revokes the passes it holds and frees their places now" (the time read from `passes` after
-the refusal; since 2026-12-01 `logout` revokes the passes its machine got, as the user's own revokes); nothing is
-recorded and an approval met at the cap is not used up. 8 is the owner's reserve in the owner record (24 listed, 16 for
-users), so the owner can always revoke every pass of one user whose session was stolen. The owner's own passes
-(`pass <sub>`, via `owner`) are not counted. Migration `20261130120000_issuer_live_pass_cap.sql`; the function is
-deployed before it (the old function would take the new outcome for a grant).
+A user holds at most 8 live passes (unrevoked, unexpired) not granted via `owner`: `issuer_grant` counts them under a
+per-user advisory lock and answers `too_many_passes`, and `POST /pass` answers 409 "you hold 8 live passes, the most
+one user may hold: the first of them expires at <time> UTC and frees a place; device-access logout on a machine you no
+longer use revokes the passes it holds and frees their places now" (the time read from `passes` after the refusal;
+since 2026-12-01 `logout` revokes the passes its machine got, as the user's own revokes); nothing is recorded. 8 is
+the number of places in the owner record that only member remove fills (§3.12.3), so one member remove always lists
+every live pass of the member. The owner's own passes (`pass <sub>`, via `owner`) are not counted, also when the owner
+has a rule of his own: since §3.12 the count reads `passes.via`, and until then it counted every pass of the user id.
+Migration `20261130120000_issuer_live_pass_cap.sql` (the count by `via`: `20261201200000_issuer_rules_only.sql`).
 
-### 3.10 Renewal of a requested pass, in the CLI (decided 2026-12-01)
+### 3.10 Renewal of a pass from the issuer, in the CLI (decided 2026-12-01, changed by §3.12)
 
-The database, the wire and the devices are unchanged; the function's 200 to `POST /pass` says `via` (§3.3.2). When
-`request` gets a pass (200), the CLI keeps the request and that `via` beside it in the store item `renewal:<name>`
-(`cli/renewal.go`). Before `info` and `exec` send an order with that pass, once less than half of its life is left
-(from the time the CLI got it to its `exp`: a pass has no issued-at) or it has run out, the CLI sends the same
-`POST /pass` again on the same sender key with the stored session, and keeps the new pass; the old one is not revoked
-and counts toward the cap of §3.9 until its `exp`. A failure leaves a valid pass in use and is not retried for an hour;
-with a run-out pass the command fails, naming the failure, `login` and `request`. Only a pass granted by `rule`
-renews: one granted from an `approval` (or with a `via` the CLI does not know) has its renewal off from the moment it
-is stored, because the same request would be a new pending row, and `issuer_request` keeps one pending request per
-user and replaces any other. Such a pass is used as it is; `status` says why it does not renew, `info` and `exec` say
-nothing while it is valid (for an unknown `via` they say it on every command), and a run-out one fails naming the same
-`request`. A 202 at a renewal turns renewal off for the same reason. An answer without `via` (a function deployed
-before it) renews as one by rule, so with such a function a pass from an approval ends at its first renewal with that
-202. The function and the CLI deploy in either order: a CLI of v0.3.0 decodes the 200 with `json.Unmarshal` into a
-struct, which ignores a field it does not know. `info` and `exec` take an flock on `<config dir>/renewal.lock` around
-look, renew and store, and look again under it; `request` takes it before it asks. The item applies to the pass of
-its `sender_key`, so a pair left half-written by a crash still follows the item (it renews, unless the item is one of
-a pass from an approval), and a bundle kept with `use` (another key) never renews. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the new item; a pass its `request` stores later
-under the same name has the same key and renews with the item's request.
+The database, the wire and the devices are unchanged. When the CLI gets a pass from the issuer (200), it keeps what
+the pass was asked for beside it in the store item `renewal:<name>` (`cli/renewal.go`). Before `info` and `exec` send
+an order with that pass, the CLI checks it (§3.12.5) and, once less than half of its life is left (from the time the
+CLI got it to its `exp`: a pass has no issued-at) or it has run out, sends `POST /pass` on the same sender key with
+the stored session: what the pass was asked for, cut to the rule of the moment, so a narrowed rule gives a narrower
+pass. The old pass is not revoked and counts toward the cap of §3.9 until its `exp`. A failure leaves a valid pass in
+use and is not retried for an hour; a pass that cannot carry the order stops the command, naming the failure. `info`
+and `exec` take an flock on `<config dir>/renewal.lock` around look, renew and store, and look again under it;
+`request`, `use` and `logout` take it too. The item applies to the pass of its `sender_key`, so a pair left
+half-written by a crash still follows the item, and a bundle kept with `use` (another key) never renews. Until §3.12 a
+pass granted from an approval had its renewal off (the item kept `via` and `off`); such an item is read now as one of a
+pass by rule. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the new item.
 
 ### 3.11 The member flow (decided 2026-12-01)
 
@@ -219,15 +213,17 @@ with no dashboard, no variable and no request before the first `exec`. Wire, dev
    `[a-z0-9-]`, at most 34 characters, made unique with `-2`, `-3`, ...; an existing rule keeps its `sub`. 200 `{"email",
    "user_id", "user_created", "rule": "added"|"updated", "sub", "devices", "kinds", "max_days", "may_add_devices"}`.
    A named device must be registered (404). `GET /members` → `{"members": [{"email", "sub", "devices", "kinds",
-   "max_days", "may_add_devices"}]}`. `POST /member-remove` `{"email"}` → `issuer_member_remove` deletes the rule and
-   revokes every live pass of the user in one transaction (under the owner record's row lock and the user's grant
-   lock, the owner's limit of 24 listed), and the function publishes that record as a revoke does (one-writer check
-   first, read-back after): 200 `{"email", "rule_deleted", "revoked": [jti], "rev_seq"?, "timestamp_us"?, "results"?,
-   "read_back"?}`, 502 with the same body when stored but not published. No live pass: nothing is published.
+   "max_days", "may_add_devices"}]}`. `POST /member-remove` `{"email"}` → since §3.12.4 in two steps: the rule and the
+   member's devices go first, then his live passes are revoked in one owner record that the function publishes as a
+   revoke does (one-writer check first, read-back after): 200 `{"email", "rule_deleted", "devices_removed",
+   "owner_passes", "revoked": [jti], "rev_seq"?, "timestamp_us"?, "results"?, "read_back"?}`, 502 or 409 with the same
+   body and `error` (and `not_revoked` when there was no room). No live pass and none listed: nothing is published.
+   (Until §3.12 one transaction did both, all or nothing.) `member add` of an existing member answers `revoked` too
+   (§3.12.5).
 4. **Every device.** A rule's devices `{*}` covers every device of the owner, present and future. A request for
-   `["*"]` names the devices registered at that moment, sorted by name; none is 404, more than 64 (the most one pass
-   names, `MAX_DEVICES`) is 400 "name the devices you need". The stored pending request names them, so an approval
-   never covers a device the owner did not see.
+   `["*"]` names the devices registered at that moment that the rule covers, sorted by name; none is 404, more than 64
+   (the most one pass names, `MAX_DEVICES`) is 400 "name the devices you need" (since §3.12.6 the issuer registers at
+   most 64).
 5. **Members add devices.** `/sign-invite`, `/devices` and `/device-remove` take the owner or a member whose rule says
    `may_add_devices` (`requireAdder`). A member signs invites for new names only (409 for a registered one) and
    registers a new device only (`issuer_add_device`, `added_by` = the member; another key under a held name is 409):
@@ -237,18 +233,103 @@ with no dashboard, no variable and no request before the first `exec`. Wire, dev
    one with status `verified` makes the owner's routes (and a member's adding of devices) need `aal` = `aal2`, the
    §3.8.4 refusal and its text; without one, `aal1` is accepted. A user's own routes take `aal1` as before.
 7. **The pass comes by itself.** `GET /me` → `{"email", "admin", "rule": null | {"sub", "devices", "kinds",
-   "max_days", "may_add_devices"}, "registered": [{"name", "node_key"}]}`, `registered` being the devices the rule
-   covers now (every one for an admin). When `info` or `exec` names a device and a logged-in user has no pass, or a
-   pass from the issuer (with its renewal item) that does not name it, the CLI reads `/me`; a rule that covers the
-   device gives `POST /pass` for `*` (a rule of every device) or the covered registered devices, the rule's kinds, one
-   day (every `max_days` is at least 1), kept with its renewal item under the renewal lock, as `request` keeps a pass.
-   A rule that does not cover it, or no rule, stops the command with what to run; nothing is requested, so nothing
-   waits. A bundle is never replaced.
+   "max_days", "may_add_devices"}, "registered": [{"name", "node_key"}], "all_devices"?: [..], "live": [jti]}`,
+   `registered` being the registered devices the rule covers now (the owner's too since §3.12.8; `all_devices`, every
+   one, for an admin only), `live` the caller's passes neither revoked nor expired (§3.12.5). When `info` or `exec`
+   names a device and a logged-in user has no pass, the CLI reads `/me`; a rule that covers the device gives `POST
+   /pass` for `*` (a rule of every device) or the covered registered devices, the rule's kinds, one day (every
+   `max_days` is at least 1), kept with its renewal item under the renewal lock, as `request` keeps a pass. A rule
+   that does not cover it, or no rule, stops the command with the `member add` to ask the owner for. A bundle is never
+   replaced.
 8. **Compatibility.** Migration `20261201120000_issuer_lab_members.sql` first, then the function: the v0.4.0 function
    reads the new schema unchanged (it names its columns; a rule `{*}` grants it nothing). The v0.4.0 CLI decodes
    answers with `json.Unmarshal`, which ignores the fields it does not know, and sends bodies the new function takes
    unchanged. The new CLI against the v0.4.0 function: everything it had works; `GET /me` is a 404, which the pass by
    rule and `status` name, and `request` on a 202 now exits 1 (the request id still on stdout).
+
+### 3.12 Passes only by rule, and room for member remove (decided 2026-12-01)
+
+A review of the issuer's business rules found an approval that never expired and outlived a member remove and a
+narrowed rule, a member remove that was all or nothing and blocked by the owner record's capacity, and passes left
+wider than a narrowed rule. Binding since migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are
+`supabase/tests/issuer_rules_test.sql` (`supabase test db`).
+
+1. **No approvals.** A pass comes from the member's current rule (`POST /pass` without `sub`) or from the owner's own
+   `pass` (with `sub`). A request outside the rule is a 403 "<what>: outside your rule; a pass comes only from your
+   rule, so ask the owner to widen it: device-access member add <your email> --devices .. --kinds .. --days ..
+   [--no-add]", the whole rule widened (member add writes every field it is given or its default); without a rule a
+   403 naming `member add`. The email is written as a placeholder: a refusal's text reaches the function's log line,
+   which names no email. A device the rule does not name gets the same answer whether it is registered or not, so a
+   member learns nothing of other devices. The table `requests`, `issuer_request`, `issuer_approve`,
+   `issuer_pending`, the routes `/requests` and `/approve` and the CLI's `approve` are gone. `request` stays: a pass
+   by the rule now, for an agent name (a key of its own, `<sub>_<agent>` on the devices, revoked apart) or narrower
+   than the rule (`--kinds info`); `info` and `exec` alone never give either.
+2. **The grant reads the rule again.** `issuer_grant(p_user_id, p_email, p_jti, p_sub, p_sender_key, p_hosts,
+   p_kinds, p_days, p_exp, p_via)`, via `rule`, under the user's advisory lock (which member add, member remove and
+   `issuer_revoke_member` take too): no rule is `no_rule`, a `sub` or a pass the rule does not cover is
+   `outside_rule`, both a 409 "your rule changed while the pass was being signed: run the command again"; the cap of
+   §3.9 counts the passes not via `owner`. The pass keeps `via` and the holder's email.
+3. **Room in the owner record.** One record lists at most 24. Every revoke that adds a jti (a user's own, `logout`,
+   the owner's revoke of one pass, a narrowed rule's) and `/import` stop at 16 listed (409 "the owner record has no
+   room for this revoke: <n> revoked passes would be listed, over the 16 a revoke may list (one record holds 24; the
+   other 8 are kept for device-access member remove); a place frees a day after a listed pass expires; nothing was
+   stored"). The last 8 places are filled only by member remove (`issuer_revoke_member` with `p_remove`). One user holds at most 8
+   live passes not via `owner` (§3.9), so one member remove always lists every live pass of the member, as long as no
+   earlier member remove's passes are still listed (each leaves a day after its exp, at most `max_days` plus a day).
+   A member remove that finds no room deletes the rule and the member's devices all the same and answers 409 with
+   each pass that stays valid and its exp. A revoke of a jti listed already adds nothing: it stores and publishes the
+   next record whatever the count, so a 502 is always mended by the same revoke. The owner no longer has 8 places of
+   his own for single revokes; rejected: three levels (users 8, the owner 16, member remove 24), which halves the
+   places `logout` uses. Revisit when users' revokes are seen filling the 16 the owner's single revokes need.
+4. **Member remove in two steps.** `issuer_member_remove(p_by, p_user_id, p_email)` under the user's grant lock
+   deletes the rule (from then on no pass is granted) and the devices the member added, with no publication and no
+   room needed, and answers `live` (his live passes not via `owner`), `listed` (his revoked passes still listed),
+   `owner_passes` and `found`. Then the function checks the board (§3.8.2), `issuer_revoke_member` revokes the live
+   passes and stores the next record, and the function publishes it (§3.8.3). A refusal after step 1 (no gateway
+   answered, a newer record, no room) carries what step 1 did (`rule_deleted`, `devices_removed`, `owner_passes`,
+   `not_revoked`). Run again, member remove publishes the next record whenever the member has revoked passes still
+   listed, so one that stored and did not publish (502) publishes. The member is every user id of his email: the Auth
+   user, and the user ids on passes that carry the email, so a member whose Auth user was deleted in the dashboard is
+   still found (delete in the dashboard after member remove, docs/issuer.md). The owner's live passes for the member's
+   name (`<sub>`, `<sub>_<agent>`, via `owner`) are named with their revoke command and not revoked: they are the
+   owner's, may serve another purpose (a CI named after a person), and are not under the cap the 8 places count on.
+5. **A narrowed rule, and the CLI's check before an order.** `issuer_member_add` answers `uncovered`, the member's
+   live passes not via `owner` that the rule as written does not cover (a device it does not name, a kind, or more
+   whole days than `max_days`, the days rounded from `exp - issued_at`); when there are some, member add revokes them
+   in one record as member remove does, but within the 16 every other revoke has: a narrowed rule never takes member
+   remove's places. When they do not fit, the rule is written all the same and the 409 names each pass that stays
+   valid until its exp. The CLI, before every `info` and `exec` with a pass from the issuer, reads
+   `GET /me` within 20 s: a pass not in `live` (revoked), one that does not name the device, and one whose node key
+   for the device is not the one `registered` holds (the device was removed and added again) are replaced by a pass
+   by the rule before the order; one past half its life is renewed (§3.10). A fresh pass is what the old one was asked
+   for cut to the rule of the moment (`byRule`: devices the rule covers among those asked, `*` for a rule of every
+   device, the kinds it allows, at most `max_days`). When the issuer does not answer, a valid pass carries the order
+   and one stderr line says it was not checked. A pass the owner narrowed works until the device learns of its
+   revocation (up to 5 min), as any revoked pass.
+6. **Devices.** `devices.node_key` is unique: a key another name holds is refused for the owner (409 naming that name)
+   and for a member; a new name when 64 are registered is refused (409), at `/sign-invite` before the device joins
+   and at `/devices`, under one advisory lock for every device write; an owner's re-pin with another key makes the
+   device his (`added_by` null). Member remove takes the devices the member added off the list: no new pass names
+   them, a pass granted before still works on them until its exp, and each runs until `uninstall`.
+7. **Answers.** A user's revoke answer carries no gateway's text (`results`, `read_back` and the per-gateway reads in
+   an error go to an admin only); a bad `ISSUER_ADMINS` entry is named by its place, never its text (the 500 reaches
+   callers without a token); a body whose `Content-Length` is over 192 KiB is a 413 before it is read.
+8. **`/me` for the owner.** `registered` follows the rule for everyone (an owner whose rule names some devices got
+   every device there and so never a pass by rule); `all_devices` is every device, for an admin only, which `devices`
+   lists for the owner.
+9. **The CLI beside it.** `pass --days` is 1 to 30 in both modes, checked before anything is signed, and the local exp
+   is computed in seconds (a `time.Duration` of 106752 days overflowed to an exp in 1989; a pass over 31 days blocked
+   `import`); `member add --days` and `request --days` alike. A local `revoke` of a pass that expired over a day ago is
+   refused as an unknown one (it was stored and published listing nothing). `use` takes the renewal lock, so a renewal
+   never writes over a bundle kept meanwhile; a lock held for the whole patience says to run the command again. `add`
+   through an issuer says which issuer and owner key the device will trust before it prints the line (a kept sign-in
+   link sends every owner command to its group); `revoke` of a jti the issuer does not know names the issuer asked.
+   One function, `getPass`, gets and keeps every pass from the issuer (`request`, the first pass, a fresh one).
+10. **Compatibility.** Migration first, then the function, right after (the migration's header: the function of
+    v0.8.0 grants nothing in between, and its rollback needs the old schema back first). The CLI of v0.8.0 against
+    the new function: `request` outside the rule exits 1 with the 403 instead of a request id, `approve` is a 404, a
+    renewal outside a narrowed rule fails as any refused renewal. The new CLI against the function of v0.8.0: `GET /me`
+    without `live` skips that check; the rest works as against the new one.
 
 ## 4. Alternatives considered
 
@@ -271,8 +352,8 @@ with no dashboard, no variable and no request before the first `exec`. Wire, dev
 
 ## 6. Defaults chosen here (changeable)
 
-`request --days 1 --kinds info`; rule `max_days` at most 30; one pending request per user (a different request replaces it,
-so an approval never covers parameters the owner did not see); agent names 1-23 letters, digits or `-` and a rule's
+`request --days 1 --kinds info`; rule `max_days` and every pass at most 30 days, the owner's local `pass` too (§3.12.9);
+agent names 1-23 letters, digits or `-` and a rule's
 `sub` 1-40 without `_`, so `<sub>_<agent>` is a wire name that splits one way; the login port 53682; `login`
 defaults to Google (GitHub before §3.11). Public sign-up is off: the owner creates each user (`member add`), and Google
 or GitHub sign-in works for a created user whose verified email matches (Supabase Auth has no switch for "email sign-up

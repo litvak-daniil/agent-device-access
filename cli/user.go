@@ -147,6 +147,7 @@ func runLogin(e *env, args []string) error {
 	return login(iss, *provider, newPrompt(e.out))
 }
 
+// runRequest reads `request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]`: a pass by the user's rule now.
 func runRequest(e *env, args []string) error {
 	flags := flag.NewFlagSet("request", flag.ContinueOnError)
 	kinds := flags.String("kinds", "info", "")
@@ -255,7 +256,9 @@ func loadIdentity(store Store, name string) (identity, error) {
 }
 
 // use keeps a bundle in the store and makes it the default user; "-" reads it from stdin, so that it stands in no
-// process's arguments (readable by every local user) and in no shell history.
+// process's arguments (readable by every local user) and in no shell history. It writes under the renewal lock, as
+// every command that stores a pass does: a renewal that checked the stored pass and then writes its own never writes
+// over a bundle kept meanwhile (cli/renewal.go).
 func use(store Store, text string, out *output) error {
 	if text == "-" {
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes))
@@ -268,10 +271,15 @@ func use(store Store, text string, out *output) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockRenewal(runOutLockPatience)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return keep(store, id, out)
 }
 
-// keep stores the user's key and pass and makes the user the default one: for `use` and for `request`.
+// keep stores the user's key and pass and makes the user the default one.
 func keep(store Store, id identity, out *output) error {
 	if err := storePass(store, id); err != nil {
 		return err

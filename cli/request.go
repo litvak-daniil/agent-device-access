@@ -5,18 +5,21 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// request asks the issuer for a pass for this machine's own key (docs/design/supabase-issuer.md §3.1.2): only the
-// public key is sent. A pass inside the user's rule comes back at once and is kept as the default user, exactly as
-// `use` keeps a bundle; any other request waits for the owner's approval: request prints its id on stdout and exits 1,
-// as add does when the device has not joined yet (not done; the error says what to run next), and the same request
-// sent again then gets the pass for the same key. devices ["*"] asks for every device registered now.
+// A pass from the issuer comes only by the member's current rule (docs/design/supabase-issuer.md §3.12): info and exec
+// get one by themselves (firstPass, checkedPass in renewal.go), and `request` gets one now, for an agent name or
+// narrower than the rule. Nothing waits on the owner: a request outside the rule is refused with the `member add` that
+// would widen it. getPass is the one way such a pass reaches the store.
+
+// request gets a pass by the user's rule now, for this machine's own key of the agent (only its public key is sent),
+// and keeps it as the default user, as `use` keeps a bundle. Its job beside info and exec: an agent name of its own
+// (--agent: its own key and the name <sub>_<agent> on the devices) and a pass narrower than the rule (--kinds info, a
+// device or two, fewer days). devices ["*"] asks for every device the rule covers that is registered now.
 func request(iss *issuer, store Store, devices, kinds []string, days int, agent string, out *output) error {
 	for _, device := range devices {
 		if !wire.NamePattern.MatchString(device) && !isAllDevices(devices) {
@@ -26,56 +29,39 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 	if err := wire.CheckKinds(kinds); err != nil {
 		return err
 	}
-	if days < 1 || len(devices) == 0 {
-		return errors.New("give the devices and --days of at least 1")
+	if len(devices) == 0 {
+		return errors.New("give the devices: <device>,.. or '*'")
+	}
+	if err := checkDays(days); err != nil {
+		return err
 	}
 	if agent != "" && !wire.AgentPattern.MatchString(agent) {
 		return fmt.Errorf("--agent %q is not an agent name: 1-23 letters, digits or -", agent)
 	}
-	key, err := requestKey(store, agent)
-	if err != nil {
-		return err
-	}
-	// The renewal lock before the issuer is asked (cli/renewal.go): the pass and its item are then written while no
-	// renewal writes either, and a lock that cannot be taken costs no pass.
+	// The renewal lock before the issuer is asked: the pass and its item are then written while no other command
+	// writes either, and a lock that cannot be taken costs no pass.
 	unlock, err := lockRenewal(runOutLockPatience)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	asked := passRequest{SenderKey: wire.B64(key.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Agent: agent}
-	status, answer, err := iss.requestPass(asked)
+	id, err := getPass(store, iss, passRequest{Devices: devices, Kinds: kinds, Days: days, Agent: agent})
 	if err != nil {
 		return err
 	}
-	if status == http.StatusAccepted {
-		requestID := withoutControls(answer.RequestID) // the issuer's text
-		out.print(requestID)
-		return fmt.Errorf("waiting for the owner's approval: ask the owner to run device-access approve %s, then run this request again", requestID)
-	}
-	id, err := issuedIdentity(key, answer)
-	if err != nil {
+	if err := store.Write(defaultSenderAccount, id.name); err != nil {
 		return err
 	}
-	if err := recordIssued(store, id); err != nil {
-		return err
-	}
-	// The item first: a pass is never stored without the request that renews it. A pass the issuer says it granted
-	// from the owner's approval gets it too, with its renewal off (grantedRenewal).
-	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked, answer.Via)); err != nil {
-		return err
-	}
-	if err := keep(store, id, out); err != nil {
-		return err
-	}
+	out.say("stored the pass of %s in %s; it is the default user now: device-access status", id.name, store.Where())
 	out.print(fmt.Sprintf("pass of %s: jti %s, expires %s", id.name, id.token.Jti, passExpiry(id.token.Exp)))
 	return nil
 }
 
 // userFor is the user an order to the device goes out as (ARCHITECTURE.md, "Get a pass from the issuer"): the pass
-// loadIdentity finds, renewed when due. A user logged in to the issuer who has no pass, or whose pass from the issuer
-// (one with its renewal item) does not name the device, first gets a new pass by the rule (passByRule). A bundle is
-// used as it is: DEVICE_ACCESS_BUNDLE, or one kept with `use`.
+// loadIdentity finds. A user logged in to the issuer who has no pass yet first gets one by the rule (firstPass); a pass
+// from the issuer (one with its renewal item) is checked with the issuer before the order and replaced by a fresh pass
+// by the rule when it is stale or due (checkedPass). A bundle is used as it is: DEVICE_ACCESS_BUNDLE, or one kept with
+// `use`; so is every pass in the local mode.
 func userFor(store Store, iss *issuer, name, device string, out *output) (identity, error) {
 	id, err := loadIdentity(store, name)
 	if errors.Is(err, errNoUser) && iss != nil {
@@ -86,69 +72,41 @@ func userFor(store Store, iss *issuer, name, device string, out *output) (identi
 		if !loggedIn {
 			return id, errors.New("no pass yet, and not logged in to the issuer: run device-access login; then info and exec get a pass by your rule")
 		}
-		return passByRule(store, iss, name, "", device, out)
+		return firstPass(store, iss, device, out)
 	}
-	if err != nil {
+	if err != nil || iss == nil {
 		return id, err
 	}
-	if !names(id, device) && iss != nil {
-		r, err := renewalOf(store, id)
-		if err != nil {
-			return id, err
-		}
-		loggedIn, err := iss.loggedIn()
-		if err != nil {
-			return id, err
-		}
-		if r != nil && loggedIn {
-			return passByRule(store, iss, name, r.Agent, device, out)
-		}
+	r, err := renewalOf(store, id)
+	if err != nil || r == nil {
+		return id, err
 	}
-	return renewIfDue(store, iss, id, out)
+	return checkedPass(store, iss, id, *r, device, out)
 }
 
 // names: the pass names the device.
-func names(id identity, device string) bool {
+func names(id identity, device string) bool { return hostKey(id, device) != "" }
+
+// hostKey is the node key the pass names for the device, or "".
+func hostKey(id identity, device string) string {
 	for _, host := range id.token.Hosts {
 		if host.Name == device {
-			return true
+			return host.Key
 		}
 	}
-	return false
+	return ""
 }
 
-// passByRule gets a pass inside the user's rule without asking anyone (docs/issuer.md): GET /me says what the rule
-// covers; when it covers the device, POST /pass asks for every device it covers now ("*" for a rule of every device),
-// its kinds, for one day, on this machine's key of the agent; the pass is kept with its renewal item, as `request`
-// keeps one, and becomes the default user. A rule that does not cover the device, or no rule, stops the command with
-// what to run: nothing is asked, so nothing waits on the owner's list.
-func passByRule(store Store, iss *issuer, name, agent, device string, out *output) (identity, error) {
+// firstPass gets the first pass by the user's rule (docs/issuer.md, "Member" 2): GET /me says what the rule covers;
+// when it covers the device, a pass for every device it covers now ("*" for a rule of every device), its kinds, for one
+// day, on this machine's key, kept with its renewal item, and the default user. A rule that does not cover the device,
+// or no rule, stops the command with what to ask the owner for.
+func firstPass(store Store, iss *issuer, device string, out *output) (identity, error) {
 	me, err := iss.me()
 	if err != nil {
-		return identity{}, fmt.Errorf("no pass of yours names %s, and the issuer did not say what your rule covers (%w); ask for one with device-access request %s --kinds info,exec", device, err, device)
+		return identity{}, fmt.Errorf("no pass yet, and the issuer did not say what your rule covers: %w", err)
 	}
-	byHand := fmt.Sprintf("device-access request %s --kinds info,exec (it waits for the owner's approval)", device)
-	who := withoutControls(me.Email)
-	if me.Rule == nil {
-		return identity{}, fmt.Errorf("no pass of yours names %s, and %s has no rule in this group: ask the owner to run device-access member add %s, or ask for this device with %s", device, who, who, byHand)
-	}
-	rule := *me.Rule
-	var registered []string
-	for _, each := range me.Registered {
-		registered = append(registered, each.Name)
-	}
-	if !rule.covers(device) {
-		return identity{}, fmt.Errorf("no pass of yours names %s, and your rule covers only %s: ask for it with %s", device, withoutControls(devicesText(rule.Devices)), byHand)
-	}
-	if !slices.Contains(registered, device) {
-		return identity{}, fmt.Errorf("the issuer has no device %s (it holds %s): check the name with device-access devices", device, withoutControls(strings.Join(registered, ",")))
-	}
-	devices := []string{allDevices}
-	if !isAllDevices(rule.Devices) {
-		devices = registered // the devices of the rule that the issuer holds now: a pass names registered devices only
-	}
-	key, err := requestKey(store, agent)
-	if err != nil {
+	if err := coverErr(me, device); err != nil {
 		return identity{}, err
 	}
 	unlock, err := lockRenewal(runOutLockPatience)
@@ -157,17 +115,131 @@ func passByRule(store Store, iss *issuer, name, agent, device string, out *outpu
 	}
 	defer unlock()
 	// Look again under the lock: a command run at the same time may have got the pass meanwhile.
-	if current, err := loadIdentity(store, name); err == nil && names(current, device) {
+	if current, err := loadIdentity(store, ""); err == nil && names(current, device) {
 		return current, nil
 	}
-	asked := passRequest{SenderKey: wire.B64(key.Public().(ed25519.PublicKey)), Devices: devices, Kinds: rule.Kinds, Days: 1, Agent: agent}
-	status, answer, err := iss.requestPass(asked)
+	id, err := passFor(store, iss, passRequest{Devices: []string{allDevices}, Kinds: me.Rule.Kinds, Days: 1}, me)
+	if err != nil {
+		return id, err
+	}
+	if err := store.Write(defaultSenderAccount, id.name); err != nil {
+		return id, err
+	}
+	sayGot(id, "", out)
+	if !names(id, device) {
+		return id, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
+	}
+	return id, nil
+}
+
+// sayGot is the stderr line of a pass got by the rule; why says why a pass was replaced ("" for the first one).
+func sayGot(id identity, why string, out *output) {
+	if why != "" {
+		why = " (" + why + ")"
+	}
+	shown := make([]string, 0, len(id.token.Hosts))
+	for _, host := range id.token.Hosts {
+		shown = append(shown, host.Name)
+	}
+	out.say("device-access: got a pass of %s by your rule through the issuer%s: devices %s, kinds %s, valid until %s; it renews itself",
+		id.name, why, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
+}
+
+// coverErr is why no pass by the rule can name the device, or nil: no rule, a rule that does not cover it, or no device
+// of that name registered. The member asks the owner, who widens the rule with member add: nothing waits.
+func coverErr(me meAnswer, device string) error {
+	who := withoutControls(me.Email)
+	if me.Rule == nil {
+		return fmt.Errorf("no pass of yours names %s, and %s has no rule in this group: ask the owner to run device-access member add %s", device, who, who)
+	}
+	rule := *me.Rule
+	if !rule.covers(device) {
+		return fmt.Errorf("no pass of yours names %s, and your rule covers only %s: a pass comes only from your rule, so ask the owner to widen it: %s",
+			device, withoutControls(devicesText(rule.Devices)), widenCommand(who, rule, device))
+	}
+	registered := registeredNames(me)
+	if !slices.Contains(registered, device) {
+		return fmt.Errorf("the issuer has no device %s (it holds %s): check the name with device-access devices", device, withoutControls(strings.Join(registered, ",")))
+	}
+	return nil
+}
+
+// widenCommand is the member add that keeps the rule and adds the device: member add writes every field it is given or
+// its default, so the command repeats the rest of the rule.
+func widenCommand(email string, rule ruleAnswer, device string) string {
+	command := fmt.Sprintf("device-access member add %s --devices %s --kinds %s --days %d", email,
+		withoutControls(strings.Join(append(slices.Clone(rule.Devices), device), ",")), withoutControls(strings.Join(rule.Kinds, ",")), rule.MaxDays)
+	if !rule.MayAddDevices {
+		command += " --no-add"
+	}
+	return command
+}
+
+func registeredNames(me meAnswer) []string {
+	registered := make([]string, 0, len(me.Registered))
+	for _, each := range me.Registered {
+		registered = append(registered, each.Name)
+	}
+	return registered
+}
+
+// byRule is wanted cut to what the rule covers now (GET /me): its devices that the issuer holds under the rule ("*"
+// stays "*" for a rule of every device, else it is those devices), its kinds the rule allows, at most max_days. A rule
+// narrowed since gives a narrower pass; one that covers none of the devices or kinds, or no rule, is the error.
+func byRule(wanted passRequest, me meAnswer) (passRequest, error) {
+	who := withoutControls(me.Email)
+	if me.Rule == nil {
+		return wanted, fmt.Errorf("%s has no rule in this group: ask the owner to run device-access member add %s", who, who)
+	}
+	rule := *me.Rule
+	asked := passRequest{Agent: wanted.Agent, Days: max(1, min(wanted.Days, rule.MaxDays))}
+	registered := registeredNames(me)
+	switch {
+	case isAllDevices(wanted.Devices) && isAllDevices(rule.Devices):
+		asked.Devices = []string{allDevices}
+	case isAllDevices(wanted.Devices):
+		asked.Devices = registered
+	default:
+		for _, device := range wanted.Devices {
+			if slices.Contains(registered, device) {
+				asked.Devices = append(asked.Devices, device)
+			}
+		}
+	}
+	for _, kind := range wanted.Kinds {
+		if slices.Contains(rule.Kinds, kind) {
+			asked.Kinds = append(asked.Kinds, kind)
+		}
+	}
+	if len(asked.Devices) == 0 || len(asked.Kinds) == 0 {
+		return asked, fmt.Errorf("your rule now covers none of the devices %s or none of the kinds %s this pass had: ask the owner to widen it, or get another with device-access request",
+			withoutControls(strings.Join(wanted.Devices, ",")), withoutControls(strings.Join(wanted.Kinds, ",")))
+	}
+	return asked, nil
+}
+
+// passFor gets a pass by the rule: wanted cut to the rule of the moment (byRule), then getPass.
+func passFor(store Store, iss *issuer, wanted passRequest, me meAnswer) (identity, error) {
+	asked, err := byRule(wanted, me)
 	if err != nil {
 		return identity{}, err
 	}
-	if status == http.StatusAccepted {
-		return identity{}, fmt.Errorf("the issuer put the pass your rule covers up for the owner's approval (request %s): the rule changed meanwhile; run this command again",
-			withoutControls(answer.RequestID))
+	return getPass(store, iss, asked)
+}
+
+// getPass asks the issuer for the pass `asked` on this machine's key of asked.Agent and keeps it: listed in
+// issuer-passes first (logout revokes it from then on), then its renewal item (a pass is never stored without the
+// request that renews it), then the pass as sender:<name>. The one way a pass from the issuer reaches the store, for
+// request, firstPass and checkedPass alike; the caller holds the renewal lock and makes it the default user or not.
+func getPass(store Store, iss *issuer, asked passRequest) (identity, error) {
+	key, err := requestKey(store, asked.Agent)
+	if err != nil {
+		return identity{}, err
+	}
+	asked.SenderKey = wire.B64(key.Public().(ed25519.PublicKey))
+	answer, err := iss.requestPass(asked)
+	if err != nil {
+		return identity{}, err
 	}
 	id, err := issuedIdentity(key, answer)
 	if err != nil {
@@ -176,30 +248,14 @@ func passByRule(store Store, iss *issuer, name, agent, device string, out *outpu
 	if err := recordIssued(store, id); err != nil {
 		return identity{}, err
 	}
-	// The item first, as request writes it: a pass is never stored without the request that renews it.
-	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked, answer.Via)); err != nil {
+	if err := writeJSON(store, renewalAccount(id.name), newRenewal(id.token.Jti, asked)); err != nil {
 		return identity{}, err
 	}
-	if err := storePass(store, id); err != nil {
-		return identity{}, err
-	}
-	if err := store.Write(defaultSenderAccount, id.name); err != nil {
-		return identity{}, err
-	}
-	shown := make([]string, 0, len(id.token.Hosts))
-	for _, host := range id.token.Hosts {
-		shown = append(shown, host.Name)
-	}
-	out.say("device-access: got a pass of %s by your rule through the issuer: devices %s, kinds %s, valid until %s; it renews itself",
-		id.name, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
-	if !names(id, device) {
-		return id, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
-	}
-	return id, nil
+	return id, storePass(store, id)
 }
 
-// requestKey is the user's own key for the agent name: made on the first request and kept in the store, so that a
-// request the owner approved is granted to the same key when it is sent again (§3.3.4), and a renewal keeps the key.
+// requestKey is the user's own key for the agent name: made on the first pass and kept in the store, so that a fresh
+// pass keeps the key.
 func requestKey(store Store, agent string) (ed25519.PrivateKey, error) {
 	account := requestKeyAccount(agent)
 	seed, found, err := store.Read(account)
@@ -218,35 +274,4 @@ func requestKey(store Store, agent string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return key, store.Write(account, wire.B64(key.Seed()))
-}
-
-// approve lists the requests that wait for the owner (no id), or approves one.
-func approve(iss *issuer, id string, out *output) error {
-	if id != "" {
-		if err := iss.approve(id); err != nil {
-			return err
-		}
-		out.say("approved %s; the user gets the pass by running the same request again", id)
-		return nil
-	}
-	requests, err := iss.pending()
-	if err != nil {
-		return err
-	}
-	if len(requests) == 0 {
-		out.say("no request waits for approval")
-		return nil
-	}
-	orDash := func(text string) string {
-		if text == "" {
-			return "-"
-		}
-		return text
-	}
-	for _, r := range requests {
-		out.print(fmt.Sprintf("%s  %s  devices %s  kinds %s  days %d  agent %s  since %s",
-			withoutControls(r.ID), orDash(withoutControls(r.Email)), strings.Join(r.Devices, ","), strings.Join(r.Kinds, ","), r.Days, orDash(withoutControls(r.Agent)), withoutControls(r.CreatedAt)))
-	}
-	out.say("approve one with: device-access approve <id>")
-	return nil
 }

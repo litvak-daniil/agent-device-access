@@ -53,6 +53,20 @@ func newIssuer(base, key, source string, fromEnv bool, store Store) *issuer {
 		http: wire.NoRedirectHTTP(issuerTimeout)}
 }
 
+// within is the same issuer with every call, a session refresh too, limited to timeout: for the check before an
+// order (orderCheckTimeout), which must not hold the order for the 160 s an issuer call may take.
+func (c *issuer) within(timeout time.Duration) *issuer {
+	quick := *c
+	quick.http = wire.NoRedirectHTTP(timeout)
+	return &quick
+}
+
+// identityText names the issuer and where it came from, for what an owner does through it: the device that add
+// pairs trusts this issuer's owner key, and revoke reaches this issuer's passes only (docs/issuer.md).
+func (c *issuer) identityText() string {
+	return fmt.Sprintf("the issuer %s (from %s)", c.base, c.source)
+}
+
 // openIssuer is the issuer of DEVICE_ACCESS_ISSUER (which then needs DEVICE_ACCESS_ISSUER_KEY), else of the sign-in link
 // login kept, else nil: the local mode.
 func openIssuer(store Store) (*issuer, error) {
@@ -339,7 +353,8 @@ func (c *issuer) registerDevice(name, key string) error {
 	return nil
 }
 
-// passRequest is the body of POST /pass: only the public sender key leaves this machine. Sub is the owner's: the
+// passRequest is the body of POST /pass: only the public sender key leaves this machine. Without Sub the issuer grants
+// it by the caller's rule or refuses it (403, naming the member add that would widen the rule); Sub is the owner's: the
 // pass is signed for that name and no rule applies.
 type passRequest struct {
 	SenderKey string   `json:"sender_key"`
@@ -350,33 +365,26 @@ type passRequest struct {
 	Sub       string   `json:"sub,omitempty"`
 }
 
-// passAnswer is 200 {"pass","jti","exp","sub","via"} or 202 {"request_id","status":"pending"}. The expiry is read
-// from the signed pass itself. A request id is the uuid of the requests row (supabase/migrations), a JSON string. Via
-// says how the issuer granted the pass, in the audit's words ("rule", "approval", "owner"); an issuer deployed before
-// the field leaves it "".
+// passAnswer is 200 {"pass","jti","exp","sub","via"}. The expiry is read from the signed pass itself; via ("rule",
+// "owner") is the issuer's audit word, which this CLI does not need.
 type passAnswer struct {
-	Pass      string `json:"pass"`
-	Jti       string `json:"jti"`
-	Sub       string `json:"sub"`
-	Via       string `json:"via"`
-	RequestID string `json:"request_id"`
-	Status    string `json:"status"`
+	Pass string `json:"pass"`
+	Jti  string `json:"jti"`
+	Sub  string `json:"sub"`
 }
 
-// requestPass is POST /pass: 200 with the pass, or 202 when the request waits for the owner's approval.
-func (c *issuer) requestPass(request passRequest) (int, passAnswer, error) {
+// requestPass is POST /pass: 200 with the pass; any other answer is the issuer's error (a request outside the rule,
+// the cap of live passes, an unknown device).
+func (c *issuer) requestPass(request passRequest) (passAnswer, error) {
 	var answer passAnswer
 	status, err := c.call(http.MethodPost, "/pass", request, &answer)
 	if err != nil {
-		return status, answer, err
+		return answer, err
 	}
-	switch {
-	case status == http.StatusOK:
-		return status, answer, nil
-	case status == http.StatusAccepted && answer.Status == "pending" && answer.RequestID != "":
-		return status, answer, nil
+	if status != http.StatusOK || answer.Pass == "" {
+		return answer, fmt.Errorf("the issuer answered %d to POST /pass without a pass", status)
 	}
-	return status, answer, fmt.Errorf("the issuer answered %d to POST /pass without a pass or a pending request id", status)
+	return answer, nil
 }
 
 // issuedIdentity checks the issuer's pass against the key it was asked for and gives the user's identity, as `use`
@@ -392,41 +400,8 @@ func issuedIdentity(key ed25519.PrivateKey, answer passAnswer) (identity, error)
 	return id, nil
 }
 
-// pendingRequest is one row of GET /requests.
-type pendingRequest struct {
-	ID        string   `json:"id"`
-	Email     string   `json:"email"`
-	Devices   []string `json:"devices"`
-	Kinds     []string `json:"kinds"`
-	Days      int      `json:"days"`
-	Agent     string   `json:"agent"`
-	CreatedAt string   `json:"created_at"`
-}
-
-// pending is GET /requests (admin): the requests that wait for the owner's approval.
-func (c *issuer) pending() ([]pendingRequest, error) {
-	var answer struct {
-		Requests []pendingRequest `json:"requests"`
-	}
-	_, err := c.call(http.MethodGet, "/requests", nil, &answer)
-	return answer.Requests, err
-}
-
-// approve is POST /approve (admin); the request id is sent as the text the owner typed.
-func (c *issuer) approve(id string) error {
-	var answer struct {
-		Status string `json:"status"`
-	}
-	if _, err := c.call(http.MethodPost, "/approve", map[string]string{"request_id": id}, &answer); err != nil {
-		return err
-	}
-	if answer.Status != "approved" {
-		return fmt.Errorf("the issuer answered status %q to POST /approve, not approved", answer.Status)
-	}
-	return nil
-}
-
-// revokeAnswer is the body of POST /revoke, on 200 and on 502 alike; on 502 Error says which step failed.
+// revokeAnswer is the body of POST /revoke, on 200 and on 502 alike; on 502 Error says which step failed. Results, what
+// each gateway answered, come to the owner only (a user's answer has none).
 type revokeAnswer struct {
 	Error   string `json:"error"`
 	RevSeq  int64  `json:"rev_seq"`
@@ -448,8 +423,9 @@ func (c *issuer) revoke(jti string) (int, revokeAnswer, error) {
 	if status != http.StatusOK && status != http.StatusBadGateway {
 		return status, answer, fmt.Errorf("the issuer answered %d to POST /revoke: %s", status, errorText(raw))
 	}
-	if err := json.Unmarshal(raw, &answer); err != nil || len(answer.Results) == 0 {
-		return status, answer, fmt.Errorf("the issuer answered %d to POST /revoke without the gateways' results: %s", status, errorText(raw))
+	// A 502 before anything was stored (no gateway answered the board read) has no rev_seq: an error like any other.
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.RevSeq < 1 {
+		return status, answer, fmt.Errorf("the issuer answered %d to POST /revoke: %s", status, errorText(raw))
 	}
 	return status, answer, nil
 }

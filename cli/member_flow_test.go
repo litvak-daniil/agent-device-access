@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"crypto/ed25519"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 // The member flow (docs/issuer.md, design §3.11) through the command entry points, against the fake issuer and the file
@@ -115,7 +118,7 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	device := newFakeDevice(t, f, "jetson-1")
-	f.with(func() { f.rule, f.sendVia, f.devices["pi-2"] = everyDevice(), true, randomKey() })
+	f.with(func() { f.rule, f.devices["pi-2"] = everyDevice(), randomKey() })
 	code, stdout, stderr := runMain("exec", "jetson-1", "--", "uname -a")
 	id, err := loadIdentity(store, "")
 	if err != nil {
@@ -134,7 +137,7 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	if !strings.HasPrefix(itemFile(t, store, senderAccount("anna")), seed+":") {
 		t.Fatal("the pass is not kept for this machine's request key")
 	}
-	if item, found := readRenewalItem(t, store, "anna"); !found || item.Jti != id.token.Jti || !slices.Equal(item.Devices, []string{"*"}) || item.Off != "" {
+	if item, found := readRenewalItem(t, store, "anna"); !found || item.Jti != id.token.Jti || !slices.Equal(item.Devices, []string{"*"}) {
 		t.Fatalf("the renewal item %+v", item)
 	}
 	if got := device.received(t); len(got) != 1 || got[0] != id.pass {
@@ -143,12 +146,12 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	if code, stdout, stderr := runMain("info", "jetson-1"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || stderr != "" {
 		t.Fatalf("info exit %d: %q %q", code, stdout, stderr)
 	}
-	if postPasses(f) != 1 {
+	if postPasses(f) != 1 { // the second command asked GET /me only
 		t.Fatalf("the second command asked the issuer: %v", issuerCalls(f))
 	}
 	code, stdout, _ = runMain("status")
 	if code != 0 || !strings.Contains(stdout, "\nuser anna (from "+store.dir+" item sender:anna); pass "+id.token.Jti) ||
-		!strings.Contains(stdout, "\nrenews itself from ") {
+		!strings.Contains(stdout, "\nrenews itself by your rule from ") {
 		t.Fatalf("status exit %d: %q", code, stdout)
 	}
 }
@@ -193,7 +196,7 @@ func TestARuleThatDoesNotCoverTheDeviceStopsAndAsksNothing(t *testing.T) {
 		args []string
 		want string
 	}{
-		{f.rule, []string{"exec", "pi-2", "--", "true"}, "device-access: no pass of yours names pi-2, and your rule covers only jetson-1: ask for it with device-access request pi-2 --kinds info,exec (it waits for the owner's approval)"},
+		{f.rule, []string{"exec", "pi-2", "--", "true"}, "device-access: no pass of yours names pi-2, and your rule covers only jetson-1: a pass comes only from your rule, so ask the owner to widen it: device-access member add " + testEmail + " --devices jetson-1,pi-2 --kinds info --days 3 --no-add"},
 		{nil, []string{"exec", "pi-2", "--", "true"}, "has no rule in this group: ask the owner to run device-access member add " + testEmail},
 		{everyDevice(), []string{"info", "nas"}, "device-access: the issuer has no device nas (it holds jetson-1,pi-2): check the name with device-access devices"},
 	} {
@@ -250,10 +253,15 @@ func TestMemberAddListAndRemove(t *testing.T) {
 		!strings.Contains(stderr, "added dora@example.com as dora, a new user of the project, confirmed, without a password: they sign in with Google under that email") {
 		t.Fatalf("member add exit %d: %q %s", code, stdout, stderr)
 	}
+	f.with(func() { f.revokedByAdd = []string{strings.Repeat("c", 32)} })
 	code, stdout, stderr = runMain("member", "add", "dora@example.com", "--devices", "jetson-1,pi-2", "--kinds", "info", "--days", "3", "--no-add")
-	if code != 0 || stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\n" ||
-		!strings.Contains(stderr, "updated the rule of dora@example.com (dora)") {
+	if code != 0 || stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\nhttps://relay.pkarr.org  204  \n" ||
+		!strings.Contains(stderr, "updated the rule of dora@example.com (dora): their live passes wider than it are revoked (1: "+strings.Repeat("c", 32)+"; owner record rev_seq 5, devices take it within 5 min), and their next info or exec gets a pass by the new rule") {
 		t.Fatalf("member add again exit %d: %q %s", code, stdout, stderr)
+	}
+	f.with(func() { f.revokedByAdd = nil })
+	if code, _, stderr := runMain("member", "add", "dora@example.com", "--days", "31"); code != 1 || !strings.Contains(stderr, "--days 31 is not a whole number from 1 to 30") {
+		t.Fatalf("member add --days 31 exit %d: %s", code, stderr)
 	}
 	f.with(func() {
 		want := []contractMember{
@@ -272,14 +280,14 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	f.with(func() { f.liveOfMember = []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} })
 	code, stdout, stderr = runMain("member", "remove", "dora@example.com")
 	if code != 0 || stdout != "https://relay.pkarr.org  204  \n" ||
-		!strings.Contains(stderr, "removed dora@example.com: the rule is deleted, and their live passes are revoked (2: "+strings.Repeat("a", 32)+","+strings.Repeat("b", 32)+"); the issuer published owner record rev_seq 4") {
+		!strings.Contains(stderr, "removed dora@example.com: their rule is deleted; their live passes are revoked (2: "+strings.Repeat("a", 32)+","+strings.Repeat("b", 32)+"); the issuer published owner record rev_seq 4") {
 		t.Fatalf("member remove exit %d: %q %s", code, stdout, stderr)
 	}
 	f.with(func() { f.liveOfMember = nil })
-	if code, _, stderr := runMain("member", "remove", "eve@example.com"); code != 0 || !strings.Contains(stderr, "removed eve@example.com: the rule is deleted; they held no live pass") {
+	if code, _, stderr := runMain("member", "remove", "eve@example.com"); code != 0 || !strings.Contains(stderr, "removed eve@example.com: their rule is deleted; they held no live pass") {
 		t.Fatalf("member remove without passes exit %d: %s", code, stderr)
 	}
-	if code, _, stderr := runMain("member", "remove", "eve@example.com"); code != 1 || !strings.Contains(stderr, "eve@example.com has no rule and holds no live pass: nothing changed") {
+	if code, _, stderr := runMain("member", "remove", "eve@example.com"); code != 1 || !strings.Contains(stderr, "eve@example.com has no rule, added no device and holds no live pass: nothing changed") {
 		t.Fatalf("member remove of no member exit %d: %s", code, stderr)
 	}
 	f.with(func() { f.admin = false })
@@ -298,6 +306,36 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	}
 }
 
+// TestMemberRemoveSaysWhatWentAndWhatStays: the devices the member added, the owner's own passes for the member's name
+// (named with their revoke command, not revoked), and a refusal after the rule went: the passes that stay valid.
+func TestMemberRemoveSaysWhatWentAndWhatStays(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	runMain("member", "add", "dora@example.com")
+	ci := strings.Repeat("d", 32)
+	f.with(func() {
+		f.removeFields = map[string]any{"devices_removed": []string{"doras-box"},
+			"owner_passes": []map[string]any{{"jti": ci, "sub": "dora_ci", "exp": 1795187811}}}
+	})
+	code, _, stderr := runMain("member", "remove", "dora@example.com")
+	if code != 0 || !strings.Contains(stderr, "removed dora@example.com: their rule is deleted; the devices they added are off the list: doras-box (each keeps running until sudo device-access uninstall on it") ||
+		!strings.Contains(stderr, "a pass you signed with device-access pass for dora_ci stays valid until "+passExpiry(1795187811)+": revoke it with device-access revoke "+ci) {
+		t.Fatalf("member remove exit %d: %s", code, stderr)
+	}
+	live := strings.Repeat("e", 32)
+	f.with(func() {
+		f.removeStatus = http.StatusConflict
+		f.removeFields = map[string]any{"error": "the rule is deleted; the member's live passes are not revoked yet: they do not fit the owner record now",
+			"not_revoked": []map[string]any{{"jti": live, "exp": 1795187811}}}
+	})
+	runMain("member", "add", "dora@example.com")
+	code, _, stderr = runMain("member", "remove", "dora@example.com")
+	if code != 1 || !strings.Contains(stderr, "removing dora@example.com: their rule is deleted\n") ||
+		!strings.Contains(stderr, "the issuer: the rule is deleted; the member's live passes are not revoked yet: they do not fit the owner record now; still valid: "+live+" until "+passExpiry(1795187811)) {
+		t.Fatalf("member remove refused after the rule went: exit %d %s", code, stderr)
+	}
+}
+
 func sameMember(a, b contractMember) bool {
 	return a.Email == b.Email && slices.Equal(a.Devices, b.Devices) && slices.Equal(a.Kinds, b.Kinds) && a.MaxDays == b.MaxDays && a.MayAddDevices == b.MayAddDevices
 }
@@ -309,7 +347,9 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	f.loggedIn(t, store)
 	f.with(func() { f.admin, f.rule, f.joinOnSign = false, everyDevice(), true })
 	code, stdout, stderr := runMain("add", "pi-7", "--wait", "1m")
+	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
 	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") ||
+		!strings.Contains(stderr, "this device will trust the owner key "+ownerKey+" of the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER): a pass works on it only when that issuer signed it") ||
 		!strings.Contains(stderr, "pi-7 is ready") || !strings.Contains(stderr, "a member whose rule covers every device reaches it now: device-access exec pi-7 -- uname -a") {
 		t.Fatalf("add as a member exit %d: %s %s", code, stdout, stderr)
 	}
@@ -339,7 +379,8 @@ func TestRemoveTakesADeviceOffTheList(t *testing.T) {
 	}
 	code, _, stderr := runMain("remove", "pi-7")
 	if code != 0 || !strings.Contains(stderr, "removed pi-7 from the issuer's list and "+known.path+": no new pass names it. A pass granted before still names it and works on it until it expires") ||
-		!strings.Contains(stderr, "the device keeps running until sudo device-access uninstall runs on it") {
+		!strings.Contains(stderr, "the device keeps running until sudo device-access uninstall runs on it") ||
+		!strings.Contains(stderr, "Added again, it has a new node key: a bundle made before (device-access pass) names the old one and no longer reaches it, so give new bundles") {
 		t.Fatalf("remove exit %d: %s", code, stderr)
 	}
 	f.with(func() {
@@ -379,6 +420,12 @@ func TestDevicesInTheIssuerModeListsWhatTheRuleCovers(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online (record published 0s ago, node v-test)") || strings.Count(stdout, "\n") != 1 {
 		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
 	}
+	// The owner sees every device, whatever his rule names (finding 11: his registered list follows his rule).
+	f.with(func() { f.admin = true })
+	code, stdout, stderr = runMain("devices")
+	if code != 0 || !strings.Contains(stdout, "jetson-1  node key ") || !strings.Contains(stdout, "\npi-2  node key ") {
+		t.Fatalf("devices as the owner exit %d: %q %s", code, stdout, stderr)
+	}
 }
 
 // TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits: a record older than status calls online is said on stderr,
@@ -404,7 +451,9 @@ func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	f.with(func() { f.withoutMemberRoutes = true })
 	device := newFakeDevice(t, f, "jetson-1")
 	id := requestGranted(t, f, store, time.Hour, "jetson-1", "--kinds", "info,exec")
-	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || stderr != "" {
+	// The pass cannot be checked (no GET /me): it carries the order as it is, and one stderr line says so.
+	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" ||
+		!strings.Contains(stderr, "device-access: the pass of anna was not checked with the issuer (GET /me failed: the issuer has no GET /me") {
 		t.Fatalf("exec exit %d: %q %q", code, stdout, stderr)
 	}
 	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "\nmember: unknown (the issuer has no GET /me") || !strings.Contains(stdout, "\nuser anna ") {
@@ -417,7 +466,7 @@ func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online") || !strings.Contains(stderr, "these are the devices enrolled on this machine") {
 		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
 	}
-	if code, _, stderr := runMain("exec", "pi-2", "--", "true"); code != execFailed || !strings.Contains(stderr, "no pass of yours names pi-2, and the issuer did not say what your rule covers (the issuer has no GET /me") {
+	if code, _, stderr := runMain("exec", "pi-2", "--", "true"); code != execFailed || !strings.Contains(stderr, "no pass of yours names pi-2, and the issuer did not say what your rule covers: the issuer has no GET /me") {
 		t.Fatalf("exec pi-2 exit %d: %s", code, stderr)
 	}
 	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "the issuer answered 404 to GET /members") {

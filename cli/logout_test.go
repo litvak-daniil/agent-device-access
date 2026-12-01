@@ -55,7 +55,7 @@ func TestLogoutRevokesEveryPassThisMachineGotThenDeletesThem(t *testing.T) {
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "renewed the pass of anna") {
+	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "device-access: got a pass of anna by your rule") {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	renewed, err := loadIdentity(store, "anna")
@@ -96,9 +96,10 @@ func TestLogoutRevokesEveryPassThisMachineGotThenDeletesThem(t *testing.T) {
 	}
 }
 
-// TestLogoutThatCannotRevokeStillDeletesAndSaysWhatStaysLive: the users' share of the owner record is full (409), the
-// issuer stored the revocation but did not publish it (502), the issuer is down: the session and the pass's items are
-// deleted all the same, and the command exits 1 naming the jti, until when it stays valid, why, and how to revoke it.
+// TestLogoutThatCannotRevokeStillDeletesAndSaysWhatStaysLive: the places of the owner record for revokes are full
+// (409), the issuer stored the revocation but did not publish it (502), the issuer is down: the session and the pass's
+// items are deleted all the same, and the command exits 1 naming the jti, until when it stays valid, why, and how to
+// revoke it.
 func TestLogoutThatCannotRevokeStillDeletesAndSaysWhatStaysLive(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -107,7 +108,7 @@ func TestLogoutThatCannotRevokeStillDeletesAndSaysWhatStaysLive(t *testing.T) {
 		{"the users' list is full", func(_ *testing.T, f *fakeIssuer) func(string) string {
 			f.with(func() { f.revokeStatus = http.StatusConflict })
 			return func(string) string {
-				return "the issuer answered 409 to POST /revoke: the revocation list has no room left for users; ask the owner to revoke"
+				return "the issuer answered 409 to POST /revoke: the owner record has no room for this revoke: 17 revoked passes would be listed, over the 16 a revoke may list"
 			}
 		}},
 		{"stored but not published", func(_ *testing.T, f *fakeIssuer) func(string) string {
@@ -145,14 +146,13 @@ func TestLogoutThatCannotRevokeStillDeletesAndSaysWhatStaysLive(t *testing.T) {
 	}
 }
 
-// TestLogoutWithoutPassesDeletesOnlyTheSessionAsBefore: no pass from the issuer here (a request that waits for the
-// owner's approval, a bundle kept with `use`): nothing is revoked, the session alone goes, and logout says what it said
-// before.
+// TestLogoutWithoutPassesDeletesOnlyTheSessionAsBefore: no pass from the issuer here (a request the issuer refused, a
+// bundle kept with `use`): nothing is revoked, the session alone goes, and logout says what it said before.
 func TestLogoutWithoutPassesDeletesOnlyTheSessionAsBefore(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.devices["jetson-1"] = randomKey() })
-	if code, _, stderr := runMain("request", "jetson-1"); code != 1 || !strings.Contains(stderr, "waiting for the owner's approval") {
+	if code, _, stderr := runMain("request", "jetson-1"); code != 1 || !strings.Contains(stderr, fakeNoRule) {
 		t.Fatalf("request exit %d: %s", code, stderr)
 	}
 	keepOwnersBundle(t)
@@ -208,7 +208,7 @@ func TestARenewalListsThePassItReplaces(t *testing.T) {
 	if err := store.Delete(issuerPassesAccount); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "renewed the pass of anna") {
+	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "device-access: got a pass of anna by your rule") {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	renewed, err := loadIdentity(store, "anna")
@@ -254,7 +254,7 @@ func TestALogoutWhoseDeleteFailsStillNamesWhatStaysLiveAndKeepsTheList(t *testin
 	f.with(func() { f.revokeStatus = http.StatusConflict })
 	var stdout, stderr bytes.Buffer
 	err = logout(deleteRefused{fileStore: store, account: senderAccount("anna")}, iss, &output{stdout: &stdout, stderr: &stderr})
-	why := "the issuer answered 409 to POST /revoke: the revocation list has no room left for users; ask the owner to revoke"
+	why := "the issuer answered 409 to POST /revoke: the owner record has no room for this revoke: 17 revoked passes would be listed, over the 16 a revoke may list"
 	if want := notRevokedText(id, why) + "\nsecurity could not delete device-access/sender:anna (exit 51)"; err == nil || err.Error() != want {
 		t.Fatalf("logout: %v, want %q", err, want)
 	}

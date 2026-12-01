@@ -59,13 +59,16 @@ type registeredDevice struct {
 	NodeKey string `json:"node_key"`
 }
 
-// meAnswer is GET /me: the caller's email, whether he is the owner (ISSUER_ADMINS), his rule (nil without one), and
-// the registered devices the rule covers now (every one for the owner).
+// meAnswer is GET /me: the caller's email, whether he is the owner (ISSUER_ADMINS), his rule (nil without one), the
+// registered devices the rule covers now (the owner's too), every registered device for the owner only (AllDevices),
+// and the jtis of his passes that are neither revoked nor expired (Live; nil from a function deployed before it).
 type meAnswer struct {
 	Email      string             `json:"email"`
 	Admin      bool               `json:"admin"`
 	Rule       *ruleAnswer        `json:"rule"`
 	Registered []registeredDevice `json:"registered"`
+	AllDevices []registeredDevice `json:"all_devices"`
+	Live       *[]string          `json:"live"`
 }
 
 // errNoMe: the issuer answered GET /me 404, a function deployed before the member flow (design §3.11.8).
@@ -119,21 +122,39 @@ type memberBody struct {
 	MayAddDevices bool     `json:"may_add_devices"`
 }
 
-// memberAdded is the answer of POST /member-add.
+// memberAdded is the answer of POST /member-add, on 200 and, with Error, when the live passes the new rule no longer
+// covers were not revoked or not published (409, 502): the publication's fields (revokeAnswer) when some were revoked.
 type memberAdded struct {
 	ruleAnswer
-	Email       string `json:"email"`
-	UserCreated bool   `json:"user_created"`
-	Rule        string `json:"rule"` // "added" or "updated"
-}
-
-// memberRemoved is the answer of POST /member-remove: the publication's fields (revokeAnswer) when a live pass was
-// revoked, and the member's.
-type memberRemoved struct {
 	revokeAnswer
 	Email       string   `json:"email"`
-	RuleDeleted bool     `json:"rule_deleted"`
+	UserCreated bool     `json:"user_created"`
+	Rule        string   `json:"rule"` // "added" or "updated"
 	Revoked     []string `json:"revoked"`
+	NotRevoked  []struct {
+		Jti string `json:"jti"`
+		Exp int64  `json:"exp"`
+	} `json:"not_revoked"`
+}
+
+// memberRemoved is the answer of POST /member-remove, on 200 and, with Error, on the refusals after the rule was
+// deleted (409, 502): the publication's fields (revokeAnswer) when live passes were revoked, the member's, and the
+// owner's passes for the member's name, which member remove names and does not revoke.
+type memberRemoved struct {
+	revokeAnswer
+	Email          string   `json:"email"`
+	RuleDeleted    bool     `json:"rule_deleted"`
+	DevicesRemoved []string `json:"devices_removed"`
+	Revoked        []string `json:"revoked"`
+	NotRevoked     []struct {
+		Jti string `json:"jti"`
+		Exp int64  `json:"exp"`
+	} `json:"not_revoked"`
+	OwnerPasses []struct {
+		Jti string `json:"jti"`
+		Sub string `json:"sub"`
+		Exp int64  `json:"exp"`
+	} `json:"owner_passes"`
 }
 
 // runMember is the command member: add, list or remove (the owner, through the issuer).
@@ -155,6 +176,9 @@ func runMember(e *env, args []string) error {
 		}
 		if iss == nil {
 			return needIssuer("member")
+		}
+		if err := checkDays(*days); err != nil {
+			return err
 		}
 		body := memberBody{Email: email, Devices: wire.CommaList(*devices), Kinds: wire.CommaList(*kinds), MaxDays: *days, MayAddDevices: !*noAdd}
 		if *devices == "all" {
@@ -193,13 +217,25 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 		}
 	}
 	var answer memberAdded
-	if _, err := iss.call(http.MethodPost, "/member-add", body, &answer); err != nil {
+	status, err := memberCall(iss, "/member-add", body, &answer)
+	if err != nil {
 		return err
 	}
-	out.print(answer.line(answer.Email))
 	who := withoutControls(answer.Email)
+	if answer.Sub != "" {
+		out.print(answer.line(answer.Email))
+	}
+	printResults(answer.revokeAnswer, out)
+	if status != http.StatusOK {
+		return fmt.Errorf("the issuer: %s%s", withoutControls(answer.Error), stillLive(answer.NotRevoked))
+	}
 	if answer.Rule == "updated" {
-		out.say("updated the rule of %s (%s); a pass granted before keeps what it names until it expires", who, withoutControls(answer.Sub))
+		revoked := "every live pass of theirs is inside it"
+		if len(answer.Revoked) > 0 {
+			revoked = fmt.Sprintf("their live passes wider than it are revoked (%d: %s; owner record rev_seq %d, devices take it within 5 min), and their next info or exec gets a pass by the new rule",
+				len(answer.Revoked), withoutControls(strings.Join(answer.Revoked, ",")), answer.RevSeq)
+		}
+		out.say("updated the rule of %s (%s): %s", who, withoutControls(answer.Sub), revoked)
 		return nil
 	}
 	created := "an existing user of the project"
@@ -209,6 +245,44 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 	out.say("added %s as %s, %s: they sign in with Google under that email. Give them the sign-in link (device-access link) and two commands: device-access login <sign-in link>, then device-access exec <device> -- uname -a",
 		who, withoutControls(answer.Sub), created)
 	return nil
+}
+
+// memberCall is POST of the member add or remove body: 200, and also 409 or 502 with the answer's fields (what was done
+// before the refusal); any other status is the issuer's error.
+func memberCall(iss *issuer, route string, body, answer any) (int, error) {
+	status, raw, err := iss.function(http.MethodPost, route, body)
+	if err != nil {
+		return status, err
+	}
+	if status != http.StatusOK && status != http.StatusConflict && status != http.StatusBadGateway {
+		return status, fmt.Errorf("the issuer answered %d to POST %s: %s", status, route, errorText(raw))
+	}
+	if err := json.Unmarshal(raw, answer); err != nil {
+		return status, fmt.Errorf("the issuer's answer to POST %s is not the JSON of the contract: %w", route, err)
+	}
+	return status, nil
+}
+
+// printResults prints what each gateway answered to the owner record, the issuer's text cleaned as errorText cleans it.
+func printResults(answer revokeAnswer, out *output) {
+	for _, result := range answer.Results {
+		out.print(fmt.Sprintf("%s  %s  %s", withoutControls(result.Gateway), withoutControls(fmt.Sprint(result.Status)), withoutControls(result.Detail)))
+	}
+}
+
+// stillLive names the passes the issuer could not revoke, each with its expiry, for an error: "" when none.
+func stillLive(passes []struct {
+	Jti string `json:"jti"`
+	Exp int64  `json:"exp"`
+}) string {
+	if len(passes) == 0 {
+		return ""
+	}
+	named := make([]string, 0, len(passes))
+	for _, pass := range passes {
+		named = append(named, fmt.Sprintf("%s until %s", withoutControls(pass.Jti), passExpiry(float64(pass.Exp))))
+	}
+	return "; still valid: " + strings.Join(named, ", ")
 }
 
 func memberList(iss *issuer, out *output) error {
@@ -230,35 +304,44 @@ func memberList(iss *issuer, out *output) error {
 	return nil
 }
 
-// memberRemove deletes the member's rule and revokes his live passes: 200, or 502 with the same body when the record
-// was stored but not published (the issuer's error says what to run).
+// memberRemove deletes the member's rule and the devices they added, then revokes their live passes (design §3.12.4):
+// 200; 502 when the record was stored but not published, or the board could not be read; 409 when a newer record is
+// on the board or the passes do not fit the owner record now. The rule is deleted in every case the issuer answered.
+// The owner's own passes for the member's name are listed with the command that revokes each.
 func memberRemove(iss *issuer, email string, out *output) error {
-	status, raw, err := iss.function(http.MethodPost, "/member-remove", map[string]string{"email": email})
+	var answer memberRemoved
+	status, err := memberCall(iss, "/member-remove", map[string]string{"email": email}, &answer)
 	if err != nil {
 		return err
 	}
-	if status != http.StatusOK && status != http.StatusBadGateway {
-		return fmt.Errorf("the issuer answered %d to POST /member-remove: %s", status, errorText(raw))
-	}
-	var answer memberRemoved
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return fmt.Errorf("the issuer's answer to POST /member-remove is not the JSON of the contract: %w", err)
-	}
-	for _, result := range answer.Results {
-		out.print(fmt.Sprintf("%s  %s  %s", withoutControls(result.Gateway), withoutControls(fmt.Sprint(result.Status)), withoutControls(result.Detail)))
-	}
-	if status == http.StatusBadGateway {
-		return fmt.Errorf("the issuer: %s", withoutControls(answer.Error))
-	}
+	printResults(answer.revokeAnswer, out)
 	who := withoutControls(email)
+	done := "their rule is deleted"
+	if !answer.RuleDeleted {
+		done = "they had no rule"
+	}
+	if len(answer.DevicesRemoved) > 0 {
+		done += fmt.Sprintf("; the devices they added are off the list: %s (each keeps running until sudo device-access uninstall on it, and a pass granted before still works on it until it expires)",
+			withoutControls(strings.Join(answer.DevicesRemoved, ",")))
+	}
+	for _, pass := range answer.OwnerPasses {
+		out.say("a pass you signed with device-access pass for %s stays valid until %s: revoke it with device-access revoke %s",
+			withoutControls(pass.Sub), passExpiry(float64(pass.Exp)), withoutControls(pass.Jti))
+	}
+	if status != http.StatusOK {
+		out.say("removing %s: %s", who, done)
+		return fmt.Errorf("the issuer: %s%s", withoutControls(answer.Error), stillLive(answer.NotRevoked))
+	}
 	switch {
 	case len(answer.Revoked) > 0:
-		out.say("removed %s: the rule is deleted, and their live passes are revoked (%d: %s); the issuer published owner record rev_seq %d; devices take it within 5 min",
-			who, len(answer.Revoked), withoutControls(strings.Join(answer.Revoked, ",")), answer.RevSeq)
-	case answer.RuleDeleted:
-		out.say("removed %s: the rule is deleted; they held no live pass", who)
+		out.say("removed %s: %s; their live passes are revoked (%d: %s); the issuer published owner record rev_seq %d; devices take it within 5 min",
+			who, done, len(answer.Revoked), withoutControls(strings.Join(answer.Revoked, ",")), answer.RevSeq)
+	case answer.RevSeq > 0:
+		out.say("removed %s: %s; their passes were revoked before, and the issuer published owner record rev_seq %d with them", who, done, answer.RevSeq)
+	case answer.RuleDeleted || len(answer.DevicesRemoved) > 0:
+		out.say("removed %s: %s; they held no live pass", who, done)
 	default:
-		return errors.New(who + " has no rule and holds no live pass: nothing changed")
+		return errors.New(who + " has no rule, added no device and holds no live pass: nothing changed")
 	}
 	return nil
 }

@@ -159,6 +159,19 @@ Each step is one command; run them in order in one shell.
 an owner of its own, with a fresh owner key. The function's log (one line per call, with the caller's `aal`) is
 `$d/serve.log`.
 
+### The issuer's SQL on a local Supabase
+
+The function's tests run against an in-memory fake of the SQL functions; their real semantics (the grant against the
+rule and at the cap, the revoke limits, member remove and its room in the owner record, a narrowed rule, a member whose
+Auth user was deleted, the devices' keys and count) are pgTAP scenarios in
+[`supabase/tests/issuer_rules_test.sql`](supabase/tests/issuer_rules_test.sql). With the local stack of the section
+above started (`supabase start ...`; `supabase db reset` first applies every migration to an empty database):
+
+    supabase test db
+
+It runs the file in one transaction and rolls it back, so the database keeps what it held. Run it when a change
+touches `supabase/migrations/` or the function's calls to it. Not in CI (the Docker stack, see "Not covered" 23).
+
 ## What is tested where
 
 Three kinds of test, and a scenario counts as tested on an OS only by the kind that runs on that OS:
@@ -194,12 +207,12 @@ Owner, local mode:
 7. `remove`: Go gap for the local mode (`cli/member_flow_test.go:329` is the issuer mode); smoke S13 and
    `tests/smoke/test_device_smoke.py` (the device keeps running, a pass granted before still works).
 
-Owner and member, issuer mode (`member`, `link`, `approve`, `import`, and `add`, `pass`, `revoke`, `remove`
-through the issuer):
+Owner and member, issuer mode (`member`, `link`, `import`, and `add`, `pass`, `revoke`, `remove` through the issuer):
 
-8. Go against a fake issuer: [`cli/member_flow_test.go:245`](cli/member_flow_test.go) (`member`), `:59` (`link`),
-   [`cli/issuer_test.go:909`](cli/issuer_test.go) (`approve`), `cli/import_test.go:22` (`import`), `cli/member_flow_test.go:329`
-   (`remove`). Against a real Supabase: VM I1-I9 only, so on Linux only. Smoke: none, see "Not covered".
+8. Go against a fake issuer: [`cli/member_flow_test.go:248`](cli/member_flow_test.go) (`member`), `:311` (what member
+   remove says), `:41` (`link`), `cli/import_test.go:22` (`import`), `cli/member_flow_test.go:369` (`remove`). The
+   issuer's SQL functions on a real Postgres: `supabase/tests/issuer_rules_test.sql` (below). Against a real Supabase:
+   VM I1-I9 only, so on Linux only. Smoke: none, see "Not covered".
 
 User:
 
@@ -210,10 +223,11 @@ User:
     each OS, `shell_unix_test.go`, `shell_windows_test.go`); smoke S11 (exit 3, both streams, "kind not in token").
 11. `update` and `rollback`: Go [`cli/update_test.go:148`](cli/update_test.go), `:245`; smoke S6, S7 on all three; VM
     U2-U5, also from 16b7710 and v0.7.0.
-12. `login`, `mfa enroll`, `logout`, `request`, the renewal: Go against a fake issuer
+12. `login`, `mfa enroll`, `logout`, `request`, the renewal and the check before an order: Go against a fake issuer
     ([`cli/login_test.go:143`](cli/login_test.go), `:192`, [`cli/logout_test.go:53`](cli/logout_test.go),
-    `cli/issuer_test.go:955`, [`cli/renewal_test.go:351`](cli/renewal_test.go)); real Supabase: VM I2-I8. The
-    browser's Google or GitHub page is tested nowhere (the callback is: `cli/login_test.go:69`).
+    `cli/issuer_test.go:950`, [`cli/renewal_test.go:328`](cli/renewal_test.go), `:514` (a revoked pass replaced by the
+    narrowed rule), `:550` (a device paired again)); real Supabase: VM I2-I8. The browser's Google or GitHub page is
+    tested nowhere (the callback is: `cli/login_test.go:69`).
 
 Device (as root or Administrator):
 

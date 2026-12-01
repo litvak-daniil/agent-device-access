@@ -93,7 +93,9 @@ func (m *localMode) signPass(user string, sender ed25519.PrivateKey, devices, ki
 	if err != nil {
 		return "", wire.Token{}, err
 	}
-	token := wire.Token{V: wire.Version, Typ: "token", Sub: user, Kinds: kinds, Exp: float64(time.Now().Add(time.Duration(days) * day).Unix())}
+	// In whole seconds, not a time.Duration: days is checked to 1..maxPassDays (owner.pass), and seconds cannot overflow.
+	exp := time.Now().Unix() + int64(days)*int64(day/time.Second)
+	token := wire.Token{V: wire.Version, Typ: "token", Sub: user, Kinds: kinds, Exp: float64(exp)}
 	for _, device := range devices {
 		key, ok := pins[device]
 		if !ok {
@@ -143,9 +145,12 @@ func (m *localMode) revoke(jti string) error {
 	}
 	exp, known := state.Revoked[jti]
 	if !known {
-		if exp, known = passes[jti]; !known {
-			return fmt.Errorf("%s is not a pass this owner granted, or it expired over a day ago (then every device refuses it as expired)", jti)
-		}
+		exp, known = passes[jti]
+	}
+	// A pass that expired over a day ago is not listed any more (current drops it), so revoking it would list nothing:
+	// refused as an unknown one, before anything is stored or published.
+	if _, listed := current(map[string]float64{jti: exp})[jti]; !known || !listed {
+		return fmt.Errorf("%s is not a pass this owner granted, or it expired over a day ago (then every device refuses it as expired)", jti)
 	}
 	pub := ownerKey.Public().(ed25519.PublicKey)
 	if err := m.checkNoNewerOwnerRecord(pub, state.TimestampUs, jti); err != nil {
@@ -184,7 +189,7 @@ func (m *localMode) revoke(jti string) error {
 		return fmt.Errorf("after the write the gateways serve another owner record than rev_seq %d (%v; %s); it is stored: run device-access revoke %s again",
 			state.RevSeq, err, pkarr.ResultsText(results), jti)
 	}
-	m.out.say("revoked %s; owner record rev_seq %d with %d unexpired revoked passes published; devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back", jti, state.RevSeq, len(jtis))
+	m.out.say("revoked %s; owner record rev_seq %d with %d unexpired revoked passes published; %s", jti, state.RevSeq, len(jtis), revokeTakesEffect)
 	return nil
 }
 
