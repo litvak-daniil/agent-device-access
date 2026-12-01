@@ -72,7 +72,7 @@ func (c *cliStand) secret(account string) string {
 
 var (
 	inviteInLine = regexp.MustCompile(`^f=\$\(mktemp\) && curl -fsSLo "\$f" '[^']+' && echo "[0-9a-f]{64}  \$f" \| sha256sum -c - && chmod \+x "\$f" && printf '%s\\n' '([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)' \| sudo "\$f" join - && rm -f "\$f"$`)
-	codeInLine   = regexp.MustCompile(`^chmod \+x d && sudo \./d join ([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}) --gateways (\S+)$`)
+	codeInLine   = regexp.MustCompile(`^chmod \+x d && printf %s ([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}) \| sudo \./d join --gateways (\S+)$`)
 )
 
 // inviteOf is the invite in the one line among what add printed.

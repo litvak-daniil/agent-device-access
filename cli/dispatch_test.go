@@ -45,8 +45,9 @@ func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
 		{[]string{"check", "now"}, 2, usageStart},
 		{[]string{"uninstall", "--bogus"}, 2, usageStart},
 		{[]string{"uninstall", "--purge", "now"}, 2, usageStart},
-		{[]string{"join"}, 2, usageStart},
-		{[]string{"join", "--gateways", "http://gateway.test"}, 2, usageStart},
+		{[]string{"join", "--nope"}, 2, usageStart},
+		{[]string{"join", "--gateways", "http://gateway.test", "now"}, 2, usageStart},
+		{[]string{"join", "--gateways", "ftp://gateway.test"}, 1, `device-access: --gateways: "ftp://gateway.test" is not a http:// or https:// URL`},
 		{[]string{"join", "-", "now"}, 2, usageStart},
 		{[]string{"join", "-", "--nope"}, 2, usageStart},
 		{[]string{"join", "-", "--gateways", "ftp://gateway.test"}, 1, `device-access: --gateways: "ftp://gateway.test" is not a http:// or https:// URL`},
@@ -171,6 +172,10 @@ func TestABadFlagReachesOnlyTheCLIsOwnStderr(t *testing.T) {
 	}
 	if code, _, stderr := runMain("status", "--nope"); code != 2 || stderr != usage {
 		t.Fatalf("status --nope: exit %d, stderr %q", code, stderr)
+	}
+	// A device name is no argument of status: it would show the default user, not the one asked for.
+	if code, _, stderr := runMain("status", "jetson-1", "--sender", "claude"); code != 2 || stderr != usage {
+		t.Fatalf("status jetson-1 --sender claude: exit %d, stderr %q", code, stderr)
 	}
 }
 

@@ -22,8 +22,44 @@ func TestWriteReplacesTheFile(t *testing.T) {
 	if content, _ := os.ReadFile(path); string(content) != "new" {
 		t.Fatalf("the file holds %q, want \"new\"", content)
 	}
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Fatalf("a write left %s.tmp: %v", path, err)
+	assertOnlyTheFile(t, path)
+}
+
+// assertOnlyTheFile: the directory of path holds path, a left-over path+".tmp" of a crash, and nothing else.
+func assertOnlyTheFile(t *testing.T, path string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if name := filepath.Join(filepath.Dir(path), entry.Name()); name != path && name != path+".tmp" {
+			t.Errorf("a write left %s", name)
+		}
+	}
+}
+
+// TestWriteDoesNotShareATempFileWithAnotherWriter: a file named path+".tmp" that is another hard link to a file a
+// second writer holds open is not written through: each Write has a temp file of its own, so two writers of one
+// path never share an inode and never mix their bytes.
+func TestWriteDoesNotShareATempFileWithAnotherWriter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "known_devices")
+	other := filepath.Join(dir, "the-other-writers-file")
+	if err := os.WriteFile(other, []byte("the other writer's bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, path+".tmp"); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if err := Write(path, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if content, _ := os.ReadFile(other); string(content) != "the other writer's bytes" {
+		t.Fatalf("the write went through the shared temp file: %q", content)
+	}
+	if content, _ := os.ReadFile(path); string(content) != "new" {
+		t.Fatalf("the file holds %q", content)
 	}
 }
 
@@ -37,7 +73,5 @@ func TestAFailedRenameLeavesNoTempFile(t *testing.T) {
 	if err := Write(path, []byte("new"), 0o600); err == nil {
 		t.Fatal("a rename over a directory succeeded")
 	}
-	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-		t.Fatalf("a failed rename left %s.tmp: %v", path, err)
-	}
+	assertOnlyTheFile(t, path)
 }

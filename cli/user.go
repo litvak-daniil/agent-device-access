@@ -47,7 +47,7 @@ func runStatus(e *env, args []string) error {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
-	if err := flags.Parse(args); err != nil {
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
 	return status(e.store, e.board, e.iss, *sender, e.out)

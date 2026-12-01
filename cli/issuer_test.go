@@ -1034,7 +1034,7 @@ func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.
 	f.with(func() { f.joinOnSign = true })
 	code, stdout, stderr := runMain("add", "jetson-1", "--wait", "1m")
 	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
-	if code != 0 || !strings.Contains(stdout, "sudo ./d join ") || !strings.Contains(stderr, "which must be yours: "+ownerKey) || !strings.Contains(stderr, "jetson-1 is ready") {
+	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") || !strings.Contains(stderr, "which must be yours: "+ownerKey) || !strings.Contains(stderr, "jetson-1 is ready") {
 		t.Fatalf("add exit %d: %s %s", code, stdout, stderr)
 	}
 	var joined, registered string

@@ -77,7 +77,10 @@ func (o *owner) putCode(p *published) error {
 func (o *owner) watchCode(p *published) error {
 	if time.Since(p.checked) >= checkCodeEvery {
 		p.checked = time.Now()
-		packet, _ := o.board.client.GetNewest(context.Background(), p.code.RecordKey().Public().(ed25519.PublicKey))
+		packet, results := o.board.client.GetNewest(context.Background(), p.code.RecordKey().Public().(ed25519.PublicKey))
+		if !gatewaysAnswered(packet, results) {
+			return fmt.Errorf("no gateway answered the check of the short code's record (%s): add cannot tell whether someone else wrote under the code %s; run add %s again when the gateways answer", pkarr.ResultsText(results), p.code, p.device)
+		}
 		if packet != nil && (packet.Timestamp > p.timestamp || (packet.Timestamp == p.timestamp && !bytes.Equal(packet.V, p.v))) {
 			return fmt.Errorf("someone else who knows the code %s wrote under it (a record of timestamp %d, add wrote %d): a device that joins with the code now trusts another owner key. If %s ran the lines already, `device-access enroll %s` pins it when its join printed your owner key; otherwise do not run them, run add again and keep the new code to yourself until the device ran it",
 				p.code, packet.Timestamp, p.timestamp, p.device, p.device)

@@ -29,18 +29,15 @@ when its sha256 matches, and print its version.
 
 macOS:
 
-    f=device-access-darwin-$(uname -m | sed s/x86_64/amd64/); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f
-    curl -fsSLO $u -O $u.sha256 && shasum -a 256 -c $f.sha256 && chmod +x $f && mv $f device-access && ./device-access version
+    f=device-access-darwin-$(uname -m | sed s/x86_64/amd64/); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f; curl -fsSLO $u -O $u.sha256 && shasum -a 256 -c $f.sha256 && chmod +x $f && mv $f device-access && ./device-access version
 
 Linux:
 
-    f=device-access-linux-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/'); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f
-    curl -fsSLO $u -O $u.sha256 && sha256sum -c $f.sha256 && chmod +x $f && mv $f device-access && ./device-access version
+    f=device-access-linux-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/'); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f; curl -fsSLO $u -O $u.sha256 && sha256sum -c $f.sha256 && chmod +x $f && mv $f device-access && ./device-access version
 
 Windows, in PowerShell:
 
-    $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"
-    curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
+    $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
 Below it is called `device-access`: run it as `./device-access` (`.\device-access.exe` on Windows) in that folder, or
 move it into a folder on your PATH. Every release: [Releases](https://github.com/litvak-daniil/agent-device-access/releases).
@@ -57,7 +54,7 @@ The owner added your email and sent you the sign-in link.
    with its exit code. The first time, it gets you a pass by the rule the owner set for you; the pass renews itself.
 
 `device-access devices` lists the devices you may use and whether each is online; `device-access info <device>` gives
-its OS, memory and free disk. The command runs as root in `/bin/sh` (as SYSTEM in `cmd.exe` on a Windows device). If
+its OS, memory and free disk. `exec` runs the command as root in `/bin/sh` (as SYSTEM in `cmd.exe` on a Windows device). If
 the owner lets you add devices (the default), `device-access add <name>` works for you as in [Owner](#owner) 1. A
 pass outside your rule, the owner's approval, the renewal: [`docs/issuer.md`](docs/issuer.md).
 
@@ -76,7 +73,7 @@ keeps it.
    `device-access member add anna@example.com`, and send them the sign-in link that `device-access link` prints.
 3. One user or agent, without an issuer: `device-access pass claude --devices jetson-1 --days 1` prints a bundle.
    Whoever holds it runs `DEVICE_ACCESS_BUNDLE=<bundle> device-access exec jetson-1 -- uname -a`.
-4. Taking access back: `device-access revoke <jti>` (`pass` prints the jti, `status` shows it; devices refuse the
+4. Taking access back: `device-access revoke <jti>` (the jti is the pass's id: `pass` prints it, `status` shows it; devices refuse the
    pass within 5 minutes), or `device-access member remove anna@example.com`.
 
 **A pass that grants `exec` is root on the device** (SYSTEM on Windows): give `exec` only to someone you would give a
@@ -106,9 +103,10 @@ it is not, the device puts the old install back by itself and `update` exits 1 s
 
 ## Read more
 
-How it works, in short: a device publishes how to reach it on public Pkarr gateways and takes orders from public
-Nostr relays, encrypted to it; it checks the owner's signature on the pass and the sender's on the order, runs it and
-signs the answer. It needs only outbound TCP 443.
+How it works, in short: a device publishes how to reach it on public Pkarr gateways (HTTPS servers in front of
+the Mainline DHT, a worldwide signed phone book) and takes orders from public Nostr relays (public message servers that
+pass sealed messages), encrypted to it ([`docs/how-it-works.md`](docs/how-it-works.md)); it checks the owner's signature on the pass and the sender's on the order, runs it and
+signs the answer. It needs only outbound TCP 443 and DNS.
 
 1. [`docs/reference.md`](docs/reference.md): the quick start the tests run, every command, examples with their
    output, where everything lives, the known limits, what it has run on.

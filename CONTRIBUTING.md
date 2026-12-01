@@ -81,20 +81,79 @@ Runtime gives the function `SUPABASE_URL` and `SUPABASE_SECRET_KEYS` (`{"default
 itself, so the env file holds only the three secrets of `supabase/README.md`. `config.toml` reads the Google client
 from the shell: any value starts the stack, and Google sign-in itself does not work locally (`login --password` does).
 
-```sh
-export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
-supabase start -x studio,realtime,storage-api,imgproxy,logflare,vector,supavisor,postgres-meta,mailpit
-d=$(mktemp -d) && umask 077 && supabase status -o json > "$d/status.json"
-python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["SECRET_KEY"])' "$d/status.json" > "$d/secret"
-python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$d/password"
-email="owner-$(python3 -c 'import secrets; print(secrets.token_hex(4))')@example.com"
-python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[2], "password": open(sys.argv[1]).read().strip(), "email_confirm": True}))' "$d/password" "$email" | curl -fsS http://127.0.0.1:54321/auth/v1/admin/users -H "apikey: $(cat "$d/secret")" -H 'Content-Type: application/json' -d @- | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' > "$d/admin_id"
-{ printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'ISSUER_ADMINS=%s\n' "$(cat "$d/admin_id")"; printf 'PKARR_GATEWAYS=%s\n' 'https://pkarr.pubky.app,https://relay.pkarr.org'; } > "$d/functions.env"
-supabase functions serve --env-file "$d/functions.env" > "$d/serve.log" 2>&1 & serve=$!
-until grep -q 'Serving functions' "$d/serve.log"; do sleep 1; done
-DEVICE_ACCESS_ISSUER=http://127.0.0.1:54321 DEVICE_ACCESS_ISSUER_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["PUBLISHABLE_KEY"])' "$d/status.json")" DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE="$d/secret" DEVICE_ACCESS_TEST_ADMIN_EMAIL="$email" DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE="$d/password" uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1
-kill "$serve"; supabase stop
-```
+Each step is one command; run them in order in one shell.
+
+1. Google's client for `config.toml` (any value):
+
+   ```sh
+   export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
+   ```
+
+2. Start the stack:
+
+   ```sh
+   supabase start -x studio,realtime,storage-api,imgproxy,logflare,vector,supavisor,postgres-meta,mailpit
+   ```
+
+3. Make a private folder for this run and put the stack's keys in it (`$d` stays set in this shell until the last step):
+
+   ```sh
+   d=$(mktemp -d) && umask 077 && supabase status -o json > "$d/status.json"
+   ```
+
+4. The stack's secret key:
+
+   ```sh
+   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["SECRET_KEY"])' "$d/status.json" > "$d/secret"
+   ```
+
+5. A password for the test owner:
+
+   ```sh
+   python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$d/password"
+   ```
+
+6. The test owner's email:
+
+   ```sh
+   email="owner-$(python3 -c 'import secrets; print(secrets.token_hex(4))')@example.com"
+   ```
+
+7. Create the owner in Auth and keep its id:
+
+   ```sh
+   python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[2], "password": open(sys.argv[1]).read().strip(), "email_confirm": True}))' "$d/password" "$email" | curl -fsS http://127.0.0.1:54321/auth/v1/admin/users -H "apikey: $(cat "$d/secret")" -H 'Content-Type: application/json' -d @- | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' > "$d/admin_id"
+   ```
+
+8. The function's env file (owner seed, admins, gateways):
+
+   ```sh
+   { printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'ISSUER_ADMINS=%s\n' "$(cat "$d/admin_id")"; printf 'PKARR_GATEWAYS=%s\n' 'https://pkarr.pubky.app,https://relay.pkarr.org'; } > "$d/functions.env"
+   ```
+
+9. Serve the function in the background:
+
+   ```sh
+   supabase functions serve --env-file "$d/functions.env" > "$d/serve.log" 2>&1 & serve=$!
+   ```
+
+10. Wait until it serves:
+
+   ```sh
+   until grep -q 'Serving functions' "$d/serve.log"; do sleep 1; done
+   ```
+
+11. Run the test:
+
+   ```sh
+   DEVICE_ACCESS_ISSUER=http://127.0.0.1:54321 DEVICE_ACCESS_ISSUER_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["PUBLISHABLE_KEY"])' "$d/status.json")" DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE="$d/secret" DEVICE_ACCESS_TEST_ADMIN_EMAIL="$email" DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE="$d/password" uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1
+   ```
+
+12. Stop the function and the stack:
+
+   ```sh
+   kill "$serve"; supabase stop
+   ```
 
 `supabase stop` keeps the database for the next `supabase start` (`supabase db reset` empties it), so each run makes
 an owner of its own, with a fresh owner key. The function's log (one line per call, with the caller's `aal`) is

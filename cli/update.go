@@ -243,15 +243,11 @@ func (u updater) waitForOutcome(on onDevice, want string) error {
 		if err == nil {
 			switch status.Status {
 			case node.UpgradeOK:
-				if want != "" && status.To != want {
-					return fmt.Errorf("%s installed node %s, which is not %s: the release's binary says another version", u.device, status.To, want)
+				done, said, err := u.confirmOK(status, want)
+				if err != nil || done {
+					return err
 				}
-				facts, err := u.orders.info()
-				if err == nil && facts.NodeVersion == status.To {
-					u.out.say("%s: %s ok: %s", u.device, status.Action, status.Detail)
-					return nil
-				}
-				state = fmt.Sprintf("the %s says ok, but info says %s", status.Action, describeInfo(facts, err))
+				state = said
 			case node.UpgradeRolledBack:
 				u.showLog(on)
 				return fmt.Errorf("%s rolled back: %s", u.device, status.Detail)
@@ -269,6 +265,20 @@ func (u updater) waitForOutcome(on onDevice, want string) error {
 			return fmt.Errorf("%s: no outcome of the upgrade within %v; the last: %s", u.device, u.wait, state)
 		}
 	}
+}
+
+// confirmOK checks that an upgrade that says ok installed what was asked for and that info on the device says the
+// same version; done is false, and said is what info said instead, while it does not yet.
+func (u updater) confirmOK(status node.UpgradeStatus, want string) (done bool, said string, err error) {
+	if want != "" && status.To != want {
+		return false, "", fmt.Errorf("%s installed node %s, which is not %s: the release's binary says another version", u.device, status.To, want)
+	}
+	facts, err := u.orders.info()
+	if err == nil && facts.NodeVersion == status.To {
+		u.out.say("%s: %s ok: %s", u.device, status.Action, status.Detail)
+		return true, "", nil
+	}
+	return false, fmt.Sprintf("the %s says ok, but info says %s", status.Action, describeInfo(facts, err)), nil
 }
 
 func (u updater) readStatus(on onDevice) (node.UpgradeStatus, error) {

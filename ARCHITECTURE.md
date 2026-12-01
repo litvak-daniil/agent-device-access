@@ -35,8 +35,9 @@ Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are der
 
 [`main.main`](cmd/device-access/main.go) calls [`cli.Main`](cli/cli.go), which maps an error to exit code 1 (255 for
 `exec`). [`cli.dispatch`](cli/cli.go) finds the command in the table `commands` of [`cli/cli.go`](cli/cli.go): its
-role and its function, `run<Command>` in cli/owner.go, cli/user.go or cli/device.go (`member` in cli/member.go). The
-device's commands (`run`, `join`, `check`, `uninstall`, `version`) run without opening anything else. Every other
+role and its function, `run<Command>` in cli/owner.go, cli/user.go, cli/update.go (`update`, `rollback`) or cli/device.go
+(`member` in cli/member.go). The
+device's commands (`run`, `join`, `check`, `uninstall`, `upgrade`, `version`) run without opening anything else. Every other
 command first opens the store ([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the
 known devices and the issuer ([`cli.openIssuer`](cli/issuer.go): `DEVICE_ACCESS_ISSUER`, else the sign-in link `login`
 kept, [`cli.storedSignInLink`](cli/signin_link.go), else nil, the local mode), so that a bad configuration is the error; then
@@ -255,7 +256,7 @@ interface `ownerMode`.
     [`Channel.take`](channel/channel.go), [`nostr.OpenContent`](nostr/channel.go), [`cli.checkedAnswer`](cli/user.go);
     CONTRACT "Senders" 3.
 14. **The result.** `exec` prints the output and exits with the device's exit code; a refusal or a cut order prints
-    `device-access: jetson-1 refused the order: <reason>` and exits 255. [`cli.runExec`](cli/user.go).
+    `device-access: jetson-1 refused|interrupted the order: <reason>` and exits 255. [`cli.runExec`](cli/user.go).
 
 ## Revoke
 

@@ -5,8 +5,8 @@ the Mainline DHT, written and read through public Pkarr HTTPS gateways) and the 
 events through public Nostr relays over wss). A device needs only outbound TCP 443 and DNS. Trust stays where v2 put
 it: an owner-signed token (the pass), a sender-signed order and a device-signed answer, all checked on the device and
 by the sender; gateways and relays are trusted for nothing. Everything v3 changes is marked **(v3)**; the decisions
-D1-D11 (the owner's) and E1-E28 (taken while implementing, E15-E21 after two fresh-context reviews, E22-E28 after a
-third) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 that showed the transport
+D1-D11 (the owner's) and E1-E29 (taken while implementing, E15-E21 after two fresh-context reviews, E22-E28 after a
+third, E29 with the release line) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 that showed the transport
 works: a device in a VM limited to outbound TCP 443 and DNS wrote and read board records through public Pkarr
 gateways and exchanged test orders and answers through public Nostr relays, three runs, all passed; what v3 itself
 was tested with is in docs/reference.md, "Status". One binary, `device-access`, plays the owner, the users and the
@@ -22,7 +22,8 @@ the field `relays` of `/health`. A device installed from 16b7710 works with this
 ## Parties and keys
 
 1. **Owner**: holds the owner Ed25519 key. Signs tokens, invites and the owner record. In this implementation the key
-   lives in the macOS Keychain of the owner's Mac (docs/reference.md, "Known limits").
+   lives in the owner's macOS login Keychain, or, on Linux and Windows, in a 0600 file in `secrets/` of the config dir
+   (`cli/store.go`; docs/reference.md, "Known limits").
 2. **Sender** (Claude, Codex, a cloud agent, a person): holds one Ed25519 key; its public key is named in its token.
    Signs every order. **(v3, D8, D10)** Its name, seed and token travel as one **bundle** (`DEVICE_ACCESS_BUNDLE`,
    b64 of JSON `{"v":3,"typ":"bundle","sender","seed","pass"}`), a secret like an API key, or are kept by
@@ -41,8 +42,7 @@ the field `relays` of `/health`. A device installed from 16b7710 works with this
    2. X25519 key: info `agent-device-access/v3/x25519`; the 32 bytes are the X25519 private key.
    The vector: seed 00 01 .. 1f gives the Nostr public key
    `abfb0a7d7b4d194a47c2a848f2bda40d03daffb0921ef68891ea56ea519efa78` and the X25519 public key
-   `1c7182d209559fc93fc40f5b06a26d2252249690a0ac524ceaa35e3f5babe80f` (`node/keys/keys_test.go`,
-   `tests/test_transport_codecs.py`).
+   `1c7182d209559fc93fc40f5b06a26d2252249690a0ac524ceaa35e3f5babe80f` (`keys/keys_test.go`).
 6. **(v3) Invite key (D2):** a one-time Ed25519 key the owner makes per invite; the device publishes its enrollment
    record under it. The owner keeps its public key and expiry until `add` (or `enroll`) uses it up.
 
@@ -107,7 +107,10 @@ Unchanged from v2.
       error as output.
    7. One order runs at a time on a node.
 
-## Node checks, in this order; the first failure refuses the order with that reason
+## Node checks; the first failure refuses the order with that reason
+
+The checks run in the order 0, 9, 1–8, 10: the repeat check 9 comes right after check 0, since a repeat is answered
+from the store and never checked again. The numbers stay as the other documents cite them.
 
 0. `bad order id`: the order payload, read without checking its signature, is not one JSON object; a key appears
    twice; a key equals another key or an order field (`v`, `typ`, `order_id`, `host`, `kind`, `args`, `issued_at`,
@@ -149,7 +152,7 @@ logged.
 
 ## Board (v3)
 
-A board record is a Pkarr signed packet (Pkarr, `design/relays.md`): a BEP44 mutable item whose value `v` is a DNS
+A board record is a Pkarr signed packet (Pkarr, https://github.com/pubky/pkarr/blob/main/design/relays.md): a BEP44 mutable item whose value `v` is a DNS
 answer packet (RFC 1035 wire format, header, no questions) holding TXT answers under the name `_dap.<z-base-32 key>`,
 TTL 300, each answer one character-string `key=value` of at most 255 bytes.
 
@@ -360,7 +363,8 @@ Windows a service, in the same order, at the paths of docs/reference.md, "What r
    Joining again with a new invite replaces binary, env file and unit and keeps the state directory and the node key.
 2. `device-access uninstall [--purge]`: `systemctl disable --now`, removes the unit, `/etc/device-access`,
    `/usr/local/bin/device-access` and `/usr/local/bin/device-access-node`, and the `.tmp` files a cut join leaves;
-   `--purge` also removes `/var/lib/device-access` with the node key.
+   `--purge` also removes `/var/lib/device-access` with the node key, and `/var/lib/device-access.prev`, `.swap` and
+   `.upgrade` (an upgrade's snapshot, a rollback's and the upgrade's status and log).
 3. **(D11)** `device-access check`, as root (Administrator on Windows): one `PASS` or `FAIL` line each for the
    service (`systemctl is-active`), the node key, the direct port answering with the name and the key, the device
    record on the board (at least one gateway serves one the node key signed; each gateway's answer and the record's
@@ -386,10 +390,12 @@ built (docs/release.md); the one read from the release is the release's own (E29
 
 The short lines (printed by `device-access add` after the one line, or alone, with one line on stderr saying why,
 when `add` has no sha256; D11; the code is a secret until the device joined, docs/reference.md, "Known limits"):
-`curl -fLo d <download url>` and `chmod +x d && sudo ./d join <code>[ --gateways <the owner's gateways>]` (on
+`curl -fLo d <download url>` and `chmod +x d && printf %s <code> | sudo ./d join[ --gateways <the owner's gateways>]` (on
 Windows, in PowerShell run as Administrator: `cd $env:TEMP; curl.exe -fLo d.exe <download url>` and
-`.\d.exe join <code>[ --gateways '<the owner's gateways>']`), the `--gateways` part only when the owner's gateways are
-not the compiled-in ones. They have no check of the download: they trust the HTTPS server of the download URL.
+`'<code>' | .\d.exe join[ --gateways '<the owner's gateways>']`), the `--gateways` part only when the owner's gateways are
+not the compiled-in ones. `join` with no invite or code argument reads it from stdin (it asks when stdin is a
+terminal), so the code stands in no process's arguments (`/proc/<pid>/cmdline`) and no sudo log; `join <code>` and
+`join -` work as well. They have no check of the download: they trust the HTTPS server of the download URL.
 
 ## State on disk
 
@@ -464,7 +470,7 @@ The owner's (D1-D11), each with its reason:
     joined; `pass` prints one bundle per user; `use` keeps a bundle; `status` says who I am. Secrets: the macOS
     Keychain (values on stdin), else 0600 files under `$XDG_CONFIG_HOME/device-access/`. `add` takes the download URL
     and the sha256 explicitly; releases are built reproducibly (docs/release.md).
-11. D11 The device side in two short typed lines: `curl -fLo d <url>` and `chmod +x d && sudo ./d join <code>`, a
+11. D11 The device side in two short typed lines: `curl -fLo d <url>` and `chmod +x d && printf %s <code> | sudo ./d join`, a
     12-character code (60 bits) instead of the long invite, the invite sealed under it on the board (Short code); the
     long line stays as the alternative that checks the download's sha256; `check` says whether the node works.
     Reason: an owner installing a Jetson by hand types two lines, not a 600-character one. Its cost: whoever learns the
@@ -547,7 +553,7 @@ Taken while implementing (E1-E29), each the smallest option that keeps the trust
     bounds what waits on it to one answer.
 26. E26 The node follows no HTTP redirect of a gateway or a relay. Reason: Go's default client follows up to 10
     redirects (and coder/websocket maps ws to http for them), so a gateway or relay, or whoever controls its DNS or
-    TLS, could answer `302 Location: http://192.168.1.1/...` or `http://169.254.169.254/...` and make the node, a root
+    TLS, could answer `302 Location: http://192.0.2.1/...` or `http://169.254.169.254/...` and make the node, a root
     process, call any host and port inside the device's network, a 307 sending the signed packet again as a PUT body;
     a redirect to `http://` also broke "it calls out on TCP 443 only" of docs/reference.md, "What runs where" (third
     review, finding 5). The same
@@ -564,7 +570,7 @@ Taken while implementing (E1-E29), each the smallest option that keeps the trust
     finding 7).
 29. E29 `add` prints the one line first; without `--sha256` it reads the sha256 from `<download url>.sha256`, the
     line in `sha256sum`'s format that names the download's file, and the default download URL is the asset
-    `device-access-linux-<arch>` of the release `ReleaseTag` of the builds repository. That one GET goes over `https`
+    `device-access-linux-<arch>` of the release `ReleaseTag` of this repository (`cli/release.go`). That one GET goes over `https`
     only and follows at most 5 redirects, each to `https`, within 30 s, and reads at most 512 bytes; an `http`
     download URL, a failed fetch or a file without that line leaves the two short lines alone, with one line on
     stderr saying why, and `add` goes on. Reason: the default on GitHub Pages answered 404 (the builds repository

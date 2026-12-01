@@ -95,10 +95,11 @@ issuer mode, a group (without these and without a kept sign-in link: the local m
   DEVICE_ACCESS_ISSUER_KEY              the project's publishable key, sent as apikey; required with it
   DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token used instead of the session of login (CI)
 device (Linux with systemd, macOS, Windows; as root, or Administrator on Windows):
-  join <code>|<invite>|- [--gateways URL,..]
+  join [<code>|<invite>|-] [--gateways URL,..]
                                         install the node as a service (systemd, launchd, Windows service);
-                                        - reads the code or the invite from stdin; a code's record is read
-                                        through --gateways
+                                        with no code or invite, or with -, it is read from stdin (asked for on
+                                        a terminal), not from the arguments; a code's record is read through
+                                        --gateways
   check                                 the service, the node key, the board record, the relays
   run [--env-file PATH]                 the node itself, what the service starts; --env-file sets node.env's
                                         lines in the environment first (launchd, Windows)

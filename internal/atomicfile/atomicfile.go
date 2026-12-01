@@ -8,14 +8,19 @@ import (
 	"runtime"
 )
 
-// Write writes path+".tmp", fsyncs it, renames it over path and fsyncs the directory (not on Windows, SyncDir): a
+// Write writes a temp file of its own in path's directory, fsyncs it, renames it over path and fsyncs the directory (not on Windows, SyncDir): a
 // crash leaves the old or the new file, and the rename itself survives a power loss. The file gets exactly mode,
-// whatever the umask or the mode of a temp file a crash left; on Windows only its read-only bit means anything. A
+// whatever the umask; a temp file a crash left stays, named apart from every other writer's; on Windows only its read-only bit means anything. A
 // failed write removes the temp file. A running binary can be replaced this way on Unix; the old process keeps its
 // open copy.
 func Write(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	if err := writeAndSync(tmp, data, mode); err != nil {
+	// One temp file per call: two writers of one path no longer share an inode and mix their bytes.
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := file.Name()
+	if err := writeAndSync(file, data, mode); err != nil {
 		os.Remove(tmp)
 		return err
 	}
@@ -26,18 +31,14 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	return SyncDir(filepath.Dir(path))
 }
 
-// writeAndSync writes the file and fsyncs it: (*os.File).Sync is fsync(2) on Linux, fcntl F_FULLFSYNC on macOS,
+// writeAndSync writes the open file, fsyncs and closes it: (*os.File).Sync is fsync(2) on Linux, fcntl F_FULLFSYNC on macOS,
 // where a plain fsync leaves the data in the drive's cache, and FlushFileBuffers on Windows.
-func writeAndSync(path string, data []byte, mode os.FileMode) error {
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
-	if err != nil {
-		return err
-	}
+func writeAndSync(file *os.File, data []byte, mode os.FileMode) error {
 	if _, err := file.Write(data); err != nil {
 		file.Close()
 		return err
 	}
-	// The mode of an existing temp file is kept by OpenFile; Chmod makes it the one asked for.
+	// CreateTemp makes the file 0600 under the umask; Chmod makes it the mode asked for.
 	if err := file.Chmod(mode); err != nil {
 		file.Close()
 		return err

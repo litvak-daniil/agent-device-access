@@ -18,18 +18,11 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and
    keep it as `device-access` only when it matches:
 
-       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
-       u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f
-       curl -fsSLO "$u" -O "$u.sha256" &&
-         if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
-         chmod +x "$f" && mv "$f" device-access && ./device-access version
+       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/'); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f; curl -fsSLO "$u" -O "$u.sha256" && if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi && chmod +x "$f" && mv "$f" device-access && ./device-access version
 
    On Windows, in PowerShell, the same with `Get-FileHash`, kept as `device-access.exe`:
 
-       $f = "device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"
-       $u = "https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"
-       curl.exe -fsSLO $u -O "$u.sha256"
-       if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
+       $f = "device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u = "https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
    Run it by its path (`./device-access status`, `.\device-access.exe status`) or move it into a directory on
    `PATH`. The check proves that the file is the one the release serves, not who built the release
@@ -91,7 +84,7 @@ a usage error exits 2.
    4. `kind not allowed on this host`: the device's install does not allow that kind.
    5. `order too old` or `order from the future`: the device's clock is off; tell the owner.
    6. `bad args`: the command was empty or the timeout outside 1-600.
-3. Exit 255 and `interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
+3. Exit 255 and `device-access: <device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
    `node restarted while running`: the device restarted during the command, which never ran to its end and is never
    repeated by itself.
 4. Exit 255 and `no answer within`, `no relay of the device took`, or `no gateway serves a device record`: the device

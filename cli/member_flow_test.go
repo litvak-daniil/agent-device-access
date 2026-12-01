@@ -309,7 +309,7 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	f.loggedIn(t, store)
 	f.with(func() { f.admin, f.rule, f.joinOnSign = false, everyDevice(), true })
 	code, stdout, stderr := runMain("add", "pi-7", "--wait", "1m")
-	if code != 0 || !strings.Contains(stdout, "sudo ./d join ") ||
+	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") ||
 		!strings.Contains(stderr, "pi-7 is ready") || !strings.Contains(stderr, "a member whose rule covers every device reaches it now: device-access exec pi-7 -- uname -a") {
 		t.Fatalf("add as a member exit %d: %s %s", code, stdout, stderr)
 	}

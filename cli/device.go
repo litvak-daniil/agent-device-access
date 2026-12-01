@@ -26,22 +26,47 @@ func runNode(_ *env, args []string) error {
 	return nil
 }
 
-// runJoin reads `join <invite>|<code>|- [--gateways URL,..]`; "-" (the invite or the code on stdin) is not a flag.
-func runJoin(_ *env, args []string) error {
-	if len(args) == 0 || (args[0] != "-" && strings.HasPrefix(args[0], "-")) {
-		return errUsage
+// runJoin reads `join [<invite>|<code>|-] [--gateways URL,..]`. Without the invite or the code it is read from stdin,
+// asked for when stdin is a terminal, so that the short code never stands in the process's arguments (readable by
+// every local user in /proc/<pid>/cmdline); "-" reads it from stdin without asking.
+func runJoin(e *env, args []string) error {
+	invite, gatewayList, err := parseJoin(args)
+	if err != nil {
+		return err
 	}
-	flags := flag.NewFlagSet("join", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	gatewayList := flags.String("gateways", strings.Join(wire.PublicGateways, ","), "")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() > 0 {
-		return errUsage
-	}
-	codeGateways := wire.CommaList(*gatewayList)
+	codeGateways := wire.CommaList(gatewayList)
 	if err := wire.CheckURLs("--gateways", codeGateways, "http://", "https://"); err != nil {
 		return err
 	}
-	return node.Join(args[0], codeGateways)
+	if invite == "" {
+		if invite, err = inviteFromStdin(e.out); err != nil {
+			return err
+		}
+	}
+	return node.Join(invite, codeGateways)
+}
+
+// parseJoin splits the arguments of join into the invite or code ("" when none is given, "-" for stdin) and the
+// value of --gateways. "-" is not a flag.
+func parseJoin(args []string) (invite, gateways string, err error) {
+	if len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) {
+		invite, args = args[0], args[1:]
+	}
+	flags := flag.NewFlagSet("join", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	list := flags.String("gateways", strings.Join(wire.PublicGateways, ","), "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		return "", "", errUsage
+	}
+	return invite, *list, nil
+}
+
+// inviteFromStdin asks for the code when stdin is a terminal; otherwise it returns "-", which node.Join reads from stdin.
+func inviteFromStdin(out *output) (string, error) {
+	if !stdinIsTerminal() {
+		return "-", nil
+	}
+	return newPrompt(out).line("the short code (or the invite) to join with:")
 }
 
 func runCheck(_ *env, args []string) error {

@@ -78,20 +78,23 @@ func powershellLine(downloads []download, blob string) string {
 }
 
 // shortLines are the two lines to type by hand: download one binary, then join with the code, and with --gateways
-// when the owner's are not the binary's (gateways ""). On Windows in PowerShell run as Administrator, in %TEMP% rather
-// than in system32 where it starts; curl.exe, since curl is Invoke-WebRequest there; the gateways in quotes, since
-// PowerShell passes a,b unquoted as two arguments.
+// when the owner's are not the binary's (gateways ""). The code goes to join on stdin, not in its arguments, where
+// every local user can read it (/proc/<pid>/cmdline, sudo's log). On Windows in PowerShell run as Administrator, in
+// %TEMP% rather than in system32 where it starts; curl.exe, since curl is Invoke-WebRequest there; the gateways in
+// quotes, since PowerShell passes a,b unquoted as two arguments.
 func shortLines(osName, url, code, gateways string) [2]string {
 	if osName == "windows" {
+		join := `'` + code + `' | .\d.exe join`
 		if gateways != "" {
-			code += " --gateways '" + gateways + "'"
+			join += " --gateways '" + gateways + "'"
 		}
-		return [2]string{"cd $env:TEMP; curl.exe -fLo d.exe " + url, `.\d.exe join ` + code}
+		return [2]string{"cd $env:TEMP; curl.exe -fLo d.exe " + url, join}
 	}
+	join := "chmod +x d && printf %s " + code + " | sudo ./d join"
 	if gateways != "" {
-		code += " --gateways " + gateways
+		join += " --gateways " + gateways
 	}
-	return [2]string{"curl -fLo d " + url, "chmod +x d && sudo ./d join " + code}
+	return [2]string{"curl -fLo d " + url, join}
 }
 
 // pasteWhere is what add says before the one line: where to paste it and what it needs.

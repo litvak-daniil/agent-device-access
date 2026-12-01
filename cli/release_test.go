@@ -86,7 +86,7 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	if !headFound || !tailFound || wire.Peek(blob, &invite) != nil || invite.Name != "jetson-1" {
 		t.Fatalf("the first line is not the one line with the release's sha256 and the invite: %q", lines[0])
 	}
-	if lines[1] != "curl -fLo d "+url || !strings.HasPrefix(lines[2], "chmod +x d && sudo ./d join ") {
+	if lines[1] != "curl -fLo d "+url || !strings.HasPrefix(lines[2], "chmod +x d && printf %s ") {
 		t.Fatalf("the two short lines do not follow it: %q", lines[1:])
 	}
 	paste := strings.Index(stderr, "on jetson-1, paste this one line (it needs curl, sha256sum and sudo):")
@@ -134,7 +134,7 @@ func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.
 			if code != 0 || !strings.Contains(stderr, "jetson-1 is ready") {
 				t.Fatalf("add exit %d: %s", code, stderr)
 			}
-			if len(lines) != 2 || lines[0] != "curl -fLo d "+url || !strings.HasPrefix(lines[1], "chmod +x d && sudo ./d join ") {
+			if len(lines) != 2 || lines[0] != "curl -fLo d "+url || !strings.HasPrefix(lines[1], "chmod +x d && printf %s ") {
 				t.Fatalf("add printed %q", lines)
 			}
 			if !strings.Contains(stderr, "no one line to paste: ") || !strings.Contains(stderr, c.says) || !strings.Contains(stderr, "on jetson-1, type these two lines") {

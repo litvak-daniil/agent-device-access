@@ -106,7 +106,13 @@ func (b *board) highest(key ed25519.PublicKey) (timestamp uint64, answered bool,
 		served = packet.Timestamp
 	}
 	seen, err := b.raiseFloor(pkarr.ZEncode(key), served)
-	return max(seen, served), packet != nil || slices.ContainsFunc(results, holdsNoRecord), results, err
+	return max(seen, served), gatewaysAnswered(packet, results), results, err
+}
+
+// gatewaysAnswered is whether a read of the board got an answer, as the issuer counts one: a packet whose signature checks,
+// or a gateway that said it holds no record under the key.
+func gatewaysAnswered(packet *pkarr.Packet, results []pkarr.Result) bool {
+	return packet != nil || slices.ContainsFunc(results, holdsNoRecord)
 }
 
 // holdsNoRecord: the gateway answered that it holds no record under the key.
@@ -114,21 +120,31 @@ func holdsNoRecord(result pkarr.Result) bool {
 	return result.Err == nil && result.Status == http.StatusNotFound
 }
 
+// lockBeside takes the exclusive lock of path+".lock", which a read-modify-write of path holds, since two CLI
+// processes may run at once. The returned function lets it go.
+func lockBeside(path string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(lock); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return func() { unlockFile(lock); lock.Close() }, nil
+}
+
 // raiseFloor returns the highest timestamp seen for the name before this call, and raises it to timestamp. The file
 // is locked, since two CLI processes may run at once.
 func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
-	if err := os.MkdirAll(filepath.Dir(b.floor), 0o700); err != nil {
-		return 0, err
-	}
-	lock, err := os.OpenFile(b.floor+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockBeside(b.floor)
 	if err != nil {
 		return 0, err
 	}
-	defer lock.Close()
-	if err := lockFile(lock); err != nil {
-		return 0, err
-	}
-	defer unlockFile(lock)
+	defer unlock()
 	seen := map[string]uint64{}
 	if raw, err := os.ReadFile(b.floor); err == nil {
 		if err := json.Unmarshal(raw, &seen); err != nil {
@@ -186,10 +202,13 @@ func (k knownDevices) pinned() (map[string]string, error) {
 	return pins, scanner.Err()
 }
 
+// pin appends the device's line; pin and unpin hold the file's lock, so one never loses the other's change.
 func (k knownDevices) pin(device, key string) error {
-	if err := os.MkdirAll(filepath.Dir(k.path), 0o700); err != nil {
+	unlock, err := lockBeside(k.path)
+	if err != nil {
 		return err
 	}
+	defer unlock()
 	file, err := os.OpenFile(k.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -203,6 +222,11 @@ func (k knownDevices) pin(device, key string) error {
 
 // unpin drops the device's line, writing the file as the store writes its items.
 func (k knownDevices) unpin(device string) error {
+	unlock, err := lockBeside(k.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	raw, err := os.ReadFile(k.path)
 	if err != nil {
 		return err

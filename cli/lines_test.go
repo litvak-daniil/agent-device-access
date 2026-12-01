@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -101,12 +102,12 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 		os, gateways string
 		want         [2]string
 	}{
-		{"linux", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && sudo ./d join K7QM-3XRA-9TPW"}},
-		{"macos", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && sudo ./d join K7QM-3XRA-9TPW"}},
-		{"windows", "", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `.\d.exe join K7QM-3XRA-9TPW`}},
-		{"linux", "https://g1,https://g2", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && sudo ./d join K7QM-3XRA-9TPW --gateways https://g1,https://g2"}},
+		{"linux", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join"}},
+		{"macos", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join"}},
+		{"windows", "", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `'K7QM-3XRA-9TPW' | .\d.exe join`}},
+		{"linux", "https://g1,https://g2", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join --gateways https://g1,https://g2"}},
 		// PowerShell would pass an unquoted https://g1,https://g2 as two arguments.
-		{"windows", "https://g1,https://g2", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `.\d.exe join K7QM-3XRA-9TPW --gateways 'https://g1,https://g2'`}},
+		{"windows", "https://g1,https://g2", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `'K7QM-3XRA-9TPW' | .\d.exe join --gateways 'https://g1,https://g2'`}},
 	} {
 		if got := shortLines(c.os, "https://dl.example/d", "K7QM-3XRA-9TPW", c.gateways); got != c.want {
 			t.Errorf("%s short lines %q, want %q", c.os, got, c.want)
@@ -158,15 +159,15 @@ func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
 		{"linux", "case $(uname -m) in aarch64) ", `' | sudo "$f" join - && rm -f "$f"`,
 			"on jetson-1, paste this one line (it needs curl, sha256sum and sudo):",
 			"or type these two short lines by hand (they need curl and sudo; they do not check the download; they download the arm64 binary: add --arch amd64|armv7|armv6 prints them for another):",
-			[]string{"curl -fLo d " + ReleaseURL + "device-access-linux-arm64", "chmod +x d && sudo ./d join "}},
+			[]string{"curl -fLo d " + ReleaseURL + "device-access-linux-arm64", "chmod +x d && printf %s "}},
 		{"macos", "case $(uname -m) in arm64) ", `' | sudo "$f" join - && rm -f "$f"`,
 			"on jetson-1, in Terminal, as a user who may sudo, paste this one line (it needs curl, shasum and sudo, which macOS has):",
 			"or type these two short lines by hand (they need curl and sudo; they do not check the download; they download the arm64 binary: add --arch amd64 prints them for another):",
-			[]string{"curl -fLo d " + ReleaseURL + "device-access-darwin-arm64", "chmod +x d && sudo ./d join "}},
+			[]string{"curl -fLo d " + ReleaseURL + "device-access-darwin-arm64", "chmod +x d && printf %s "}},
 		{"windows", "& { $ErrorActionPreference='Stop'; ", `' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`,
 			"on jetson-1, in PowerShell run as Administrator, paste this one line:",
 			"or type these two short lines by hand in PowerShell run as Administrator (they do not check the download; they download the amd64 binary: add --arch arm64 prints them for another):",
-			[]string{"cd $env:TEMP; curl.exe -fLo d.exe " + ReleaseURL + "device-access-windows-amd64.exe", `.\d.exe join `}},
+			[]string{"cd $env:TEMP; curl.exe -fLo d.exe " + ReleaseURL + "device-access-windows-amd64.exe", `'`}},
 	} {
 		t.Run(c.os, func(t *testing.T) {
 			fakeGitHubRelease(t)
@@ -262,4 +263,47 @@ func fakeJoin(out string) int {
 		return 5
 	}
 	return 0
+}
+
+// TestJoinTakesTheCodeAsAnArgumentOrFromStdin: join with no invite or code reads it from stdin (parseJoin returns
+// "" for it), so that the short lines need no code in the arguments, where every local user reads it; the argument
+// and "-" work as before, and anything else after them is a usage error.
+func TestJoinTakesTheCodeAsAnArgumentOrFromStdin(t *testing.T) {
+	gateways := strings.Join(wire.PublicGateways, ",")
+	for _, c := range []struct {
+		args             []string
+		invite, gateways string
+		usage            bool
+	}{
+		{[]string{}, "", gateways, false},
+		{[]string{"--gateways", "https://g1,https://g2"}, "", "https://g1,https://g2", false},
+		{[]string{"K7QM-3XRA-9TPW"}, "K7QM-3XRA-9TPW", gateways, false},
+		{[]string{"-"}, "-", gateways, false},
+		{[]string{"K7QM-3XRA-9TPW", "--gateways", "https://g1"}, "K7QM-3XRA-9TPW", "https://g1", false},
+		{[]string{"--nope"}, "", "", true},
+		{[]string{"K7QM-3XRA-9TPW", "now"}, "", "", true},
+	} {
+		invite, list, err := parseJoin(c.args)
+		if (err != nil) != c.usage || invite != c.invite || list != c.gateways {
+			t.Errorf("parseJoin(%q) = %q, %q, %v", c.args, invite, list, err)
+		}
+	}
+}
+
+// TestJoinReadsAPipedCodeFromStdin: a stdin that is a pipe is not asked for the code: join reads it as "-" does.
+func TestJoinReadsAPipedCodeFromStdin(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	was := os.Stdin
+	os.Stdin = reader
+	defer func() { os.Stdin = was }()
+	var stderr bytes.Buffer
+	invite, err := inviteFromStdin(&output{stdout: io.Discard, stderr: &stderr})
+	if err != nil || invite != "-" || stderr.Len() != 0 {
+		t.Fatalf("inviteFromStdin on a pipe: %q %v, asked %q", invite, err, stderr.String())
+	}
 }

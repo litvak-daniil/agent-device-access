@@ -34,7 +34,8 @@ statement comes from.
    order must be signed by the key the pass names; the owner record (the revocations) must be signed by the owner key
    and be newer than the one held [CONTRACT "Node checks" 1-8, "Board" 5.2].
 3. So whoever holds the owner key controls every device that joined it. In local mode the key is in the owner's macOS
-   login Keychain, online whenever the Mac is [reference "Known limits" 1]; in issuer mode it is a secret of the
+   login Keychain (on Linux and Windows, a 0600 file in `secrets/` of the config dir, `cli/store.go`), online whenever
+   the computer is [reference "Known limits" 1]; in issuer mode it is a secret of the
    Supabase function (see The issuer).
 4. The invite's signature does not prove who made it; that comes from the owner pasting the line from his own machine
    [CONTRACT "Payloads" 5]. The short code is a secret until the device joined: whoever learns it first can make the

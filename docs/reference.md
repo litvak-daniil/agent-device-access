@@ -7,8 +7,9 @@ code does it: [`ARCHITECTURE.md`](../ARCHITECTURE.md); the wire: [`CONTRACT.md`]
 ## Quick start: one device, two users
 
 The owner's computer, here a Mac, adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`, and gives two users
-a pass each. `tests/flow/test_quick_start.py` reads the command lines of this section and runs them as written on a
-fresh VM ("Adding a device, in detail" says what it substitutes).
+a pass each. `tests/flow/test_quick_start.py` reads the command lines of this section and runs them on a fresh VM
+("Adding a device, in detail" says what it substitutes). The one line in step 2 is a sketch with placeholders (`u`, `s`,
+`<invite>`) and is not run: the test types the two short lines `add` printed instead.
 
 1. Put the binary at `bin/device-access`: move the README's Download there, or build it in a clone of this
    repository with Go 1.27:
@@ -30,7 +31,7 @@ fresh VM ("Adding a device, in detail" says what it substitutes).
    arm64 binary, `add --arch amd64` (or `armv7`, `armv6`) prints them for another, and they check nothing):
 
        curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.8.0/device-access-linux-arm64
-       chmod +x d && sudo ./d join K7QM-3XRA-9TPW
+       chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
 
    A Mac or a Windows PC is added the same way: `add mac-1 --os macos` prints the line for Terminal (it checks with
    `shasum` and installs a launchd daemon), `add pc-1 --os windows` the line for PowerShell run as Administrator (it
@@ -81,8 +82,9 @@ pass, and many users can share one device) run orders; the **device** runs the n
    PowerShell 7). It downloads the release binary, checks its sha256 before anything runs, and installs it as a service,
    the invite going in on stdin, never in the process list. To type by hand instead, `add` also prints two short lines,
    with the code it drew in place of `K7QM-3XRA-9TPW`; they download the binary of one arch (the first of the release
-   for the OS: arm64, or amd64 on Windows; `--arch` another) and do not check it. When `add` could not read every
-   sha256, it prints only these and says why.
+   for the OS: arm64, or amd64 on Windows; `--arch` another) and do not check it. The code goes to `join` on stdin (`printf` in the shell, a pipe in
+   PowerShell), not in its arguments, where every local user can read it; `join` with no argument asks for it when
+   stdin is a terminal. When `add` could not read every sha256, it prints only these and says why.
 
    Then `check`, as root or Administrator, says whether it works (the service, the node key, the direct port, the
    board record, the relays), and the service manager shows the service (next section).
@@ -97,14 +99,14 @@ pass, and many users can share one device) run orders; the **device** runs the n
    shell history.
 
 `tests/flow/test_quick_start.py` runs the lines of "Quick start" above, read from this file, on a fresh VM, as written
-but for: the build line rather than a download; the device's download from a file server of its own, serving the
+but for: the one line, a sketch it does not run; the build line rather than a download; the device's download from a file server of its own, serving the
 binary built from this tree; the board and the channel of local fakes.
 
 ## What runs where
 
 1. Device: `device-access run` as a service of the OS, as root (SYSTEM on Windows), started at boot with nobody
    logged in and started again after any exit. It writes its device record to the board (two public Pkarr gateways)
-   and keeps a subscription on three public Nostr relays; it calls out on TCP 443 only. Its direct port listens on
+   and keeps a subscription on three public Nostr relays; it calls out on TCP 443 and DNS only. Its direct port listens on
    `127.0.0.1:7701` only. Items 2-4 say what `join` puts where on each OS, how to look at it, and how to remove it
    (`uninstall`; `--purge` also removes the state with the node key). Each log grows by a few lines an hour and an
    order; nothing rotates the files on macOS and Windows.
@@ -166,7 +168,8 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
    kept pass of that name). How a group uses them: [`issuer.md`](issuer.md). With a pass that grants `exec`:
    `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m]` (by default this binary's
    release, `v0.8.0`) and `rollback <device> [--wait 5m]` ("Updating and rolling back").
-4. Device, as root or Administrator: `join <code>|<invite>|- [--gateways ..]` (a code's record is read through the
+4. Device, as root or Administrator: `join [<code>|<invite>|-] [--gateways ..]` (no argument: the code or the invite is read from stdin, asked for on a
+   terminal; a code's record is read through the
    gateways compiled into the binary, or `--gateways`; `add` prints the flag when the owner's gateways are others),
    `check`, `run [--env-file PATH]` (what the service starts; launchd and the Windows service give node.env with
    `--env-file`, systemd sets it itself), `uninstall [--purge]` (`--purge` also removes the snapshot and the
@@ -417,19 +420,19 @@ published, "Layout" 4):
 1. macOS: the Go suite with `-race` ([`CONTRIBUTING.md`](../CONTRIBUTING.md), "Tests", the first line). Linux: the
    same suite in the `golang:1.27` container on 2026-11-20, at a commit before the short code.
 2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device, on 2026-11-20: the flow F1-F10 with local fakes, and
-   against the public gateways and relays under a TCP 443-only firewall, three counted runs each; the README's Quick
+   against the public gateways and relays under a TCP 443-only firewall, three counted runs each; this file's Quick
    start with two users (CONTRIBUTING.md, "Tests", `-m flow`, `-m live` and `-m quickstart`).
 3. The issuer: `tests/flow/test_issuer.py` (I1-I7) on the same VM against a Supabase test project, two runs on
    2026-11-28, both passing.
 4. On 2026-12-01, on this tree: the Go suite with `-race` on macOS; on the Lima VM (aarch64 Ubuntu with systemd) as
-   the device, the flow F1-F10 with local fakes and the README's Quick start (`-m flow`, `-m quickstart`), and the
+   the device, the flow F1-F10 with local fakes and this file's Quick start (`-m flow`, `-m quickstart`), and the
    flow against the public gateways and relays under a TCP 443-only firewall, one run, all criteria passing
    (`-m live`).
 5. A real NVIDIA Jetson (Ubuntu 22.04, aarch64, systemd 249) ran the node of commit 16b7710 (the first v3, with the
    Python CLI) from 2026-11-20. On 2026-12-01 the owner's Mac, as a member with a pass by rule, updated it to
    v0.8.0 with `device-access update` (46 s; `check` five PASS), rolled it back to 16b7710 (the binary, unit,
    node.env and node key byte for byte as before) and updated it again; it runs v0.8.0 with the same node key.
-6. On 2026-12-01, release v0.4.0, the README's Quick start from the release binaries on the Lima VM: the one line
+6. On 2026-12-01, release v0.4.0, this file's Quick start from the release binaries on the Lima VM: the one line
    `add` printed downloaded the v0.4.0 node and checked its sha256; `add` said ready after 87 s; a revoked pass was
    refused within 4 min; in the local mode and through an issuer project (add as the owner, a pass by rule with its
    renewal, a pass by approval, a revoke through the issuer refused after 2 min).
