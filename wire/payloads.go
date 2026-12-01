@@ -8,10 +8,8 @@ import (
 	"unicode"
 )
 
-// Version is the field `v` of every signed payload of contract v3; another value is refused.
 const Version = 3
 
-// Kinds are the kinds of order a node knows (CONTRACT.md, "Kinds of command").
 var Kinds = map[string]bool{"echo": true, "sleep": true, "info": true, "exec": true}
 
 type OrderMessage struct {
@@ -19,13 +17,12 @@ type OrderMessage struct {
 	Order string `json:"order"`
 }
 
-// HostEntry names one device a token reaches: its name and its node key (b64 of the Ed25519 public key).
 type HostEntry struct {
 	Name string `json:"name"`
 	Key  string `json:"key"`
 }
 
-// Token is the pass: signed by the owner, it names the sender's key and every device and kind it may use.
+// Token is the pass: the owner signs which sender key may use which devices and kinds.
 type Token struct {
 	V         int         `json:"v"`
 	Typ       string      `json:"typ"`
@@ -57,13 +54,11 @@ type Answer struct {
 	Reason   string  `json:"reason"`
 	Sender   *string `json:"sender"`
 	Output   string  `json:"output"`
-	ExitCode *int    `json:"exit_code"` // the exit status of an accepted exec; null for every other answer
+	ExitCode *int    `json:"exit_code"` // null except for an accepted exec
 }
 
-// Invite is what `join` installs: the device's name, the owner key, the one-time invite key the device publishes its
-// enrollment record under, the gateways and relays in order, the kinds the device allows, and the expiry. It is
-// signed by the owner key it carries, which catches a blob copied incompletely or edited; it does not prove who made
-// it (the owner pastes it from his own machine). InviteSeed is a secret until the owner enrolls the device.
+// Invite is what `join` installs. Its signature by the owner key it carries catches an incomplete or edited copy,
+// not who made it; InviteSeed stays secret until the owner enrolls the device.
 type Invite struct {
 	V          int      `json:"v"`
 	Typ        string   `json:"typ"`
@@ -111,8 +106,7 @@ func OpenInvite(blob string) (Invite, error) {
 	return invite, nil
 }
 
-// CheckURLs: at least one URL, each with one of the schemes, something after it, and no comma or whitespace (the
-// lists are comma-separated in node.env).
+// CheckURLs refuses a comma or whitespace in a URL: node.env lists are comma-separated.
 func CheckURLs(what string, urls []string, schemes ...string) error {
 	if len(urls) == 0 {
 		return fmt.Errorf("%s names no URL", what)
@@ -129,7 +123,6 @@ func CheckURLs(what string, urls []string, schemes ...string) error {
 	return nil
 }
 
-// CheckKinds: at least one kind, each known.
 func CheckKinds(kinds []string) error {
 	if len(kinds) == 0 {
 		return errors.New("no kind allowed")
@@ -142,7 +135,6 @@ func CheckKinds(kinds []string) error {
 	return nil
 }
 
-// CommaList splits a comma-separated list, trims each item and a trailing "/", and drops empty ones.
 func CommaList(text string) []string {
 	var items []string
 	for _, item := range strings.Split(text, ",") {

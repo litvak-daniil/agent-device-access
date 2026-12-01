@@ -1,6 +1,4 @@
-// Package nostr builds, signs and checks NIP-01 events and talks to Nostr relays over websockets. Relays are trusted
-// for nothing: every event is checked by its receiver. channel.go holds the channel's own events, which the node and
-// the sender both build and read.
+// Package nostr builds, signs and checks NIP-01 events and talks to relays, which are trusted for nothing.
 package nostr
 
 import (
@@ -15,9 +13,8 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
 
-// NIP-01: "To obtain the event.id, we sha256 the serialized event", the serialization being the JSON array
-// [0, pubkey, created_at, kind, tags, content] without whitespace, with only \n \" \\ \r \t \b \f escaped in
-// strings; "sig" is the BIP340 Schnorr signature over secp256k1 of the id.
+// NIP-01: id = sha256 of [0,pubkey,created_at,kind,tags,content] without whitespace, escaping only \n \" \\ \r \t \b \f
+// in strings; sig is the BIP340 Schnorr signature of the id.
 
 type Event struct {
 	ID        string     `json:"id"`
@@ -82,12 +79,10 @@ func writeString(b *bytes.Buffer, s string) {
 	b.WriteByte('"')
 }
 
-// PubKeyHex is the x-only public key as NIP-01 writes it: 64 lowercase hex characters.
 func PubKeyHex(key *btcec.PrivateKey) string {
 	return hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
 }
 
-// Sign sets pubkey, id and sig. The BIP340 auxiliary randomness is fresh per signature, as BIP340 recommends.
 func (e *Event) Sign(key *btcec.PrivateKey) error {
 	if e.Tags == nil {
 		e.Tags = [][]string{}
@@ -107,7 +102,6 @@ func (e *Event) Sign(key *btcec.PrivateKey) error {
 	return nil
 }
 
-// Verify recomputes the id from the fields and checks the signature against the event's pubkey.
 func (e *Event) Verify() error {
 	id := sha256.Sum256(e.serialize())
 	if hex.EncodeToString(id[:]) != e.ID {
@@ -135,7 +129,6 @@ func (e *Event) Verify() error {
 	return nil
 }
 
-// Tag returns the values after the name of the first tag with that name, or nil.
 func (e *Event) Tag(name string) []string {
 	for _, tag := range e.Tags {
 		if len(tag) >= 2 && tag[0] == name {

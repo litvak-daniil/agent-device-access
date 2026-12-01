@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// FuzzOpenAndPeek feeds the blob readers what a relay or a pasted line could carry: a pass, an order, an invite.
-// None may panic, and Open may accept only a blob signed by the key.
 func FuzzOpenAndPeek(f *testing.F) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
 	signed, err := Sign(key, Token{V: 3, Typ: "pass", Sub: "claude"})
@@ -20,7 +18,7 @@ func FuzzOpenAndPeek(f *testing.F) {
 	f.Add(".")
 	f.Add("e30.AAAA")
 	p, _, _ := strings.Cut(signed, ".")
-	f.Add(p + "." + B64(make([]byte, ed25519.SignatureSize))) // a signature of the right length that is not the key's
+	f.Add(p + "." + B64(make([]byte, ed25519.SignatureSize)))
 	pub := key.Public().(ed25519.PublicKey)
 	f.Fuzz(func(t *testing.T, blob string) {
 		var token Token

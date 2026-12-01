@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// FuzzOpen feeds Open what a hostile gateway could serve: Open must never panic, and a payload it accepts must carry
-// a signature by the key over its own timestamp and v, and encode back to the same bytes.
 func FuzzOpen(f *testing.F) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
 	signed, err := Sign(key, 1_700_000_000_000_000, []byte("\x00\x00\x81\x80\x00\x00\x00\x01\x00\x00\x00\x00"))
@@ -32,7 +30,6 @@ func FuzzOpen(f *testing.F) {
 	})
 }
 
-// FuzzZDecodeKey: any text decodes to a 32-byte key or an error, never a panic.
 func FuzzZDecodeKey(f *testing.F) {
 	f.Add("o4dksfbqk85ogzdb5osziw6befigbuxmuxkuxq8434q89uj56uyy")
 	f.Add("")

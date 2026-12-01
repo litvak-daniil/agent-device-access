@@ -1,5 +1,4 @@
-"""Pkarr records in Python for the flow tests' fakes and impostor: z-base-32, a TXT record, a signed payload.
-The product's own code is Go (pkarr/, records/); this is the few lines a test needs to play a gateway or an impostor."""
+"""Pkarr records for the flow tests' fakes and impostor; the product's own code is Go (pkarr/, records/)."""
 
 import struct
 
@@ -30,7 +29,6 @@ def payload_timestamp(payload: bytes) -> int:
 
 
 def payload_checks(key: bytes, payload: bytes) -> bool:
-    """The payload is signed by the key it is stored under (what a gateway checks before it takes a PUT)."""
     if not 72 <= len(payload) <= MAX_PAYLOAD_BYTES:
         return False
     try:
@@ -41,7 +39,6 @@ def payload_checks(key: bytes, payload: bytes) -> bool:
 
 
 def txt_record(key: bytes, entries: list[str]) -> bytes:
-    """TXT answers under _dap.<z-base-32 key>, one `key=value` string each (CONTRACT.md, "Board")."""
     packet = struct.pack(">HHHHHH", 0, 0x8000, 0, len(entries), 0, 0)
     for index, entry in enumerate(entries):
         text = entry.encode()
@@ -52,6 +49,5 @@ def txt_record(key: bytes, entries: list[str]) -> bytes:
 
 
 def signed_payload(signer: Ed25519PrivateKey, key: bytes, entries: list[str], timestamp_us: int) -> bytes:
-    """A payload for the record of `key`, signed by `signer` (the key's own private key, or an impostor's)."""
     value = txt_record(key, entries)
     return signer.sign(signable(timestamp_us, value)) + struct.pack(">Q", timestamp_us) + value

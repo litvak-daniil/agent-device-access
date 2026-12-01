@@ -20,9 +20,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// TestASubscriptionTheRelayClosedIsOpenedAgain (CONTRACT.md, "Channel" 8): every ResubmitEvery without an answer the
-// sender subscribes again on every relay that holds no live subscription. A relay that ended the sender's subscription
-// with CLOSED after the order went out holds none, so the answer to the next copy must reach the sender.
 func TestASubscriptionTheRelayClosedIsOpenedAgain(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -39,7 +36,7 @@ func TestASubscriptionTheRelayClosedIsOpenedAgain(t *testing.T) {
 	if err := deviceConn.Subscribe(ctx, "orders", nostr.Filter(nostr.OrderKind, nostr.PubKeyHex(device.Nostr))); err != nil {
 		t.Fatal(err)
 	}
-	go func() { // the device: answers every copy; before the first answer the relay closes the sender's subscription
+	go func() {
 		for copies := 0; ; copies++ {
 			var order nostr.Event
 			select {
@@ -48,7 +45,7 @@ func TestASubscriptionTheRelayClosedIsOpenedAgain(t *testing.T) {
 				return
 			}
 			if copies == 0 {
-				time.Sleep(500 * time.Millisecond) // the sender has had the relay's OK for the first copy
+				time.Sleep(500 * time.Millisecond)
 				relay.CloseSubscriptions(subscription, "error: shutting down idle subscriptions")
 			}
 			events, err := nostr.AnswerEvents(device.Nostr, time.Now().Unix(), order.PubKey, order.ID, sender.X25519.PublicKey(), []byte("the answer"))
@@ -69,9 +66,6 @@ func TestASubscriptionTheRelayClosedIsOpenedAgain(t *testing.T) {
 	}
 }
 
-// TestCloseEndsAConnectionWhoseEventsNobodyReads: only Deliver reads the events the relays send. A relay that keeps
-// sending when no Deliver runs fills the buffer; Close must still end that connection, not leave its read loop
-// waiting on the buffer until the process exits.
 func TestCloseEndsAConnectionWhoseEventsNobodyReads(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -129,8 +123,6 @@ func mustX25519(t *testing.T) *ecdh.PrivateKey {
 	return key
 }
 
-// TestNoAnswerNamesTheLastFailedResubmit: the first copy is taken, the relay then refuses every later one, and nobody
-// answers; the error says that the resubmits failed and why, not only that no answer came.
 func TestNoAnswerNamesTheLastFailedResubmit(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -148,7 +140,6 @@ func TestNoAnswerNamesTheLastFailedResubmit(t *testing.T) {
 	}
 }
 
-// hangingRelay accepts TCP connections and never answers the websocket upgrade.
 func hangingRelay(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -179,9 +170,6 @@ func hangingRelay(t *testing.T) string {
 	return "ws://" + listener.Addr().String()
 }
 
-// TestAHangingRelayDoesNotHoldUpTheWait: two relays of the device lost their connection and hang (TCP taken, no
-// upgrade). Their redial at the first resubmit takes relayTimeout each; the wait goes on beside it, so an answer that
-// arrives meanwhile is returned when it arrives, not reported as "no answer" after the dials.
 func TestAHangingRelayDoesNotHoldUpTheWait(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -203,9 +191,9 @@ func TestAHangingRelayDoesNotHoldUpTheWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.device.Relays = append(c.device.Relays, hangingRelay(t), hangingRelay(t)) // lost after Open
+	c.device.Relays = append(c.device.Relays, hangingRelay(t), hangingRelay(t))
 	start := time.Now()
-	go func() { // the device answers late: after the resubmit has started the redials
+	go func() {
 		order := <-orders
 		time.Sleep(ResubmitEvery + 2*time.Second)
 		events, err := nostr.AnswerEvents(device.Nostr, time.Now().Unix(), order.PubKey, order.ID, sender.X25519.PublicKey(), []byte("the answer"))

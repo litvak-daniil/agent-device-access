@@ -1,10 +1,5 @@
-// Package clock corrects the node's time with the Date headers of the HTTPS answers of its gateways and relays: under
-// a firewall that passes only TCP 443, NTP is dropped, and a board without a real-time clock starts with a stale time.
-//
-// Each source (a gateway or a relay URL) is trusted for nothing on its own: the corrected time moves only when most of
-// the sources heard from, and at least two, agree within Agreement. Samples are placed on the monotonic clock, so a
-// step of the local wall clock after them (NTP after boot, date -s) moves nothing, and a sample older than
-// SampleLifetime no longer counts.
+// Package clock corrects the time from the Date headers of gateways and relays: a 443-only firewall drops NTP.
+// It moves only when most of the sources heard from, and at least two, agree within Agreement.
 package clock
 
 import (
@@ -18,50 +13,37 @@ import (
 )
 
 const (
-	// SamplesPerSource is how many recent samples of one source its median is taken over.
 	SamplesPerSource = 5
-	// SampleLifetime: a sample older than this, on the monotonic clock, no longer counts. A relay gives one sample per
-	// connection and a connection may live for days while the device's crystal drifts; its old sample must not
-	// outvote the gateways', which come every OWNER_RECORD_EVERY_S.
+	// SampleLifetime keeps a relay's sample from a days-old connection from outvoting the gateways' fresh ones.
 	SampleLifetime = time.Hour
-	// Agreement: two sources agree when their offsets differ by at most this.
-	Agreement = 5 * time.Second
-	// WarnBeyond: a corrected time further than this from the local clock is logged.
-	WarnBeyond = 30 * time.Second
-	logEvery   = time.Hour
+	Agreement      = 5 * time.Second
+	WarnBeyond     = 30 * time.Second
+	logEvery       = time.Hour
 	// dateResolution: a Date header is cut to whole seconds, so the true server time is on average half a second later.
 	dateResolution = 500 * time.Millisecond
 )
 
-// sample is one Date header of a source: the source's time minus the steady clock, and when the answer came, on the
-// monotonic clock.
 type sample struct {
 	offset time.Duration
 	at     time.Duration
 }
 
-// Clock is the corrected time: the local clock until the time sources first agree, then the time they agreed on,
-// carried forward on the monotonic clock.
 type Clock struct {
-	// Local is the device's wall clock: the corrected time until the sources first agree, and what the logs compare
-	// the corrected time with.
-	Local func() time.Time
-	// Monotonic counts up from a fixed instant (Go's monotonic reading, New): a step of the wall clock does not move
-	// it. Tests set both.
+	Local     func() time.Time
 	Monotonic func() time.Duration
 
 	mu           sync.Mutex
 	started      bool
-	startWall    time.Time     // Local() at the first sample
-	startMono    time.Duration // Monotonic() at the first sample
+	startWall    time.Time
+	startMono    time.Duration
 	sources      map[string][]sample
-	offset       time.Duration // the agreed sources' time minus the steady clock
+	offset       time.Duration
 	settled      bool
 	settledCh    chan struct{}
 	warned       bool
-	beyondLog    time.Duration // monotonic
+	beyondLog    time.Duration
 	disagreed    bool
-	disagreedLog time.Duration // monotonic
+	disagreedLog time.Duration
 }
 
 func New() *Clock {
@@ -76,19 +58,13 @@ func (c *Clock) init() {
 	}
 }
 
-// wall is Local() as a wall-clock reading only. time.Now() carries a monotonic reading too, and Sub of two times that
-// both carry one subtracts the monotonic readings, so a step of the wall clock would stay invisible in every
-// comparison with the local clock.
+// wall strips the monotonic reading: Sub of two times that carry one would hide a step of the wall clock.
 func (c *Clock) wall() time.Time { return c.Local().Round(0) }
 
-// steady is the local clock of the first sample carried forward on the monotonic clock: it moves with the time that
-// passes and never with a step of the wall clock.
 func (c *Clock) steady(mono time.Duration) time.Time {
 	return c.startWall.Add(mono - c.startMono)
 }
 
-// Observe takes one Date header of a source, at the moment its answer arrived. An empty or unparsable header is
-// skipped.
 func (c *Clock) Observe(source, date string) {
 	server, err := http.ParseTime(date)
 	if err != nil {
@@ -109,9 +85,6 @@ func (c *Clock) Observe(source, date string) {
 	c.update(at)
 }
 
-// update forgets samples older than SampleLifetime, then applies the median of the largest group of sources that
-// agree, when that group holds most of the sources heard from and at least two; otherwise it keeps the offset it had
-// and logs, at most once an hour, that the sources disagree.
 func (c *Clock) update(at time.Duration) {
 	for name, samples := range c.sources {
 		fresh := slices.DeleteFunc(samples, func(s sample) bool { return at-s.at > SampleLifetime })
@@ -157,7 +130,6 @@ func (c *Clock) update(at time.Duration) {
 	}
 }
 
-// ahead is the corrected time minus the local clock at the monotonic reading at; 0 before the sources first agree.
 func (c *Clock) ahead(at time.Duration) time.Duration {
 	if !c.settled {
 		return 0
@@ -165,8 +137,6 @@ func (c *Clock) ahead(at time.Duration) time.Duration {
 	return c.steady(at).Add(c.offset).Sub(c.wall())
 }
 
-// largestAgreeingGroup is the largest set of values that all lie within Agreement of one of them (the first such set
-// in sorted order when two are as large).
 func largestAgreeingGroup(values []time.Duration) []time.Duration {
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
@@ -192,14 +162,12 @@ func (c *Clock) Now() time.Time {
 	return c.steady(c.Monotonic()).Add(c.offset)
 }
 
-// Settled reports whether the sources have agreed at least once.
 func (c *Clock) Settled() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.settled
 }
 
-// WaitSettled blocks until the sources have agreed once.
 func (c *Clock) WaitSettled() {
 	c.mu.Lock()
 	c.init()
@@ -218,7 +186,6 @@ func median(values []time.Duration) time.Duration {
 	return (sorted[middle-1] + sorted[middle]) / 2
 }
 
-// offsetsText names each source with its Date header minus the local clock now.
 func (c *Clock) offsetsText(names []string, offsets []time.Duration, at time.Duration) string {
 	toLocal := c.steady(at).Sub(c.wall())
 	text := ""

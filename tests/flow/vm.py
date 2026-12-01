@@ -14,14 +14,14 @@ from tests.conftest import delete_service
 from tests.flow.build import DIST
 from tests.flow.transcript import VM, Transcript
 
-F7_SIDE_EFFECT_LOG = "/var/tmp/device-access-f7.log"  # the file the flow's F7 command appends to
+F7_SIDE_EFFECT_LOG = "/var/tmp/device-access-f7.log"
 DEVICE_ACCESS_PATHS = [
     "/usr/local/bin/device-access",
     "/etc/device-access",
     "/var/lib/device-access",
     "/etc/systemd/system/device-access-node.service",
     "/usr/local/bin/device-access-node",  # where the node of 16b7710 installed itself
-    "/var/lib/device-access.prev",  # the update's snapshot, and the dirs it works in
+    "/var/lib/device-access.prev",
     "/var/lib/device-access.swap",
     "/var/lib/device-access.upgrade",
     F7_SIDE_EFFECT_LOG,
@@ -59,8 +59,7 @@ def delete_keychain_service(t: Transcript, service: str) -> None:
 
 
 class DownloadServer:
-    """A directory (dist/, or the update test's served files) over plain HTTP on the Mac's loopback: the stand-in for
-    the release URL `add --download-url` names."""
+    """Serves a directory over HTTP on the Mac's loopback, the stand-in for the release URL."""
 
     def __init__(self, directory: Path = DIST) -> None:
         handler = functools.partial(QuietFiles, directory=str(directory))

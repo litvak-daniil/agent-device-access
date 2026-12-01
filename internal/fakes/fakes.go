@@ -1,5 +1,4 @@
-// Package fakes is a Pkarr gateway and a Nostr relay of the tests' own, in memory on the loopback. Both can be made
-// to lie, since the node and the CLI must trust neither.
+// Package fakes is an in-memory Pkarr gateway and Nostr relay on the loopback; both can be made to lie.
 package fakes
 
 import (
@@ -22,7 +21,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 )
 
-// server is an HTTP server on a fixed loopback port that can stop and start again on that port.
 type server struct {
 	addr    string
 	handler http.Handler
@@ -48,14 +46,12 @@ func (s *server) serve(listener net.Listener) {
 	go func() { _ = s.http.Serve(listener) }()
 }
 
-// Stop closes the listener and every connection.
 func (s *server) Stop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.http.Close()
 }
 
-// Start listens on the same port again.
 func (s *server) Start() {
 	for range 50 {
 		if listener, err := net.Listen("tcp", s.addr); err == nil {
@@ -67,16 +63,16 @@ func (s *server) Start() {
 	panic("cannot listen on " + s.addr + " again")
 }
 
-// Gateway keeps the newest payload per key and answers 409 to an older one, as pkarr.pubky.app did in the probe.
+// Gateway answers 409 to a payload older than the one it holds, as pkarr.pubky.app did.
 type Gateway struct {
 	*server
 	mu          sync.Mutex
 	held        map[string][]byte
 	history     map[string][][]byte
 	DateOffset  time.Duration
-	ServeOldest bool // every GET gets the oldest payload this gateway ever took for the key
-	Down        bool // every request gets 503
-	PutsDown    bool // every PUT gets 503; reads are served
+	ServeOldest bool // GETs get the oldest payload ever taken for the key
+	Down        bool
+	PutsDown    bool
 }
 
 func NewGateway() *Gateway {
@@ -93,21 +89,18 @@ func (g *Gateway) Set(apply func(g *Gateway)) {
 	apply(g)
 }
 
-// Payload is what the gateway holds under the z-base-32 name, or nil.
 func (g *Gateway) Payload(name string) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.held[name]
 }
 
-// Forget empties the gateway: a restart with an empty cache, or records expired from the DHT.
 func (g *Gateway) Forget() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.held, g.history = map[string][]byte{}, map[string][][]byte{}
 }
 
-// Held is how many keys the gateway holds a payload for.
 func (g *Gateway) Held() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -166,21 +159,19 @@ func (g *Gateway) put(name string, body []byte) int {
 	return http.StatusNoContent
 }
 
-// RelayMode is how a relay treats what it forwards.
 type RelayMode int
 
 const (
-	Honest      RelayMode = iota
-	Alter                 // change the content, keep id and signature
-	Replay                // forward every event twice
-	Forge                 // forward, and answer every order with an answer event signed by the relay's own key
-	RateLimited           // refuse every event with NIP-01's "rate-limited:" prefix
-	Silent                // forward every event, never answer OK (an overloaded or hostile relay)
-	RepeatOK              // answer every event with the same OK three times (a broken or hostile relay)
+	Honest RelayMode = iota
+	Alter
+	Replay
+	Forge // answers every order with an answer event signed by the relay's own key
+	RateLimited
+	Silent // forwards every event, never answers OK
+	RepeatOK
 )
 
-// Relay forwards each event to the open subscriptions whose filter matches (kinds, #p, #e) and stores nothing, as
-// relays do with ephemeral events. It checks no signature: the receivers must.
+// Relay forwards events to matching subscriptions and stores nothing; it checks no signature, the receivers must.
 type Relay struct {
 	*server
 	mu            sync.Mutex
@@ -191,7 +182,7 @@ type Relay struct {
 	Mode          RelayMode
 	MaxEventBytes int
 	DateOffset    time.Duration
-	KindsIn       map[int]int // events taken, by kind
+	KindsIn       map[int]int
 	Forged        int
 }
 
@@ -219,7 +210,6 @@ func (r *Relay) Set(apply func(r *Relay)) {
 	apply(r)
 }
 
-// Subscribers is how many open subscriptions ask for the kind.
 func (r *Relay) Subscribers(kind int) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -234,7 +224,6 @@ func (r *Relay) Subscribers(kind int) int {
 	return count
 }
 
-// Stop also forgets every subscription.
 func (r *Relay) Stop() {
 	r.server.Stop()
 	r.mu.Lock()
@@ -245,7 +234,6 @@ func (r *Relay) Stop() {
 	r.subs = map[*websocket.Conn]map[string]filter{}
 }
 
-// ReplayLastOrder forwards the last order event again.
 func (r *Relay) ReplayLastOrder() {
 	r.mu.Lock()
 	last := r.lastOrder
@@ -255,8 +243,6 @@ func (r *Relay) ReplayLastOrder() {
 	}
 }
 
-// CloseSubscriptions ends every open subscription with this id and sends NIP-01 ["CLOSED", <id>, <reason>]; the
-// connections stay open.
 func (r *Relay) CloseSubscriptions(id, reason string) {
 	r.mu.Lock()
 	var closed []*websocket.Conn

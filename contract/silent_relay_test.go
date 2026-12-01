@@ -9,9 +9,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
 )
 
-// TestOneRelayThatNeverAnswersOKSlowsNothing (review finding 4): of the device's two relays, one forwards every event
-// but never answers OK. One relay taking the events is enough, on the node's side and the sender's: orders sent one
-// after another and four at once are each answered within seconds, not one per 15 s.
 func TestOneRelayThatNeverAnswersOKSlowsNothing(t *testing.T) {
 	s, node, snd := processStand(t)
 	s.relays[1].Set(func(r *fakes.Relay) { r.Mode = fakes.Silent })

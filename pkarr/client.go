@@ -15,29 +15,23 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// httpTimeout: a PUT took up to 24 s at relay.pkarr.org in the probe of 2026-11-20.
+// A PUT took up to 24 s at relay.pkarr.org.
 const httpTimeout = 45 * time.Second
 
-// HTTPClient is the HTTP client of the CLI's and the node's calls to a gateway: it follows no redirect
-// (wire.NoRedirectHTTP, CONTRACT.md E26).
 func HTTPClient() *http.Client { return wire.NoRedirectHTTP(httpTimeout) }
 
-// Client writes to every gateway and reads from every gateway; the newest verified packet wins. A gateway is
-// trusted for nothing: a 2xx does not mean "stored as newest" (one answered 204 to an older write in the probe of
-// 2026-11-20), so readers check signatures and timestamps themselves.
+// Client writes to and reads from every gateway: a 2xx does not mean "stored as newest", so readers verify.
 type Client struct {
 	Gateways []string
 	HTTP     *http.Client
-	// Observe gets the gateway and the Date header of its answer, when the answer arrives (the node's clock).
-	Observe func(source, date string)
+	Observe  func(source, date string)
 }
 
-// Result is one gateway's answer to one call.
 type Result struct {
 	Gateway string
 	Status  int
 	Err     error
-	Detail  string // the gateway's text for a refusal, or why a served packet was not taken
+	Detail  string
 }
 
 func (r Result) String() string {
@@ -50,10 +44,8 @@ func (r Result) String() string {
 	return fmt.Sprintf("%s: %d", r.Gateway, r.Status)
 }
 
-// OK is a 2xx answer.
 func (r Result) OK() bool { return r.Err == nil && r.Status/100 == 2 }
 
-// AnyOK: some gateway gave a 2xx answer, so a write through every gateway reached at least one.
 func AnyOK(results []Result) bool {
 	for _, result := range results {
 		if result.OK() {
@@ -63,7 +55,6 @@ func AnyOK(results []Result) bool {
 	return false
 }
 
-// ResultsText is every gateway's answer in one line, as the CLI's errors and the node's log lines show them.
 func ResultsText(results []Result) string {
 	parts := make([]string, len(results))
 	for i, result := range results {
@@ -76,7 +67,6 @@ func KeyURL(gateway string, key ed25519.PublicKey) string {
 	return strings.TrimRight(gateway, "/") + "/" + ZEncode(key)
 }
 
-// PutAll writes the packet through every gateway at once.
 func (c *Client) PutAll(ctx context.Context, key ed25519.PublicKey, packet Packet) []Result {
 	return c.each(func(gateway string) Result {
 		status, body, err := c.do(ctx, gateway, http.MethodPut, KeyURL(gateway, key), packet.Payload())
@@ -88,8 +78,6 @@ func (c *Client) PutAll(ctx context.Context, key ed25519.PublicKey, packet Packe
 	})
 }
 
-// GetNewest reads the key from every gateway at once and returns the packet with the highest timestamp among those
-// whose signature checks, or nil when no gateway served a valid one.
 func (c *Client) GetNewest(ctx context.Context, key ed25519.PublicKey) (*Packet, []Result) {
 	var mu sync.Mutex
 	var newest *Packet
@@ -115,7 +103,7 @@ func (c *Client) GetNewest(ctx context.Context, key ed25519.PublicKey) (*Packet,
 	return newest, results
 }
 
-// Ping asks every gateway for its root page, only for the Date header of the answer (the node's clock at start).
+// Ping fetches each gateway's root page only for its Date header.
 func (c *Client) Ping(ctx context.Context) []Result {
 	return c.each(func(gateway string) Result {
 		status, _, err := c.do(ctx, gateway, http.MethodGet, strings.TrimRight(gateway, "/")+"/", nil)

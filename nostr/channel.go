@@ -12,13 +12,8 @@ import (
 	"github.com/litvak-daniil/agent-device-access/envelope"
 )
 
-// The channel of contract v3 (CONTRACT.md, "Channel" 2-5), what the node and the sender both build and read: the two
-// kinds of event, the order event, the answer events, their content, and the subscription each side holds. What each
-// side does with the events (CONTRACT.md, "Channel" 7 and 8) stays on its side: node/link.go and channel/channel.go.
-
-// The channel's event kinds (ephemeral, NIP-01: 20000 <= kind < 30000), and the size of an answer piece: a signed
-// answer longer than ChunkBytes goes out in pieces of that size, at most MaxChunks; an order message goes in one event
-// (nos.lol refused an 82,495-byte event in the probe of 2026-11-20; a 40 KiB piece makes an event of about 55 KB).
+// Ephemeral kinds (NIP-01: 20000 <= kind < 30000). Answers go out in ChunkBytes pieces: nos.lol refused an
+// 82,495-byte event, and a 40 KiB piece makes an event of about 55 KB.
 const (
 	OrderKind  = 25801
 	AnswerKind = 25802
@@ -26,19 +21,17 @@ const (
 	MaxChunks  = 64
 )
 
-// Why the content of a channel event does not open.
 var (
 	ErrContentNotBase64    = errors.New("the content is not base64")
 	ErrEnvelopeDoesNotOpen = errors.New("the envelope does not open")
 )
 
-// Filter asks a relay for the events of one kind whose tag p is key, from now on: limit 0 asks for none it stored.
+// Filter asks for live events of kind tagged p=key: limit 0 asks for none the relay stored.
 func Filter(kind int, key string) map[string]any {
 	return map[string]any{"kinds": []int{kind}, "#p": []string{key}, "limit": 0}
 }
 
-// OrderEvent carries an order message to a device (CONTRACT.md, "Channel" 3): tag p is the device's Nostr key, the
-// content is sealed to the device's X25519 key. The caller keeps the message within ChunkBytes.
+// OrderEvent seals message to the device's X25519 key; the caller keeps it within ChunkBytes.
 func OrderEvent(sender *btcec.PrivateKey, createdAt int64, deviceNostr string, deviceX25519 *ecdh.PublicKey, message []byte) (Event, error) {
 	content, err := sealContent(deviceX25519, message)
 	if err != nil {
@@ -51,9 +44,6 @@ func OrderEvent(sender *btcec.PrivateKey, createdAt int64, deviceNostr string, d
 	return e, nil
 }
 
-// AnswerEvents carry a signed answer back (CONTRACT.md, "Channel" 4): tag p is the key that signed the order event,
-// tag e that event's id, the content is sealed to the order's reply key. An answer longer than ChunkBytes goes out in
-// pieces of ChunkBytes, each with the tag ["chunk", <index>, <count>]; Chunk reads it.
 func AnswerEvents(device *btcec.PrivateKey, createdAt int64, orderSigner, orderEvent string, reply *ecdh.PublicKey, answer []byte) ([]Event, error) {
 	pieces := split(answer, ChunkBytes)
 	events := make([]Event, len(pieces))
@@ -83,14 +73,13 @@ func split(data []byte, size int) [][]byte {
 	return append(pieces, data)
 }
 
-// Chunk is (index, count) of an answer piece, (0, 1) of a whole answer; false for a chunk tag that is not two numbers
-// with 0 <= index < count <= MaxChunks.
+// Chunk is (index, count) of an answer piece, (0, 1) of a whole answer; false for a malformed chunk tag.
 func Chunk(e Event) (int, int, bool) {
 	i := slices.IndexFunc(e.Tags, func(tag []string) bool { return len(tag) > 0 && tag[0] == "chunk" })
 	if i < 0 {
 		return 0, 1, true
 	}
-	tag := e.Tags[i] // a bare ["chunk"] is a chunk tag without its numbers, not no chunk tag
+	tag := e.Tags[i] // a bare ["chunk"] is malformed, not absent
 	if len(tag) < 3 {
 		return 0, 0, false
 	}
@@ -102,7 +91,6 @@ func Chunk(e Event) (int, int, bool) {
 	return index, count, true
 }
 
-// sealContent is the content of a channel event: base64 (standard, padded) of envelope v1 sealed to the recipient.
 func sealContent(recipient *ecdh.PublicKey, plaintext []byte) (string, error) {
 	sealed, err := envelope.Seal(recipient, plaintext)
 	if err != nil {
@@ -111,8 +99,6 @@ func sealContent(recipient *ecdh.PublicKey, plaintext []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-// OpenContent opens what sealContent made with own's public key; the error is ErrContentNotBase64 or
-// ErrEnvelopeDoesNotOpen.
 func OpenContent(own *ecdh.PrivateKey, content string) ([]byte, error) {
 	sealed, err := base64.StdEncoding.DecodeString(content)
 	if err != nil {

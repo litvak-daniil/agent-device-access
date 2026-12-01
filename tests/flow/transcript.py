@@ -1,12 +1,4 @@
-"""The flow test's transcript: every CLI call and every command run on the device, with its output.
-
-Signed blobs (tokens, invites, orders, answers) never reach the file: anything shaped like one is replaced by
-`<signed blob>` before it is written. An invite also carries the one-time invite key, so this matters; so does a short
-code, which opens the invite (`<short code>`), and a bundle (`<bundle>`): by its v3 prefix as it is printed, and by its
-exact value once `hide_bundle` registered it (write replaces every registered value and reads the files back). Polls
-(`quiet=True`: is the shell back, is the tunnel up, did a log line appear) are counted, not written. Calls from several
-threads are safe: each call is written under one lock. A run never overwrites the transcript of an earlier run.
-"""
+"""The flow test's transcript of every CLI call and device command; signed blobs, bundles and short codes are masked."""
 
 import json
 import re
@@ -27,18 +19,14 @@ TRANSCRIPTS = PROJECT_ROOT / "tests" / "flow" / "transcripts"
 SIGNED_BLOB = re.compile(r"[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{40,}")
 # A bundle (`device-access pass`) is b64 of JSON that starts with {"v":3,"typ":"bundle": a secret like an API key.
 BUNDLE = re.compile(r"eyJ2IjozLCJ0eXAiOiJidW5kbGUi[A-Za-z0-9_-]+")
-# A short code (`device-access add`) opens the invite until the device joined.
 SHORT_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\b")
 # A Supabase project's host (`<ref>.supabase.co`, the ref is 20 lowercase letters) names the owner's project.
 SUPABASE_HOST = re.compile(r"\b[a-z]{20}\.supabase\.(?:co|in)\b")
-# The temporary directory ($TMPDIR on macOS is /var/folders/..., named per user), as given and as resolved.
 TEMP_DIRS = sorted({tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve())}, key=len, reverse=True)
 VM = "device-access-test"
 
 
 def mask(text: str) -> str:
-    """No signed blob, bundle or short code, no path that names the Mac's user or its temporary directory, and no
-    Supabase project host reaches the transcript."""
     text = text.replace(str(PROJECT_ROOT), "<repo>")
     for temp_dir in TEMP_DIRS:
         text = text.replace(temp_dir, "<tmp>")
@@ -56,9 +44,9 @@ class Criterion:
 
 @dataclass
 class Transcript:
-    path: Path  # write adds .txt and .json
+    path: Path
     env: dict[str, str]
-    cli: Path  # the device-access binary built for this Mac
+    cli: Path
     lines: list[str] = field(default_factory=list)
     criteria: dict[str, Criterion] = field(default_factory=dict)
     measured: dict[str, Any] = field(default_factory=dict)
@@ -68,8 +56,7 @@ class Transcript:
 
     @classmethod
     def for_run(cls, name: str, env: dict[str, str], cli: Path) -> Self:
-        """A VM test run's transcript: tests/flow/transcripts/<the UTC date the run started>/<name>.txt and .json. A
-        transcript of the same name is the evidence of an earlier run, possibly a failed one: use another run number."""
+        """tests/flow/transcripts/<UTC date>/<name>.txt and .json; an existing one is an earlier run's evidence."""
         transcript = cls(TRANSCRIPTS / datetime.now(UTC).date().isoformat() / name, env, cli)
         existing = [path for path in (transcript.txt_path, transcript.json_path) if path.exists()]
         if existing:
@@ -85,7 +72,6 @@ class Transcript:
         return self.path.with_suffix(".json")
 
     def hide_bundle(self, bundle: str) -> str:
-        """Register a bundle's exact value: write replaces it wherever it was printed. Returns it stripped."""
         bundle = bundle.strip()
         if bundle == "":
             raise ValueError("the bundle is empty")
@@ -100,19 +86,14 @@ class Transcript:
         stdin: str | None = None,
         quiet: bool = False,
     ) -> subprocess.CompletedProcess[str]:
-        """The CLI; `env` adds variables for this call only (a user's DEVICE_ACCESS_BUNDLE), `stdin` is what its prompts
-        read (login's password and code). A quiet call is a poll, as in `device`."""
         return self._run(["device-access", *args], [str(self.cli), *args], timeout_s, stdin, env, quiet)
 
     def shell(self, line: str, timeout_s: float = 300.0, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-        """A shell line on this Mac, as README.md writes it; `stdin` is what a person pastes into it (`use -`)."""
         return self._run([line], ["/bin/sh", "-c", line], timeout_s, stdin)
 
     def device(
         self, script: str, timeout_s: float = 120.0, *, quiet: bool = False, stdin: str | None = None
     ) -> subprocess.CompletedProcess[str]:
-        """A command in a shell on the device, as its login user (who has sudo), never with a host mount. A quiet
-        call is a poll: it is not written, and a timeout is a failed poll (exit -1), not an error."""
         command = ["limactl", "shell", "--workdir", "/", VM, "sh", "-c", script]
         return self._run([f"[device {VM}]", script], command, timeout_s, stdin, quiet=quiet)
 
@@ -134,8 +115,6 @@ class Transcript:
         return text
 
     def write(self, run: int) -> None:
-        """Both files, written new (an existing one is an earlier run's evidence), then read back: no registered bundle
-        may be in what reached the disk."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.lock:
             text = self.hide_registered_bundles("\n".join(self.lines) + "\n")
@@ -156,7 +135,6 @@ class Transcript:
     def write_call(
         self, started_at: str, shown: list[str], stdin: str | None, ended: str, stdout: str, stderr: str
     ) -> None:
-        """A call the test drove itself (a Popen it reads and writes), written as the calls of this class are."""
         with self.lock:
             self._write_command(started_at, shown, stdin)
             self._write_ending(ended, stdout, stderr)

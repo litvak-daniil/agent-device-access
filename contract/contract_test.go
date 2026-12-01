@@ -20,31 +20,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// TestContract runs the scenarios of CONTRACT.md v3 against one node, in order; each is a subtest that records its
-// failure and lets the next one run. Declared before the first run of v3 (2026-11-20) and moved from the Python
-// suite unchanged in substance:
-//
-//	M1  a relay holds the node's subscription within 20 s.          B1  both gateways serve the device record.
-//	S1  a valid order runs; the answer carries the sender, exit_code null, one journal entry, path nostr.
-//	S2 host not in token; S2b the token names this name with another device key; S2k kind not in token;
-//	S4 token expired; S12 bad order signature (both answered, not journaled: refused before the order's signature
-//	checked); S13 bad args.
-//	I1 info has the ten fields; X1-X5 exec: exit code and output, no exec in the token, timeout, 64 KiB tail, 601 s.
-//	C1  61,440 bytes of output arrive whole in at least two chunks through relays that refuse events over 64 KiB.
-//	S9  an altering relay: answered through the honest one; both altering: no answer, nothing runs.
-//	S10 a relay replays: runs once; the same message sent again gets the first answer, "a repeat" logged.
-//	S11 a relay forges answers: the sender takes only the node's answer.
-//	S14 a payload with "order_id" and "ORDER_ID" (newline): no answer, no journal entry, no forged log line.
-//	S6  one relay stopped: orders through the other; back, the node subscribes again within 10 s.
-//	S6b both relays stopped for 12 s while an order runs (past one resubmit that finds no relay): it runs once and is
-//	    answered after they are back.
-//	S15 a 12 s order the sender resubmits while it runs is answered once.
-//	S3  a revocation on the board is refused within OWNER_RECORD_EVERY_S + 5 s; S3b an older owner record served by
-//	    both gateways is never taken; S3c it survives a restart with both gateways emptied, and the node
-//	    re-announces it.
-//	S5  relays stopped, gateways down: an order to the direct port runs.
-//	K1  all sources 2 h ahead: offset logged, orders at their time run, at local time "order too old".
-//	K2  one gateway 2 h ahead: the clock does not move.  K3  no two sources agree: orders wait, then run.
+// TestContract runs the scenarios of CONTRACT.md v3 against one node, in order; a failed one lets the next run.
 func TestContract(t *testing.T) {
 	s := newStand(t)
 	for _, relay := range s.relays {

@@ -7,7 +7,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// FuzzParse: any typed text is a code or an error, never a panic, and a code reads back as itself.
 func FuzzParse(f *testing.F) {
 	f.Add("K7QM-3XRA-9TPW")
 	f.Add("k7qm 3xra 9tpw")
@@ -25,7 +24,6 @@ func FuzzParse(f *testing.F) {
 	})
 }
 
-// FuzzOpen: a sealed invite from the board is opened with the code; any bytes give an invite or an error.
 func FuzzOpen(f *testing.F) {
 	code, err := Parse("K7QM-3XRA-9TPW")
 	if err != nil {

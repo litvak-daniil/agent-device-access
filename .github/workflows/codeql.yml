@@ -1,6 +1,4 @@
-# CodeQL static analysis of the Go code, the issuer function (TypeScript), the test harness (Python) and these
-# workflows; findings go to the Security tab. Every action is pinned by its full commit SHA; the comment names the
-# release it is.
+# CodeQL analysis of the Go code, the issuer (TypeScript), the test harness (Python) and these workflows.
 name: codeql
 
 on:

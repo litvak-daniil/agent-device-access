@@ -20,7 +20,6 @@ func TestTheFilterBytes(t *testing.T) {
 	}
 }
 
-// An order event is addressed to the device's Nostr key and opens only with the device's X25519 key.
 func TestAnOrderEventOpensOnlyWithTheDevicesKey(t *testing.T) {
 	sender, device := mustNostrKey(t), mustNostrKey(t)
 	deviceX25519, other := mustX25519(t), mustX25519(t)
@@ -43,8 +42,6 @@ func TestAnOrderEventOpensOnlyWithTheDevicesKey(t *testing.T) {
 	}
 }
 
-// A long answer goes out in pieces of ChunkBytes that Chunk numbers and that join back; an answer of ChunkBytes or
-// less goes out whole, without a chunk tag.
 func TestAnswerEventsSplitAndJoin(t *testing.T) {
 	device, reply := mustNostrKey(t), mustX25519(t)
 	orderSigner, orderEvent := strings.Repeat("ab", 32), strings.Repeat("cd", 32)

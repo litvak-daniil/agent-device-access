@@ -20,16 +20,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The node as a process next to the fakes (declared after the review of 2026-11-20, moved from the Python suite):
-//
-//	P-busy   the direct port is held by another program: the channel still works; the port is served once free.
-//	P-outage no relay answers for 6 s: one "down" line per relay, not one per retry, then one "up again".
-//	P-flood  150 order events without a valid token: nothing on disk, no answer event published, a real order after
-//	         them answered within 15 s.
-//	P-disk   an answer that cannot be written stops the node; started again, the order is "interrupted", ran once.
-//	H2       kill -9 (TerminateProcess on Windows) while idle: the same order message gets its first answer, one
-//	         journal entry.
-//	H3       kill -9 during a 5 s order: the sender's next copy gets "interrupted"; one journal entry, interrupted.
 func processStand(t *testing.T) (*stand, *nodeProcess, *sender) {
 	s := newStand(t)
 	snd := newSender(t, s)
@@ -135,7 +125,7 @@ func TestAFailedAnswerWriteStopsTheNodeAndTheOrderNeverRunsTwice(t *testing.T) {
 	token := snd.token(tokenOptions{})
 	snd.direct(snd.message(token, "echo", nil))
 	marker := filepath.Join(node.dir, "ran")
-	// A directory where answers.jsonl was: no append can open it, also as root (chmod would not stop root).
+	// A directory in its place: chmod would not stop root from appending.
 	answers := filepath.Join(node.dir, "state", "answers.jsonl")
 	kept, err := os.ReadFile(answers)
 	if err != nil {
@@ -145,7 +135,7 @@ func TestAFailedAnswerWriteStopsTheNodeAndTheOrderNeverRunsTwice(t *testing.T) {
 		t.Fatal("cannot put a directory where answers.jsonl was")
 	}
 	order := snd.message(token, "exec", map[string]any{"cmd": appendLine("ran", marker)})
-	node.call("POST", "/orders", order, nil) // the node exits while the answer is due
+	node.call("POST", "/orders", order, nil)
 	if !waitFor(5*time.Second, node.exited) || !strings.Contains(node.log(), "cannot write the answer to disk") {
 		t.Fatal("the node served on after it could not write an answer")
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// The vector of CONTRACT.md, "Short code": another implementation derives the same record key and sealing key.
+// The vector of CONTRACT.md, "Short code".
 func TestDerivationVector(t *testing.T) {
 	code, err := Parse("K7QM-3XRA-9TPW")
 	if err != nil {
@@ -35,7 +35,6 @@ func TestParseReadsACodeAsTyped(t *testing.T) {
 			t.Fatalf("%q: %v %v", typed, code, err)
 		}
 	}
-	// Crockford's decoding: I and L are 1, O is 0.
 	if code, err := Parse("IL0O-0000-0000"); err != nil || code.Canonical() != "110000000000" {
 		t.Fatalf("%v %v", code, err)
 	}
@@ -85,8 +84,6 @@ func invite(t *testing.T, relays []string) string {
 	return blob
 }
 
-// The sealed invite comes back as the owner signed it, in a record that fits one Pkarr packet with the longest name
-// and five relays (868 of 1000 bytes); with another code it does not open.
 func TestSealedInviteRoundTripsThroughTheRecord(t *testing.T) {
 	blob := invite(t, append([]string{"wss://relay.example.org", "wss://nostr.example.com"}, wire.PublicRelays...))
 	code, _ := New()
@@ -144,7 +141,6 @@ func TestTheUsedUpRecordHoldsNoInvite(t *testing.T) {
 	}
 }
 
-// With too many relays the record is over 1000 bytes, and building it fails.
 func TestAnInviteTooLongForOneRecordFails(t *testing.T) {
 	var relays []string
 	for range 12 {

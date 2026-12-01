@@ -1,5 +1,4 @@
-# The checks every pull request must pass (CONTRIBUTING.md, "Tests"). The VM tests (tests/flow) need a Lima VM and
-# run by hand. Every action is pinned by its full commit SHA; the comment names the release it is.
+# The checks every pull request must pass; the VM tests (tests/flow) run by hand.
 name: ci
 
 on:
@@ -30,9 +29,8 @@ jobs:
         run: GOOS=linux GOARCH=arm64 go vet ./...
       - name: go test -race
         run: go test -race -count=1 ./...
-      # Under the race detector reading a frame is slower than checking it, so a queue shared by the relays never
-      # fills and this test cannot tell it from the per-relay check: it has to run once without -race. `go test` exits 0
-# when -run matches no test, so the step also requires the test's own PASS line.
+      # Under -race the relays' shared queue never fills, so this test runs once without it; `go test` exits 0 when -run
+      # matches no test, hence the check for its PASS line.
       - name: the flood test without the race detector
         run: |
           out="$(go test -v -count=1 -run '^TestAFloodThroughOneRelayDoesNotDelayAnOrderThroughAnother$' ./node/ 2>&1)" || { echo "$out"; exit 1; }
@@ -41,9 +39,7 @@ jobs:
       - name: issuer vectors match the Go packages
         run: go test -count=1 ./internal/issuervectors
 
-  # The same packages on the other desktop systems the release builds for: the owner's and the users' commands, and
-  # the node in the foreground, run there too. Without -race, which the job above runs. .gitattributes keeps the
-  # Windows checkout's line ends LF, as the tests compare files of this tree byte for byte.
+  # .gitattributes keeps the Windows checkout's line ends LF: the tests compare files of this tree byte for byte.
   go-other-os:
     name: Go on ${{ matrix.os }}
     strategy:

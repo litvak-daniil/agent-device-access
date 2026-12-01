@@ -1,32 +1,7 @@
-"""The Quick start of docs/reference.md, from scratch: the command lines are read from that section itself, so the
-documentation cannot drift from what is tested, and run as written on this Mac and on a fresh Lima VM
-`device-access-test`.
+"""The Quick start of docs/reference.md, read from that section and run as written on this Mac and a fresh Lima VM
+`device-access-test`, with the local fakes and `--download-url` of a file server on dist/.
 
-What the test substitutes, and only that: `--download-url` added to the add line (a file server on dist/ serving the
-binary built from this tree, reached from the VM through ssh -R, see tests/flow/test_flow.py, in place of the GitHub
-release); on the device it types the two lines add printed, which are the section's two short device lines with the
-download URL, the code add drew and `--gateways` of the fakes (the file server is plain http, over which add reads no
-sha256, so add prints the two short lines alone); `<bundle>` (what the pass lines printed, the
-first user line takes the first user's, the second the second's; a `use -` line gets it on stdin, as a person pastes
-it). The board and the channel are the local fakes
-(DEVICE_ACCESS_GATEWAYS, DEVICE_ACCESS_RELAYS in the environment, not in the lines); the owner's store is an empty
-Keychain service of the run's own, deleted at the end; the config dir is new. Of the section's two ways to the owner's
-binary, the test runs the build line (Q1), not the README's download, so that the Mac runs this tree.
-
-Declared before the first run (2026-11-20); Q1 and Q2 changed for the short code (2026-11-20, D11) before its first
-run; the section moved from README.md to docs/reference.md (2026-12-01) with the same lines, and README.md keeps the
-sentence of Q5:
-  Q1  the section's build line exits 0.
-  Q2  the add line prints two lines, the section's device lines but for the URL, the code and `--gateways`; typed in
-      the fresh VM's shell they exit 0, and add says "jetson-1 is ready"; the section's check line exits 0 with no
-      FAIL, and `systemctl is-active device-access-node` prints active.
-  Q3  each pass line prints one bundle on stdout and says on stderr that it is a secret like an API key.
-  Q4  each user line exits 0 and prints the VM's `uname -a` line: one user with DEVICE_ACCESS_BUNDLE, the other
-      through `use` (from 2026-12-01 `use -`, the bundle on stdin).
-  Q5  the device's journal names both users; the README holds the one sentence for an agent; uninstall leaves nothing.
-
-Run (from the repository root): uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1
-Transcript: tests/flow/transcripts/<UTC date>/v3-quick-start-run<N>.txt and .json
+Run: uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1
 """
 
 import contextlib
@@ -63,7 +38,6 @@ QUICK_START_URL = (
 QUICK_START_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
 
-# How each kind of the section's command lines starts.
 BUILD_LINE = "go build"
 ADD_LINE = "bin/device-access add"
 DEVICE_LINES = ("curl -fLo d", "chmod +x d")
@@ -73,7 +47,6 @@ USER_LINES = ("DEVICE_ACCESS_BUNDLE=", "bin/device-access use")
 
 
 def quick_start_lines() -> list[str]:
-    """The command lines of the Quick start of docs/reference.md in order: its indented code lines."""
     section = QUICK_START.read_text().split(QUICK_START_HEADING + "\n", 1)[1].split("\n## ", 1)[0]
     return [line.strip() for line in section.splitlines() if re.match(r"    +\S", line)]
 
@@ -87,8 +60,6 @@ def readme_holds_agent_sentence() -> bool:
 
 
 def test_the_quick_start_holds_the_lines_the_vm_test_runs() -> None:
-    """Without the VM: the section parses into the lines test_quick_start types, with the URL and the code it replaces,
-    a `<bundle>` line and a `use -` line, and two users; README.md holds the sentence for an agent."""
     lines = quick_start_lines()
     device = lines_starting(lines, *DEVICE_LINES)
     users = lines_starting(lines, *USER_LINES)
@@ -118,7 +89,6 @@ def test_quick_start(request: pytest.FixtureRequest) -> None:
     download = DownloadServer()
     tunnel = Tunnel(t, [download.port, *fakes.ports()])
     t.note(f"quick start run {run}; {len(lines)} lines read from {QUICK_START.name}; Keychain service {service}")
-    # Each cleanup step runs, last in first out, whatever an earlier one raised; the errors surface at the end, chained.
     with contextlib.ExitStack() as cleanup:
         cleanup.callback(t.write, run)
         cleanup.callback(shutil.rmtree, workdir, ignore_errors=True)

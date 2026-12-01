@@ -1,6 +1,4 @@
-# Builds and publishes a release when a tag v<version> is pushed: the commands of docs/release.md, on GitHub's
-# runner, a build provenance attestation for the eight binaries, then the release with the seventeen files (the
-# binaries, their .sha256, the notices) and the attestation's bundle. Every action is pinned by its full commit SHA; the comment names the release it is.
+# Builds and publishes a release with a build provenance attestation when a tag v<version> is pushed (docs/release.md).
 name: release
 
 on:

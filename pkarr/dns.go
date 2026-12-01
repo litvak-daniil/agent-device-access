@@ -8,23 +8,20 @@ import (
 	"strings"
 )
 
-// A board record is a DNS answer packet (RFC 1035 wire format): header, no questions, answers only. Ours holds TXT
-// answers only, all under one name `_dap.<z-base-32 key>`, each with one `key=value` character-string. Names after
-// the first are compression pointers to offset 12, where the first name starts.
+// A board record is a DNS answer packet (RFC 1035) of TXT answers under `_dap.<z-base-32 key>`; names after the
+// first are compression pointers to offset 12.
 
 const (
-	dnsTypeTXT = 16
-	dnsClassIN = 1
-	// RecordLabel is the DNS label under the key's own name that carries the TXT entries (CONTRACT.md, "Board").
+	dnsTypeTXT  = 16
+	dnsClassIN  = 1
 	RecordLabel = "_dap"
 	recordTTL   = 300
-	// MaxPacketBytes: Pkarr, design/relays.md, the DNS packet is "less than 1000 bytes".
+	// Pkarr: the DNS packet is "less than 1000 bytes".
 	MaxPacketBytes = 1000
 	maxEntryBytes  = 255 // one TXT character-string
 )
 
-// BuildRecord encodes entries as TXT answers under _dap.<z32 key>. A packet over MaxPacketBytes is an error: a
-// gateway would refuse it, and a cut record would say something else.
+// BuildRecord fails over MaxPacketBytes rather than cut: a cut record would say something else.
 func BuildRecord(key ed25519.PublicKey, entries []string) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("a board record needs at least one entry")
@@ -58,8 +55,6 @@ func BuildRecord(key ed25519.PublicKey, entries []string) ([]byte, error) {
 	return p, nil
 }
 
-// RecordFields reads the `key=value` strings of the TXT answers named _dap.<z32 key> into a map of lists, in the
-// order they appear. Answers of other names or types are skipped.
 func RecordFields(key ed25519.PublicKey, packet []byte) (map[string][]string, error) {
 	records, err := parseTXT(packet)
 	if err != nil {

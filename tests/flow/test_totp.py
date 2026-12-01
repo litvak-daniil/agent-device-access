@@ -1,5 +1,4 @@
-"""The TOTP code the issuer test types into `mfa enroll` and `login` (tests/flow/test_issuer.py totp), against the
-SHA-1 test vectors of RFC 6238 Appendix B. Runs by default, no VM."""
+"""The issuer test's TOTP against the SHA-1 test vectors of RFC 6238 Appendix B. Runs by default, no VM."""
 
 import pytest
 

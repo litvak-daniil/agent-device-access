@@ -5,8 +5,7 @@ import (
 	"strings"
 )
 
-// z-base-32 is the key encoding in Pkarr URLs: 5-bit groups, most significant bit first, this alphabet, no
-// padding. 32 bytes give 52 characters.
+// z-base-32, Pkarr's key encoding: 5-bit groups, most significant bit first, no padding; 32 bytes give 52 characters.
 const zAlphabet = "ybndrfg8ejkmcpqxot1uwisza345h769"
 
 func ZEncode(data []byte) string {
@@ -28,7 +27,6 @@ func ZEncode(data []byte) string {
 	return out.String()
 }
 
-// ZDecodeKey decodes a 52-character z-base-32 string into a 32-byte key.
 func ZDecodeKey(s string) ([]byte, error) {
 	if len(s) != 52 {
 		return nil, errors.New("a z-base-32 key has 52 characters")

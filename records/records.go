@@ -1,6 +1,4 @@
-// Package records builds and reads the four board records of contract v3 (CONTRACT.md, "Board" 5): the device
-// record under a node key, the owner record under the owner key, the enrollment record under an invite key, and the
-// short-invite record under a short code's key.
+// Package records builds and reads the four board records: device, owner, enrollment and short invite.
 package records
 
 import (
@@ -20,16 +18,14 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// Version is the `v` entry of every board record of contract v3.
 const Version = "dap/3"
 
-// jtisPerEntry: a `revoked=` entry holds this many ids within one 255-byte TXT string (8 + 7*32 + 6 = 238).
+// A `revoked=` entry holds 7 ids in one 255-byte TXT string: 8 + 7*32 + 6 = 238.
 const jtisPerEntry = 7
 
-// Device says how to reach a node on the channel.
 type Device struct {
 	Timestamp   uint64
-	Nostr       string // 64 lowercase hex, the x-only public key
+	Nostr       string
 	X25519      *ecdh.PublicKey
 	Relays      []string
 	NodeVersion string
@@ -79,14 +75,12 @@ func ParseDevice(key ed25519.PublicKey, packet pkarr.Packet) (Device, error) {
 	return record, nil
 }
 
-// Owner says which tokens the owner revoked.
 type Owner struct {
 	Timestamp uint64
 	RevSeq    int64
 	Jtis      map[string]bool
 }
 
-// OwnerEntries packs the ids, in the order given, jtisPerEntry to a `revoked=` entry.
 func OwnerEntries(revSeq int64, jtis []string) []string {
 	entries := []string{"v=" + Version, fmt.Sprintf("rev_seq=%d", revSeq)}
 	for start := 0; start < len(jtis); start += jtisPerEntry {
@@ -120,11 +114,10 @@ func ParseOwner(key ed25519.PublicKey, packet pkarr.Packet) (Owner, error) {
 	return record, nil
 }
 
-// Enrollment says which device key joined under which name.
 type Enrollment struct {
 	Timestamp uint64
 	Name      string
-	DeviceKey string // b64 of the node's Ed25519 public key
+	DeviceKey string
 }
 
 func EnrollmentEntries(name string, nodeKey ed25519.PublicKey) []string {
@@ -152,11 +145,9 @@ func ParseEnrollment(key ed25519.PublicKey, packet pkarr.Packet) (Enrollment, er
 	return record, nil
 }
 
-// sealedPerEntry: an `invite=` entry holds this many characters of b64 within one 255-byte TXT string.
 const sealedPerEntry = 255 - len("invite=")
 
-// ShortInviteEntries holds a sealed invite (package shortcode) in `invite=` entries, b64 cut in order; with nothing
-// sealed it is the used-up record that `add` publishes once the device joined.
+// ShortInviteEntries with nothing sealed is the used-up record `add` publishes once the device joined.
 func ShortInviteEntries(sealed []byte) []string {
 	entries := []string{"v=" + Version}
 	text := wire.B64(sealed)

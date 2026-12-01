@@ -1,6 +1,4 @@
-"""I8's refresh step (tests/flow/test_issuer.py refresh_expired_session) against a fake project on the loopback: the
-CLI built from this tree, the rewrite of its stored session and the relay that writes the CLI's own calls to the
-transcript. Runs by default, no VM and no Supabase project."""
+"""I8's refresh step against a fake project on the loopback. Runs by default, no VM and no Supabase project."""
 
 import functools
 import http.server
@@ -33,17 +31,12 @@ PUBLISHABLE_KEY = "sb_publishable_fake-key"
 
 
 def fake_jwt(name: str, aal: str) -> str:
-    """An access token in the shape of Auth's: the CLI and the test read its payload without the signature."""
     header, payload = {"alg": "ES256"}, {"sub": ADMIN_ID, "aal": aal, "session_id": name}
     return f"{b64(json.dumps(header).encode())}.{b64(json.dumps(payload).encode())}.signature-of-{name}"
 
 
 class FakeProject:
-    """Supabase Auth's refresh grant (supabase/auth internal/api/token_refresh.go: {refresh_token} in, the
-    AccessTokenResponse of internal/tokens/service.go out, at the session's level) and the issuer's GET /members, for
-    the tokens it issued; every call that reached it is listed. A unit double: it proves the CLI's refresh and the
-    transcript relay against the shapes read in those sources, not against Supabase. The real refresh is proven only by
-    `-m issuer` (tests/flow/test_issuer.py i8_owner_login, which calls refresh_expired_session against the project)."""
+    """Supabase Auth's refresh grant and the issuer's GET /members, as read in their sources; not Supabase itself."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -60,7 +53,6 @@ class FakeProject:
         self.server.server_close()
 
     def answer(self, method: str, path: str, headers: dict[str, str], body: Any) -> tuple[int, Any]:
-        """headers: by lowercase name, as HTTP names are case-insensitive."""
         self.calls.append(f"{method} {path}")
         if headers.get("apikey") != PUBLISHABLE_KEY:
             return 401, {"message": "Invalid API key"}
@@ -118,7 +110,7 @@ def test_a_stored_session_made_to_look_expired_is_refreshed_once_through_the_rel
         store_path(config_dir, SESSION_ACCOUNT).parent.mkdir(parents=True)
         session = {"access_token": project.access_token, "refresh_token": project.refresh_token, "user_id": ADMIN_ID}
         stored = json.dumps({**session, "expires_at": int(time.time()) + 3600, "email": ADMIN_EMAIL})
-        write_store_item(config_dir, SESSION_ACCOUNT, b64(stored.encode()))  # as login stores the aal2 session
+        write_store_item(config_dir, SESSION_ACCOUNT, b64(stored.encode()))
         assert stored_session(t, scrub) == f"aal2 of {ADMIN_ID}"
 
         refresh = refresh_expired_session(t, scrub, setup)

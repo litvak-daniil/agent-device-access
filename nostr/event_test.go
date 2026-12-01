@@ -9,7 +9,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 )
 
-// BIP340 test vectors 0 and 1: with the vector's auxiliary randomness the library gives the exact signature.
+// BIP340 test vectors 0 and 1.
 func TestBIP340Vectors(t *testing.T) {
 	vectors := []struct{ secret, pub, aux, msg, sig string }{
 		{

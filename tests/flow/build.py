@@ -1,5 +1,4 @@
-"""The release build, as docs/release.md describes it: one static binary per platform, reproducible (-trimpath,
--buildvcs=false, CGO_ENABLED=0, GOTOOLCHAIN=go1.27.4: go.mod's toolchain line is only a minimum), with its sha256."""
+"""The release build of docs/release.md: one static binary per platform, with its sha256."""
 
 import hashlib
 import os
@@ -23,8 +22,6 @@ def build(goos: str, goarch: str, version: str) -> Path:
 
 
 def build_broken_candidate(goos: str, goarch: str, real_build: str) -> Path:
-    """tests/smoke/broken_candidate, told the path of the real build on the machine it runs on, as device-smoke.yml
-    builds it."""
     binary = DIST / f"broken-candidate-{goos}-{goarch}"
     command = ["go", "build", "-ldflags", f"-X main.realBuild={real_build}", "-o", str(binary)]
     command += ["./tests/smoke/broken_candidate"]

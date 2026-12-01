@@ -6,9 +6,7 @@ import (
 	"sync"
 )
 
-// Pipe is a TCP proxy on the loopback in front of an address. Freeze makes every connection it holds go silent in
-// both directions, closes included, as a route that died without a reset does (an uplink unplugged, a suspend);
-// connections made after it pass again.
+// Pipe is a loopback TCP proxy; Freeze silences its open connections like a route that died without a reset.
 type Pipe struct {
 	listener net.Listener
 	target   string
@@ -18,7 +16,7 @@ type Pipe struct {
 }
 
 type pipeConn struct {
-	frozen chan struct{} // closed by Freeze
+	frozen chan struct{}
 	once   sync.Once
 }
 
@@ -32,10 +30,8 @@ func NewPipe(target string) *Pipe {
 	return p
 }
 
-// Addr is host:port of the pipe's own end.
 func (p *Pipe) Addr() string { return p.listener.Addr().String() }
 
-// Freeze stops every byte on the connections open now; they stay open, the far side hears nothing.
 func (p *Pipe) Freeze() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -70,8 +66,6 @@ func (p *Pipe) accept() {
 	}
 }
 
-// copy moves bytes from src to dst until one side ends; once the connection is frozen, what it read is held, and an
-// end is not passed on, until the pipe closes.
 func (p *Pipe) copy(c *pipeConn, dst, src net.Conn) {
 	buf := make([]byte, 32<<10)
 	for {

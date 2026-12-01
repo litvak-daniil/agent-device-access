@@ -1,5 +1,4 @@
-"""A Pkarr gateway of the flow test's own: `PUT`/`GET /<z-base-32 key>` (Pkarr, design/relays.md), in memory. It keeps
-the newest verified payload per key, answers 409 to an older one, and can be made to serve one it never checked."""
+"""An in-memory Pkarr gateway: the newest verified payload per key, 409 to an older one, or an unchecked one."""
 
 import http.server
 import threading
@@ -29,12 +28,10 @@ class FakeGateway:
         self._server.server_close()
 
     def forget_everything(self) -> None:
-        """What a gateway restarted with an empty cache, and records expired from the DHT, look like."""
         with self._lock:
             self.held.clear()
 
     def inject(self, name: str, payload: bytes) -> None:
-        """Serve a payload this gateway never checked: a hostile gateway."""
         with self._lock:
             self.held[name] = payload
 

@@ -1,6 +1,4 @@
-# OpenSSF Scorecard (https://github.com/ossf/scorecard-action): the supply-chain checks of this repository, published
-# to the Scorecard API and to the Security tab. The job may hold no run steps while it publishes. Every action is
-# pinned by its full commit SHA; the comment names the release it is.
+# OpenSSF Scorecard (https://github.com/ossf/scorecard-action); the job may hold no run steps while it publishes.
 name: scorecard
 
 on:

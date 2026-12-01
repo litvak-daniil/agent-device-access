@@ -1,5 +1,4 @@
-// Package archdoc keeps ARCHITECTURE.md tied to the code: every relative link in it names a file that exists, and
-// every code reference, a link [`X.Y`](file.go) or [`module.function`](file.ts), names a function of that file.
+// Package archdoc checks that ARCHITECTURE.md's links name files that exist and functions those files declare.
 package archdoc
 
 import (
@@ -39,8 +38,6 @@ func TestArchitectureNamesWhatExists(t *testing.T) {
 	}
 }
 
-// declared is every X.Y the file declares: in Go, package.Function and Type.Method (on T or *T); in TypeScript,
-// module.function, the module being the file's base name.
 func declared(t *testing.T, path string) map[string]bool {
 	names := map[string]bool{}
 	if module, ok := strings.CutSuffix(filepath.Base(path), ".ts"); ok {

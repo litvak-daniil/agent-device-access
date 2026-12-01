@@ -1,5 +1,4 @@
-// Package atomicfile replaces a file so that a crash or a power loss leaves the old content or the new one
-// (CONTRACT.md, "State on disk"). The device and the CLI write every file they replace through it.
+// Package atomicfile replaces a file so that a crash or a power loss leaves the old content or the new one.
 package atomicfile
 
 import (
@@ -8,13 +7,9 @@ import (
 	"runtime"
 )
 
-// Write writes a temp file of its own in path's directory, fsyncs it, renames it over path and fsyncs the directory (not on Windows, SyncDir): a
-// crash leaves the old or the new file, and the rename itself survives a power loss. The file gets exactly mode,
-// whatever the umask; a temp file a crash left stays, named apart from every other writer's; on Windows only its read-only bit means anything. A
-// failed write removes the temp file. A running binary can be replaced this way on Unix; the old process keeps its
-// open copy.
+// Write gives the file exactly mode, whatever the umask; on Windows only the read-only bit means anything.
 func Write(path string, data []byte, mode os.FileMode) error {
-	// One temp file per call: two writers of one path no longer share an inode and mix their bytes.
+	// A temp file per call: two writers of one path must not share an inode.
 	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
@@ -31,14 +26,12 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	return SyncDir(filepath.Dir(path))
 }
 
-// writeAndSync writes the open file, fsyncs and closes it: (*os.File).Sync is fsync(2) on Linux, fcntl F_FULLFSYNC on macOS,
-// where a plain fsync leaves the data in the drive's cache, and FlushFileBuffers on Windows.
+// writeAndSync: (*os.File).Sync is F_FULLFSYNC on macOS, where a plain fsync leaves the data in the drive's cache.
 func writeAndSync(file *os.File, data []byte, mode os.FileMode) error {
 	if _, err := file.Write(data); err != nil {
 		file.Close()
 		return err
 	}
-	// CreateTemp makes the file 0600 under the umask; Chmod makes it the mode asked for.
 	if err := file.Chmod(mode); err != nil {
 		file.Close()
 		return err
@@ -50,11 +43,8 @@ func writeAndSync(file *os.File, data []byte, mode os.FileMode) error {
 	return file.Close()
 }
 
-// SyncDir fsyncs a directory, so that a file created, renamed or removed in it is still there, or still gone, after a
-// power loss: the fsync of a file does not cover its directory entry. Windows has no fsync of a directory: Go opens a
-// directory there for reading only, and FlushFileBuffers needs a handle with write access. So on Windows SyncDir does
-// nothing; a rename there still leaves the old file or the new one, and whether it survives a power loss that comes
-// right after it is up to the file system.
+// SyncDir fsyncs a directory: a file's fsync does not cover its directory entry. On Windows it does nothing: Go
+// opens a directory there read-only, and FlushFileBuffers needs write access.
 func SyncDir(path string) error {
 	if runtime.GOOS == "windows" {
 		return nil

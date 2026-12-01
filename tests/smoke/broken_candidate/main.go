@@ -1,11 +1,4 @@
-// broken_candidate is the broken update candidate of tests/smoke/device_smoke.py, S8, the same on every OS: a node that
-// installs but never becomes healthy. Its `upgrade` is the real build's, which is given this file as the binary to
-// install; `version` says smoke-broken (what the upgrade checks the candidate with); anything else, `run` included,
-// exits 1.
-//
-// Build it with the path of the real build (the second build of the smoke, the one an update installs):
-//
-//	go build -ldflags "-X main.realBuild=/path/to/device-access-next" -o dist/broken-candidate ./tests/smoke/broken_candidate
+// broken_candidate is the smoke's S8 update candidate that never becomes healthy: only `upgrade` runs the real build.
 package main
 
 import (
@@ -15,7 +8,7 @@ import (
 	"os/exec"
 )
 
-// realBuild is set at build time: the path of the real build, which runs on the device where the candidate is installed.
+// realBuild is set by -ldflags "-X main.realBuild=<path>": the real build on the device.
 var realBuild string
 
 func main() {
@@ -32,7 +25,6 @@ func main() {
 	}
 }
 
-// delegate runs the real build with the arguments and returns its exit code.
 func delegate(args []string) int {
 	if realBuild == "" {
 		fmt.Fprintln(os.Stderr, "broken_candidate: built without -X main.realBuild=<the real build>")

@@ -1,5 +1,4 @@
-// Package pkarr signs, opens and moves board records: Pkarr signed packets (BEP44 mutable items whose value is a
-// DNS packet) through public Pkarr HTTPS gateways (Pkarr, design/relays.md).
+// Package pkarr signs, opens and moves board records: Pkarr signed packets through public HTTPS gateways.
 package pkarr
 
 import (
@@ -9,11 +8,10 @@ import (
 	"fmt"
 )
 
-// MaxPayloadBytes: a gateway answers 413 "if the payload is larger than 1072 bytes" (design/relays.md).
+// MaxPayloadBytes: a gateway answers 413 "if the payload is larger than 1072 bytes".
 const MaxPayloadBytes = 1072
 
-// Packet is one signed board record. Timestamp is the BEP44 `seq`: Unix time in microseconds; a reader keeps the
-// highest one it has verified per key.
+// Packet is one signed board record; Timestamp is the BEP44 seq, Unix microseconds.
 type Packet struct {
 	Timestamp uint64
 	V         []byte
@@ -40,7 +38,6 @@ func (p Packet) Payload() []byte {
 	return append(out, p.V...)
 }
 
-// Open parses a payload and checks its signature against the key it was asked for.
 func Open(key ed25519.PublicKey, payload []byte) (Packet, error) {
 	if len(payload) < 72 {
 		return Packet{}, fmt.Errorf("the payload is %d bytes, shorter than signature and timestamp", len(payload))

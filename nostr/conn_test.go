@@ -20,8 +20,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/nostr"
 )
 
-// A relay that goes silent without a close (the route died) ends the connection within PingEvery + PingTimeout, the
-// production values, and Err says no pong came.
 func TestASilentRelayEndsTheConnection(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -51,7 +49,6 @@ func TestASilentRelayEndsTheConnection(t *testing.T) {
 	}
 }
 
-// A relay that answers keeps the connection past several pings.
 func TestARelayThatAnswersPingsStaysConnected(t *testing.T) {
 	relay := fakes.NewRelay()
 	defer relay.Stop()
@@ -69,13 +66,8 @@ func TestARelayThatAnswersPingsStaysConnected(t *testing.T) {
 	}
 }
 
-// A relay that answers one event with OK three times, as a broken or hostile relay may, does not stop the
-// connection. Publish takes the first OK and the channel it waits on holds the second; a third OK that the read loop
-// routes to that channel before Publish's deferred delete has nowhere to go. A blocking send there stopped the read
-// loop for good: the connection read nothing more and never ended, so the node never reconnected.
 func TestRepeatedOKsDoNotStopTheConnection(t *testing.T) {
-	// With one P, the Publish goroutine that the first OK wakes runs only once the read loop blocks, so the read loop
-	// routes all three OKs before Publish deletes its waiter: the order in which a blocking send wedges the loop.
+	// With one P the read loop routes all three OKs before Publish deletes its waiter: the order that wedged it.
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
 	relay := fakes.NewRelay()
@@ -92,7 +84,7 @@ func TestRepeatedOKsDoNotStopTheConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := range 3 { // each publish after the first gets its OK only if the read loop still reads
+	for i := range 3 {
 		e := nostr.Event{CreatedAt: int64(i), Kind: 1}
 		if err := e.Sign(key); err != nil {
 			t.Fatal(err)
@@ -112,8 +104,6 @@ func TestRepeatedOKsDoNotStopTheConnection(t *testing.T) {
 	}
 }
 
-// TestDialFollowsNoRedirect (review finding 5): a relay that answers the upgrade with a redirect cannot send the node,
-// a root process inside the device's network, to another host or port.
 func TestDialFollowsNoRedirect(t *testing.T) {
 	var reached atomic.Int64
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { reached.Add(1) }))
@@ -130,9 +120,6 @@ func TestDialFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestAMessageWithAFieldOfTheWrongTypeIsSkipped: a relay is trusted for nothing, so a message whose subscription id,
-// notice or reason is not a string reaches no handler (it used to arrive with an empty string in its place); the
-// well-formed message after it does.
 func TestAMessageWithAFieldOfTheWrongTypeIsSkipped(t *testing.T) {
 	key, err := btcec.NewPrivateKey()
 	if err != nil {
@@ -185,7 +172,7 @@ func TestAMessageWithAFieldOfTheWrongTypeIsSkipped(t *testing.T) {
 			break
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // anything wrongly dispatched after the two
+	time.Sleep(100 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if want := []string{"event orders", "notice fine"}; !slices.Equal(seen, want) {

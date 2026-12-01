@@ -1,5 +1,4 @@
-"""The transcript: what a published transcript must never carry, and where a VM test's run writes it. Runs by default,
-no VM."""
+"""What a published transcript must never carry, and where a VM test's run writes it. Runs by default, no VM."""
 
 import json
 import tempfile
@@ -76,7 +75,7 @@ def test_a_registered_bundle_is_masked_in_the_calls_before_and_after_its_registr
 ) -> None:
     bundle = "not-a-v3-prefix-" + "A1b2C3d4" * 6
     t = Transcript(tmp_path / "run", {}, ECHO)
-    t.device_access(bundle)  # printed before anyone could register it
+    t.device_access(bundle)
     t.hide_bundle(f"{bundle}\n")
     t.device_access("again", bundle)
     t.record("X1", True, f"bundle {bundle}")

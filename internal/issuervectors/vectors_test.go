@@ -1,6 +1,4 @@
-// Package issuervectors keeps the byte vectors that the Supabase issuer function (TypeScript) must reproduce. Go is
-// the reference: the test compares supabase/functions/issuer/testdata/vectors.json with what the Go packages make
-// now, and `go test ./internal/issuervectors -update` rewrites the file after a deliberate format change.
+// Package issuervectors holds the byte vectors the TypeScript issuer must reproduce; -update rewrites them from Go.
 package issuervectors
 
 import (
@@ -25,7 +23,7 @@ var update = flag.Bool("update", false, "rewrite the vectors file")
 
 const vectorsFile = "../../supabase/functions/issuer/testdata/vectors.json"
 
-// Vectors is the file's shape. Seeds are the contract's test vector (bytes 00..1f), never a real key.
+// Seeds are the contract's test vector (bytes 00..1f), never a real key.
 type Vectors struct {
 	Note           string      `json:"note"`
 	OwnerSeed      string      `json:"owner_seed"`
@@ -45,11 +43,10 @@ type Vectors struct {
 	PutURLFor      string      `json:"put_url_for_gateway"`
 	PutURLGateway  string      `json:"put_url_gateway"`
 	MaxRecordBytes int         `json:"max_record_bytes"`
-	// What lib.ts mirrors of wire's checks: the kinds (sorted) and the patterns' source text.
-	Kinds        []string `json:"kinds"`
-	NamePattern  string   `json:"name_pattern"`
-	IDPattern    string   `json:"id_pattern"`
-	AgentPattern string   `json:"agent_pattern"`
+	Kinds          []string    `json:"kinds"`
+	NamePattern    string      `json:"name_pattern"`
+	IDPattern      string      `json:"id_pattern"`
+	AgentPattern   string      `json:"agent_pattern"`
 }
 
 func build() (Vectors, error) {
@@ -109,7 +106,7 @@ func build() (Vectors, error) {
 	if err != nil {
 		return v, err
 	}
-	// The BEP44 signable written out here, a cross-check of what pkarr.Sign signs.
+	// Written out by hand to cross-check what pkarr signs.
 	signable := []byte("3:seqi" + strconv.FormatUint(v.TimestampUs, 10) + "e1:v" + strconv.FormatUint(uint64(len(record)), 10) + ":" + string(record))
 	if !ed25519.Verify(pub, signable, packet.Sig) {
 		return v, errors.New("the signable written here is not what pkarr.Sign signed")

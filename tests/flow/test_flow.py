@@ -1,55 +1,24 @@
-"""The flow of contract v3 on a Linux device with the one binary `device-access`: the owner adds the device with two
-typed lines and a short code, users run orders with their bundles, through a reboot, a kill and a revocation, an
-impostor gets nothing, and the device is left clean.
+"""The flow of contract v3 on a Linux device with the one binary: add with a short code, orders through a reboot, a kill
+and a revocation, an impostor, and a clean uninstall.
 
-Device: the Lima VM `device-access-test` (Ubuntu 26.04, aarch64, systemd, 2 CPU, 2 GiB), created once with
+Device: the Lima VM `device-access-test`, created once with
   limactl create --name=device-access-test --cpus=2 --memory=2 --disk=10 --mount-none --containerd=none --tty=false \\
     template:ubuntu-26.04
-It has no host mounts. The test starts the VM if it is stopped and stops it at the end.
+`-m flow` uses the fakes of tests/fakes on the Mac's loopback; `-m live` the public gateways and relays, with an
+nftables table in the VM that passes only TCP 443 and DNS.
 
-Two modes, one flow:
-  flow (`-m flow`): the board and the channel are the fakes of tests/fakes, on the Mac's loopback.
-  live (`-m live`): the public gateways and relays (wire/public.go). For the whole run an nftables table in the VM
-      (output hook, policy drop) passes only loopback, replies of sshd, TCP 443 and DNS to the VM's resolver, as in the
-      probe of 2026-11-20; a unit loads it at every boot (F6 reboots), a timer removes it after 40 minutes in case the
-      run dies, the test removes both at the end.
-In both modes `ssh -R` through the VM's Lima ssh config forwards loopback ports of the VM to the same ports on the
-Mac: the download of the binary (a file server on dist/) and, in flow mode, the fakes. So 127.0.0.1:<port> names one
-server on both sides and nothing listens beyond loopback. The owner's secrets are in a Keychain service of the run's
-own, deleted at the end; known_devices and the board timestamps in a config dir of its own.
+  F1  the two short lines add prints, typed in the VM, exit 0; the unit is active and enabled.
+  F2  add says the device is ready; `devices` shows it online; `check` passes; a used or wrong code exits 1.
+  F3  `info` returns the device's facts.
+  F4  `exec` prints uname, df and the node's journal lines; a failing command's exit code comes back.
+  F5  an info-only bundle is refused exec "kind not in token".
+  F6  exec works after a reboot.
+  F7  `kill -9` of the node during an exec: the order is answered "interrupted" and ran once.
+  F8  a revoked pass is refused "token revoked", also after a restart.
+  F10 an impostor's device record and packet get no answer; the device's own record stands.
+  F9  `uninstall --purge` leaves no unit, binary, env or state.
 
-Declared before the first run of v3 (2026-11-20), F1-F10 of the first flow adapted; changed for the one binary
-(2026-11-20) and for the short code (2026-11-20, D11) before their first runs:
-  F1  `device-access add` prints two short lines (`curl -fLo d <url>`,
-      `chmod +x d && printf %s <code> | sudo ./d join ...`);
-      typed in the VM's shell in the home directory, both exit 0; `d` is the binary of dist; join read the invite under
-      the code, printed its node key and "enrollment record published" with a 2xx; the unit is active and enabled.
-  F2  `add` says the device is ready with the key join printed; `device-access devices` shows it online;
-      `sudo device-access check` exits 0 with five PASS lines and no FAIL; the second line typed again exits 1 with
-      "is used up"; a wrong code exits 1 with "no gateway serves a record under the code".
-  F3  `info` with claude's bundle returns the device's hostname, arch aarch64, os linux, every field non-null.
-  F4  `exec` of `uname -a; df -h /; journalctl -u device-access-node -n 5 --no-pager` exits 0 with the VM's uname
-      line, the root filesystem and node journal lines (`device-access[<pid>]`); `ls` of a missing path exits 2.
-  F5  the reader's bundle (info only) is refused exec "kind not in token", exit 255; the device's journal and
-      journalctl name both users.
-  F6  after `sudo systemctl reboot` exec works again; the device's uptime is shorter than the time since the reboot
-      command (live: the firewall table is back after the boot).
-  F7  `sudo kill -9` of the node while an exec runs: systemd starts a new node, the CLI's next copy of the order is
-      answered "interrupted ... node restarted while running" (exit 255) as a repeat from the store; the command ran
-      once (one line in its side-effect file), one journal entry; then a new exec works.
-  F8  `device-access revoke` of claude's pass, then `systemctl restart device-access-node`: once the node logged that
-      it took the owner record, claude's exec is refused "token revoked"; restarted again (flow: with both gateways
-      emptied first, and once the node published its record again), the first exec is refused: the record is kept
-      on disk.
-  F10 with the node stopped, an impostor publishes a device record of its own and a packet under the device's key
-      signed by the impostor (flow: a gateway serves it; live: sent to the public gateways, which refuse it): `info`
-      gets no answer and exits 1; `devices` still shows the device's own record; with the node started again `info`
-      works (flow: also while a relay forges an answer to every order).
-  F9  `sudo device-access uninstall --purge` exits 0 and leaves no unit, binary, env or state.
-
-Run (one command, from the repository root; transcripts tests/flow/transcripts/<UTC date>/v3-<mode>-run<N>.*):
-  uv run pytest -m flow tests/flow/test_flow.py --flow-run 1
-  uv run pytest -m live tests/flow/test_flow.py --flow-run 1
+Run: uv run pytest -m flow tests/flow/test_flow.py --flow-run 1   (or -m live)
 """
 
 import base64
@@ -93,8 +62,7 @@ DIRECT = "127.0.0.1:7701"
 EXEC_FAILED = 255
 DEBUG_COMMAND = "uname -a; df -h /; journalctl -u device-access-node -n 5 --no-pager"
 SIDE_EFFECT = f"echo ran >> {F7_SIDE_EFFECT_LOG}; sleep 4; echo done"
-# Seconds between two orders in live mode, an explicit parameter of the public relays' rate limit, not a wait for a
-# result: relay.damus.io banned an IP after about 5 events in 7 s.
+# relay.damus.io banned an IP after about 5 events in 7 s.
 LIVE_PACE_S = 3.0
 REPEAT_LOGGED = "a repeat, the first answer is sent again"
 PUBLIC_GATEWAYS = ["https://pkarr.pubky.app", "https://relay.pkarr.org"]
@@ -126,8 +94,6 @@ class Fakes:
 
 @dataclass
 class Flow:
-    """One run: the transcript, the mode, what the owner and the users hold, and what the steps learn."""
-
     t: Transcript
     mode: Mode
     fakes: Fakes | None
@@ -144,8 +110,6 @@ class Flow:
         return [gateway.url for gateway in self.fakes.gateways] if self.fakes else PUBLIC_GATEWAYS
 
     def as_user(self, user: str, *args: str, quiet: bool = False) -> subprocess.CompletedProcess[str]:
-        """A command with the user's bundle in the environment; paced in live mode. An order is timed and written, a
-        quiet call (a poll) is neither."""
         if self.mode is Mode.LIVE:
             time.sleep(LIVE_PACE_S)
         started = time.monotonic()
@@ -181,7 +145,6 @@ def test_live(request: pytest.FixtureRequest) -> None:
 
 
 def owner_environment(workdir: Path, service: str, fakes: Fakes | None) -> dict[str, str]:
-    """The CLI's whole environment: this Mac's PATH and home, a Keychain service and a config dir of the run's own."""
     env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "XDG_CONFIG_HOME": str(workdir)}
     env["DEVICE_ACCESS_KEYCHAIN_SERVICE"] = service
     if fakes is not None:
@@ -203,8 +166,6 @@ def run_flow(request: pytest.FixtureRequest, mode: Mode) -> None:
     download = DownloadServer()
     flow = Flow(t, mode, fakes, download, Tunnel(t, [download.port, *(fakes.ports() if fakes else [])]))
     t.note(f"v3 {mode} run {run}; Keychain service {service}; gateways {flow.gateways()}")
-    # Each cleanup step is registered once what it cleans may exist and runs, last in first out, whatever an earlier
-    # step raised; the errors surface at the end, chained.
     with contextlib.ExitStack() as cleanup:
         cleanup.callback(t.write, run)
         cleanup.callback(shutil.rmtree, workdir, ignore_errors=True)
@@ -235,8 +196,6 @@ def purge_if_stopped_before_f9(t: Transcript) -> None:
 
 
 def run_add(t: Transcript, args: list[str]) -> tuple[list[subprocess.CompletedProcess[str]], list[str], str]:
-    """`device-access add` in the background: its two short lines typed in the VM's shell in the home directory, as a
-    person does, and what add said at the end."""
     t.note(f"$ device-access {' '.join(args)}  (in the background; its two lines go to the device)")
     adding = subprocess.Popen([str(t.cli), *args], env=t.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert adding.stdout is not None
@@ -310,7 +269,7 @@ def f4(flow: Flow) -> None:
     debug = flow.exec("claude", DEBUG_COMMAND)
     missing = flow.exec("claude", "ls /nonexistent-device-access-path")
     ok = debug.returncode == 0 and flow.uname in debug.stdout and " /\n" in debug.stdout
-    ok = ok and "device-access[" in debug.stdout and missing.returncode == 2  # journal lines of the node process
+    ok = ok and "device-access[" in debug.stdout and missing.returncode == 2
     flow.t.record("F4", ok, f"debug command exit {debug.returncode}; ls of a missing path exit {missing.returncode}")
     more = 10 if flow.mode is Mode.FLOW else 2
     flow.t.measured[f"{more}_more_exec_exit_codes"] = [flow.exec("claude", "true").returncode for _ in range(more)]
@@ -322,7 +281,7 @@ def f5(flow: Flow) -> None:
     refused = flow.exec("reader", "id")
     flow.as_user("reader", "info", DEVICE)
     senders = {entry["sender"] for entry in flow.device_journal()}
-    # Only the node started by this run's join: the VM's journal keeps the units of earlier runs.
+    # Only this run's node: the VM's journal keeps the units of earlier runs.
     invocation = "$(systemctl show -p InvocationID --value device-access-node)"
     logged = t.device(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={invocation} | grep -o -E 'from [a-z]+ via' | sort -u")
     ok = refused.returncode == EXEC_FAILED and "refused the order: kind not in token" in refused.stderr
@@ -367,8 +326,7 @@ def f7(flow: Flow) -> None:
     restarted_s = until(lambda: flow.main_pid(quiet=True) not in (0, pid_before), 15.0)
     running.join(120)
     cut = result[0] if result else None
-    # The node logs the repeat when it answers the CLI's second copy of the order from the store; a second run of the
-    # command would have appended its line before that answer, so the count is read once this line is there.
+    # A second run would append its line before this answer, so the count is read once the line is logged.
     repeat_s = until(lambda: REPEAT_LOGGED in flow.node_log_since_start(), 30.0, 1.0)
     repeat = repeat_s is not None
     runs = t.device(f"wc -l < {F7_SIDE_EFFECT_LOG}").stdout.strip()
@@ -471,7 +429,7 @@ def f10(flow: Flow) -> None:
 
 def f9(flow: Flow) -> None:
     t = flow.t
-    t.device("journalctl -u device-access-node --no-pager -o short-iso")  # the node's side of the run
+    t.device("journalctl -u device-access-node --no-pager -o short-iso")
     removed = t.device("sudo device-access uninstall --purge")
     left = t.device("; ".join(f"test -e {path} && echo LEFT {path}" for path in DEVICE_ACCESS_PATHS) + "; true")
     unit = t.device(
@@ -541,7 +499,7 @@ def install_firewall(t: Transcript) -> None:
 
 
 def remove_firewall(t: Transcript) -> None:
-    t.device(f"sudo nft list table inet {FIREWALL_TABLE}")  # the counters, into the transcript
+    t.device(f"sudo nft list table inet {FIREWALL_TABLE}")
     t.device(
         f"sudo systemctl disable --now {FAILSAFE}.timer {FIREWALL_UNIT}; sudo nft delete table inet {FIREWALL_TABLE}; "
         f"sudo rm -f {FIREWALL_RULES} /etc/systemd/system/{FIREWALL_UNIT} /etc/systemd/system/{FAILSAFE}.service "

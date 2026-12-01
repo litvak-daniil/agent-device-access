@@ -1,5 +1,4 @@
-// Package wire holds what the device and the CLI both write and read (CONTRACT.md, "Encoding" and "Payloads"):
-// signed blobs, the token (the pass), the order, the answer, the invite, and the patterns of names and ids.
+// Package wire holds what the device and the CLI both write and read: signed blobs, passes, orders, answers, invites.
 package wire
 
 import (
@@ -21,7 +20,7 @@ func Unb64(text string) ([]byte, error) {
 	return base64.RawURLEncoding.DecodeString(text)
 }
 
-// PublicKey turns b64 of 32 raw bytes into a key. ed25519.Verify panics on a wrong length, so check it here.
+// PublicKey checks the length: ed25519.Verify panics on a wrong one.
 func PublicKey(text string) (ed25519.PublicKey, error) {
 	raw, err := Unb64(text)
 	if err != nil || len(raw) != ed25519.PublicKeySize {
@@ -30,7 +29,6 @@ func PublicKey(text string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(raw), nil
 }
 
-// Seed turns b64 of a 32-byte seed into the private key.
 func Seed(text string) (ed25519.PrivateKey, error) {
 	raw, err := Unb64(strings.TrimSpace(text))
 	if err != nil || len(raw) != ed25519.SeedSize {
@@ -49,7 +47,6 @@ func Sign(priv ed25519.PrivateKey, payload any) (string, error) {
 	return p + "." + B64(ed25519.Sign(priv, []byte(p))), nil
 }
 
-// Open checks the signature over the received P and only then decodes the payload into out.
 func Open(pub ed25519.PublicKey, blob string, out any) error {
 	p, sigText, ok := strings.Cut(blob, ".")
 	if !ok || strings.Contains(sigText, ".") {
@@ -69,8 +66,7 @@ func Open(pub ed25519.PublicKey, blob string, out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-// Peek decodes the payload WITHOUT checking the signature: for the key an invite says it is signed by, for a sender
-// reading its own pass, and for an order's id (PeekOrder).
+// Peek decodes the payload WITHOUT checking the signature.
 func Peek(blob string, out any) error {
 	p, _, _ := strings.Cut(blob, ".")
 	raw, err := Unb64(p)

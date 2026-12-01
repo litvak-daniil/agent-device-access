@@ -1,49 +1,14 @@
-"""The rehearsal of `device-access update` and `rollback` on the Lima VM `device-access-test`, before they reach a real
-device that runs the node of commit 16b7710 in its old layout with nobody on site.
-
-Two devices to update from, a test and a transcript each:
-  old-layout  the layout of 16b7710 (`--old-node`: that node built for linux/arm64). This tree's `add` and its one line
-              install and enroll the device; then the install is turned into the layout of the real device: the unit
-              stopped and disabled, /usr/local/bin/device-access and the unit file removed, the old node at
-              /usr/local/bin/device-access-node (root's, 0755), its unit written verbatim (OLD_UNIT), daemon-reload,
-              enable --now. node.env and the state dir stay as join wrote them, but for published.txt, which a node of
-              16b7710 never writes (CONTRACT.md, "State on disk" 6) and the real device has not. node.env needs no
-              change: the node of 16b7710 reads the same nine variables this tree's join writes.
-  release     the node of release v0.7.0, installed by `add --download-url <its release asset> --sha256 <its sha256>`
-              and the one line add prints.
-In both, the owner revokes a pass of a second user before U1, so that the node keeps an owner record
-(owner-record.txt), as the real device does.
-
-The candidate is this tree built for linux/arm64 with node.Version=v0.0.0-candidate, served with its sha256 from the
-Mac over plain HTTP through the ssh -R tunnel (tests/flow/vm.py). The board and the channel are the local fakes. The
-owner's store is files in a config dir of the run's own (DEVICE_ACCESS_STORE=file, XDG_CONFIG_HOME); the rehearsal
-user's bundle is kept there as the default user (`use -`), so the owner's commands and the user's run in one
-environment.
-
-The commands under test (the update feature): `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX]
-[--wait 5m]` and `rollback <device> [--wait 5m]` exit 0 when done, 1 when rolled back or timed out; the device keeps
-its snapshot in <state dir>.prev.
-
-Declared before the first run (2026-12-01):
-  U1  the device to update from: `info` through this tree's CLI reports its node_version (16b7710 or v0.7.0) and arch
-      aarch64; `exec` of `uname -a` prints the VM's line; `exec` of `ls -A` of the state dir lists what it lists on the
-      real device (and published.txt for v0.7.0); binary, unit, node.env and both directories are as that node
-      installs them.
-  U2  `update vm --download-url <candidate> --sha256 <its sha256>` exits 0; `info` reports v0.0.0-candidate; `exec`
-      works; the layout is this tree's (the candidate at /usr/local/bin/device-access, no device-access-node, this
-      tree's unit); the snapshot exists.
-  U3  `rollback vm` exits 0; `info` reports the version of U1; `exec` works; binary, unit and node.env are, byte for
-      byte and in mode and owner, what they were before U2; the state dir holds every entry it held before U2.
+"""The rehearsal of `update` and `rollback` on the Lima VM `device-access-test` with the local fakes, from the old
+layout of 16b7710 (`--old-node`) and from release v0.7.0; the candidate is this tree, node.Version=v0.0.0-candidate.
+  U1  the device to update from reports its node_version, and its install is as that node makes it.
+  U2  `update --download-url <candidate> --sha256 <hex>` exits 0; info reports the candidate; the layout is this tree's.
+  U3  `rollback` exits 0; binary, unit, node.env and the state dir are as before U2.
   U4  `update` again, as U2.
-  U5  a broken candidate (tests/smoke/broken_candidate built for linux/arm64: its `upgrade` is the real candidate's,
-      told to install the broken binary itself, and its `run` exits 1): `update` exits 1 and says "rolled back";
-      `info` reports v0.0.0-candidate; `exec` works; the layout is that of U4.
-  U6  `sudo device-access uninstall --purge` exits 0 and leaves no device-access path, no snapshot, no unit.
-Each step needs the one before: a failed step stops the run. Whatever stopped it, the device is purged at the end.
+  U5  an update to tests/smoke/broken_candidate exits 1 saying "rolled back"; the layout is that of U4.
+  U6  `uninstall --purge` leaves no device-access path, snapshot or unit.
+Each step needs the one before; the device is purged at the end whatever stopped the run.
 
-Run (from the repository root; the node of 16b7710 as CONTRIBUTING.md, "Tests", says):
-  uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node <the node of 16b7710 for linux/arm64>
-Transcripts: tests/flow/transcripts/<UTC date>/update-old-layout-run<N>.* and update-release-run<N>.*
+Run: uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node <the node of 16b7710 for linux/arm64>
 """
 
 import hashlib
@@ -74,7 +39,7 @@ CANDIDATE_VERSION = "v0.0.0-candidate"
 OLD_VERSION = "16b7710"
 RELEASE_VERSION = "v0.7.0"
 RELEASE_URL = f"https://github.com/litvak-daniil/agent-device-access/releases/download/{RELEASE_VERSION}/device-access-linux-arm64"
-RELEASE_SHA256 = "c493b20a361b6aba17259a9957ef84d87fa0bc7a7c1887256f728cbe6ba35aad"  # its .sha256 asset
+RELEASE_SHA256 = "c493b20a361b6aba17259a9957ef84d87fa0bc7a7c1887256f728cbe6ba35aad"
 
 BINARY = "/usr/local/bin/device-access"
 OLD_BINARY = "/usr/local/bin/device-access-node"
@@ -83,8 +48,7 @@ ENV_FILE = f"{CONFIG_DIR}/node.env"
 STATE_DIR = "/var/lib/device-access"
 SNAPSHOT = f"{STATE_DIR}.prev"
 UNIT_FILE = "/etc/systemd/system/device-access-node.service"
-REAL_CANDIDATE = "/var/tmp/device-access-real-candidate"  # the real build the broken candidate hands its `upgrade` to
-# Every path an install, an update or a rollback may leave, with the .tmp files and the unit's enable links.
+REAL_CANDIDATE = "/var/tmp/device-access-real-candidate"
 INSTALL_GLOBS = [
     "/usr/local/bin/device-access*",
     "/etc/device-access*",
@@ -93,7 +57,7 @@ INSTALL_GLOBS = [
     "/etc/systemd/system/*/device-access*",
 ]
 
-# The unit of 16b7710, as the real device holds it.
+# The unit of 16b7710, verbatim from the real device.
 OLD_UNIT = """[Unit]
 Description=agent-device-access node: the agent's hand on this device
 StartLimitIntervalSec=0
@@ -107,9 +71,8 @@ RestartSec=1
 [Install]
 WantedBy=multi-user.target
 """
-# The unit of node/service_linux.go: the same but for the binary.
 CURRENT_UNIT = OLD_UNIT.replace(f"ExecStart={OLD_BINARY} run", f"ExecStart={BINARY} run")
-# `ls -A` of the state dir through `exec` on the real device; running.json is the order that lists it.
+# `ls -A` of the state dir on the real device; running.json is the exec that lists it.
 OLD_STATE_LISTING = ["answers.jsonl", "journal.jsonl", "node-key.txt", "owner-record.txt", "running.json"]
 
 ADD_WAIT, ADD_EXIT_S = "5m", 360
@@ -120,28 +83,22 @@ OWNER_RECORD_LIMIT_S = 90.0
 
 @dataclass(frozen=True)
 class Download:
-    """A file the VM fetches from the Mac."""
-
     url: str
     sha256: str
 
 
 @dataclass(frozen=True)
 class FromNode:
-    """The node a rehearsal updates from, as it is installed."""
-
-    name: str  # in the transcript's name, without a dot (Transcript.write sets the suffix)
-    version: str  # what info reports as node_version
+    name: str
+    version: str
     binary: str
     binary_sha256: str
     unit: str
-    state_listing: list[str]  # `ls -A` of the state dir through exec
+    state_listing: list[str]
 
 
 @dataclass(frozen=True)
 class ServedFiles:
-    """A directory of the run's own on the download server, at the Mac's loopback for the VM."""
-
     directory: Path
     server: DownloadServer
 
@@ -183,8 +140,6 @@ def test_update_from_release(request: pytest.FixtureRequest) -> None:
 
 
 def owner_environment(config_dir: Path, fakes: Fakes) -> dict[str, str]:
-    """The CLI's whole environment: this Mac's PATH and home (limactl reads ~/.lima), a file store and a config dir of
-    the run's own, the fakes."""
     return {
         "HOME": str(Path.home()),
         "PATH": os.environ["PATH"],
@@ -246,8 +201,6 @@ def rehearse(request: pytest.FixtureRequest, start: FromNode, install: Callable[
 
 
 def add_by_one_line(t: Transcript, binary: Download) -> None:
-    """`add` in the background, the one line it printed run in the VM's shell in the home directory, as a person pastes
-    it; add says the device is ready."""
     args = ["add", DEVICE, "--download-url", binary.url, "--sha256", binary.sha256, "--wait", ADD_WAIT]
     t.note(f"$ device-access {' '.join(args)}  (in the background; its one line goes to the device)")
     adding = subprocess.Popen([str(t.cli), *args], env=t.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -268,7 +221,6 @@ def add_by_one_line(t: Transcript, binary: Download) -> None:
 
 
 def install_downloaded(t: Transcript, binary: Download, path: str) -> None:
-    """The file at the URL, checked against its sha256, installed at the path, root's, 0755."""
     fetched = t.device(
         f'f=$(mktemp) && curl -fsSLo "$f" \'{binary.url}\' && echo "{binary.sha256}  $f" | sha256sum -c - && '
         f'sudo install -m 0755 -o root -g root "$f" {path} && rm -f "$f"'
@@ -298,7 +250,7 @@ def install_release(r: Rehearsal) -> None:
 
 
 def publish_owner_record(t: Transcript) -> None:
-    """A pass revoked at once: its owner record is what the node keeps in owner-record.txt."""
+    """A revoked pass, so that the node keeps an owner record as the real device does."""
     made = t.device_access("pass", "revoked", "--devices", DEVICE, "--kinds", "info", "--days", "1")
     if made.stdout.strip():
         t.hide_bundle(made.stdout)
@@ -319,7 +271,6 @@ def take_owner_record(t: Transcript) -> None:
 
 
 def give_pass(t: Transcript) -> None:
-    """The rehearsal user's pass, kept as the default user of the run's config dir."""
     made = t.device_access("pass", USER, "--devices", DEVICE, "--kinds", "info,exec", "--days", "1")
     assert made.returncode == 0 and made.stdout.count("\n") == 1, f"no bundle: {made.stderr}"
     t.hide_bundle(made.stdout)
@@ -328,7 +279,6 @@ def give_pass(t: Transcript) -> None:
 
 
 def node_facts(t: Transcript, *, quiet: bool = False) -> dict[str, Any]:
-    """What `info` reports, or nothing when it fails; a quiet call is a poll."""
     info = t.device_access("info", DEVICE, quiet=quiet)
     facts: dict[str, Any] = json.loads(info.stdout) if info.returncode == 0 else {}
     return facts
@@ -344,8 +294,6 @@ def exec_works(r: Rehearsal) -> bool:
 
 
 def installed_files(t: Transcript) -> dict[str, str]:
-    """Each file of an install: "<mode> <owner>:<group> <sha256>", or "absent"; each directory: "<mode>
-    <owner>:<group>"."""
     lines = [
         f"if sudo test -e {path}; then echo \"{path} $(sudo stat -c '%a %U:%G' {path}) "
         f'$(sudo sha256sum {path} | cut -c1-64)"; else echo "{path} absent"; fi'
@@ -360,8 +308,6 @@ def installed_files(t: Transcript) -> dict[str, str]:
 
 
 def layout_problems(files: dict[str, str], binary: str, binary_sha256: str, unit: str) -> list[str]:
-    """How the install differs from one whose node is the binary with that sha256 and whose unit is that text: the
-    other binary path absent, node.env 0600, its directory and the state dir 0700, all root's."""
     other = OLD_BINARY if binary == BINARY else BINARY
     expected = {
         binary: f"755 root:root {binary_sha256}",
@@ -465,8 +411,7 @@ def u6_uninstall(r: Rehearsal) -> None:
 
 
 def purge_device(t: Transcript) -> list[str]:
-    """The VM fresh for the next VM test, whatever step stopped the run: each installed binary's own uninstall
-    --purge, then by force what none of them removed. Returns what had to go by force."""
+    """Purges the VM for the next test; returns what had to go by force."""
     for binary in (BINARY, OLD_BINARY):
         t.device(f"test ! -e {binary} || sudo {binary} uninstall --purge")
     forced = leftovers(t)

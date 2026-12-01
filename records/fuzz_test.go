@@ -8,8 +8,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 )
 
-// FuzzParse signs any v with the key, as a hostile owner of a board key could, and reads it as each record kind: the
-// DNS reading and the field checks must give a record or an error, never a panic.
 func FuzzParse(f *testing.F) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, ed25519.SeedSize))
 	pub := key.Public().(ed25519.PublicKey)

@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// TestASecondOpenOfTheFileDoesNotTakeTheLock: the lock is the open file's, so a second open fails to take it until
-// the first lets go.
 func TestASecondOpenOfTheFileDoesNotTakeTheLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lock")
 	open := func() *os.File {

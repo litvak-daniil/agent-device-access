@@ -9,18 +9,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// allBytes locks the whole file, as Go's own cmd/go does (lockedfile/internal/filelock): the lock file is never read
-// or written, so the range only has to be the same for every process.
 const allBytes = ^uint32(0)
 
-// Lock takes the exclusive LockFileEx lock and waits for it. Windows also drops it when the handle is closed or the
-// process ends, but LockFileEx's documentation says that this may take a while, so the callers unlock before they
-// close.
+// Lock: LockFileEx's documentation says a release on close may take a while, so the callers unlock first.
 func Lock(file *os.File) error {
 	return windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, allBytes, allBytes, new(windows.Overlapped))
 }
 
-// TryLock takes the exclusive lock when nothing holds it; false when another open handle does.
 func TryLock(file *os.File) (bool, error) {
 	flags := uint32(windows.LOCKFILE_EXCLUSIVE_LOCK | windows.LOCKFILE_FAIL_IMMEDIATELY)
 	err := windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, allBytes, allBytes, new(windows.Overlapped))

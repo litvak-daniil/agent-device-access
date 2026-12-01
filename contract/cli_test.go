@@ -26,14 +26,12 @@ import (
 
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// cliStand is the binary as the owner's and the users' command line: a file store in a config dir of its own, the
-// fakes, and one node with the owner key `init` made.
 type cliStand struct {
 	t     *testing.T
 	s     *stand
 	home  string
 	node  *nodeProcess
-	added ran // what the add of the node printed
+	added ran
 }
 
 type ran struct {
@@ -59,7 +57,6 @@ func (c *cliStand) runWithStdin(stdin string, env []string, args ...string) ran 
 	return ran{code, stdout.String(), stderr.String()}
 }
 
-// env is the CLI's whole environment: a file store and a config dir of the test's own, and the fakes.
 func (c *cliStand) env() []string {
 	return []string{"HOME=" + c.home, "XDG_CONFIG_HOME=" + c.home, "DEVICE_ACCESS_STORE=file", "PATH=" + os.Getenv("PATH"),
 		"DEVICE_ACCESS_GATEWAYS=" + strings.Join(c.s.gatewayURLs(), ","), "DEVICE_ACCESS_RELAYS=" + strings.Join(c.s.relayURLs(), ",")}
@@ -75,7 +72,6 @@ var (
 	codeInLine   = regexp.MustCompile(`^chmod \+x d && printf %s ([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}) \| sudo \./d join --gateways (\S+)$`)
 )
 
-// inviteOf is the invite in the one line among what add printed.
 func inviteOf(t *testing.T, printed string) string {
 	t.Helper()
 	for _, line := range strings.Split(printed, "\n") {
@@ -87,7 +83,6 @@ func inviteOf(t *testing.T, printed string) string {
 	return ""
 }
 
-// codeOf is the code and the gateways of the short join line.
 func codeOf(t *testing.T, line string) (shortcode.Code, []string) {
 	t.Helper()
 	match := codeInLine.FindStringSubmatch(strings.TrimSpace(line))
@@ -101,7 +96,6 @@ func codeOf(t *testing.T, line string) (shortcode.Code, []string) {
 	return code, wire.CommaList(match[2])
 }
 
-// codeRecord is the newest record the gateways serve under the code, or nil.
 func codeRecord(t *testing.T, code shortcode.Code, gateways []string) *pkarr.Packet {
 	t.Helper()
 	pub := code.RecordKey().Public().(ed25519.PublicKey)
@@ -109,7 +103,6 @@ func codeRecord(t *testing.T, code shortcode.Code, gateways []string) *pkarr.Pac
 	return packet
 }
 
-// inviteUnder reads the invite under the code of the short join line, as join on the device does.
 func inviteUnder(t *testing.T, line string) string {
 	t.Helper()
 	code, gateways := codeOf(t, line)
@@ -128,8 +121,7 @@ func inviteUnder(t *testing.T, line string) string {
 	return blob
 }
 
-// join plays the device's half of `join` (which runs only on Linux with systemd): the enrollment record under the
-// invite key, with this node key, through these gateways.
+// join plays the device's half of `join`, which runs only on Linux with systemd.
 func join(t *testing.T, blob string, nodeKey string, gateways []string, name string) {
 	t.Helper()
 	var invite wire.Invite
@@ -150,13 +142,10 @@ func join(t *testing.T, blob string, nodeKey string, gateways []string, name str
 	}
 }
 
-// add runs `add <device> --download-url .. --sha256 .. --wait 20s` in the background; see addWith.
 func (c *cliStand) add(device string, joinAs func(printed []string)) ran {
 	return c.addWith([]string{device, "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "20s"}, 3, joinAs)
 }
 
-// addWith runs `add` in the background, plays join when the lines (the one line when add has a sha256, then the two
-// short ones) appeared, and returns what add printed.
 func (c *cliStand) addWith(args []string, lines int, joinAs func(printed []string)) ran {
 	cmd := exec.Command(binary, append([]string{"add"}, args...)...)
 	cmd.Env = c.env()
@@ -307,10 +296,6 @@ func TestAddAndPassPrintWhatTheyPromise(t *testing.T) {
 	}
 }
 
-// The short lines: add prints the one line first, then the download and the join with the code; the code's record
-// holds the invite of the one line until the device joined (newCLIStand checks that), the used-up record after; the
-// default download URL is the release's; with an http download URL and no --sha256 add reads no sha256 and prints the
-// short lines alone, saying why; a record someone else wrote under the code stops add.
 func TestTheShortCode(t *testing.T) {
 	c := newCLIStand(t)
 	printed := strings.Split(strings.TrimSpace(c.added.stdout), "\n")
@@ -332,7 +317,6 @@ func TestTheShortCode(t *testing.T) {
 		t.Fatalf("the code is not used up: %v %v", sealed, err)
 	}
 
-	// The release's download URL for one arch, with --sha256 so that add reads nothing from the release.
 	for _, byDefault := range []struct {
 		args []string
 		url  string
@@ -349,7 +333,6 @@ func TestTheShortCode(t *testing.T) {
 			t.Fatalf("%v: %+v", byDefault.args, got)
 		}
 	}
-	// add again for one device: the code of the first add reads as used, the new one holds the new invite.
 	boxC := []string{"add", "box-c", "--download-url", "http://downloads.example/device-access-linux-arm64", "--wait", "1s"}
 	first, _ := codeOf(t, strings.Split(c.run(nil, boxC...).stdout, "\n")[1])
 	again := c.run(nil, boxC...)
@@ -448,9 +431,8 @@ func TestEnrollRefusesWhatItCannotTrust(t *testing.T) {
 		t.Fatalf("a record for another name: %+v", renamed)
 	}
 	_, stranger, _ := ed25519.GenerateKey(rand.Reader)
-	// Two gateways serving records for different devices. add stops waiting before either record exists, so the one
-	// read of enroll sees both: add's poll reads the gateways one by one and, between the two joins, could see only
-	// the first and pin it (a flaky test on a slow runner).
+	// add stops waiting before either record exists, so enroll's one read sees both: a poll between the joins
+	// could pin the first.
 	raced := c.addWith([]string{"raced-box", "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "1s"}, 3, func([]string) {})
 	if raced.code != 1 || !strings.Contains(raced.stderr, "did not join in time") {
 		t.Fatalf("add for the raced box: %+v", raced)
@@ -491,8 +473,6 @@ func TestRevokeAndTheBoard(t *testing.T) {
 		t.Fatalf("an unknown jti: %+v", got)
 	}
 	second := passID(t, c.bundle("second", "exec"))
-	// No gateway answers the read before the write: nothing is stored, so the next try still compares the board with
-	// the last state published (design §3.8.2).
 	for _, g := range c.s.gateways {
 		g.Set(func(g *fakes.Gateway) { g.Down = true })
 	}
@@ -505,7 +485,6 @@ func TestRevokeAndTheBoard(t *testing.T) {
 		!strings.Contains(down.stderr, "nothing was stored or published") || strings.Contains(string(unread), second) {
 		t.Fatalf("gateways down: %+v; kept %s", down, unread)
 	}
-	// The read is answered and no gateway takes the write: the state is stored, and the same revoke publishes it.
 	for _, g := range c.s.gateways {
 		g.Set(func(g *fakes.Gateway) { g.PutsDown = true })
 	}

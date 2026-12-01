@@ -1,7 +1,4 @@
-"""A Nostr relay of the flow test's own: NIP-01 REQ, CLOSE and EVENT over a websocket, in memory. It forwards each
-event to the open subscriptions whose filter matches (kinds, #p) and stores nothing, as relays do with ephemeral
-events. It checks no signature: the receivers must. In forge mode it also answers every order with an answer event
-that no key signed."""
+"""An in-memory Nostr relay (NIP-01 REQ, CLOSE, EVENT) that stores nothing and checks no signature."""
 
 import json
 import os

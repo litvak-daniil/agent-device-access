@@ -17,19 +17,16 @@ func captureLog(t *testing.T) *bytes.Buffer {
 	return &logged
 }
 
-// Offset is the corrected time minus the local clock, 0 before the sources first agree.
 func (c *Clock) Offset() time.Duration {
 	return c.Now().Sub(c.Local())
 }
 
-// observe gives each source one sample: its Date header at local plus skew.
 func observe(c *Clock, local time.Time, skews map[string]time.Duration) {
 	for source, skew := range skews {
 		c.Observe(source, local.Add(skew).Format(http.TimeFormat))
 	}
 }
 
-// stoppedClock is a device whose wall and monotonic clocks stand still at local.
 func stoppedClock(local time.Time) *Clock {
 	return &Clock{Local: func() time.Time { return local }, Monotonic: func() time.Duration { return 0 }}
 }
@@ -60,8 +57,6 @@ func TestTheSourcesThatAgreeCorrectTheClockAndALargeOffsetIsLogged(t *testing.T)
 	}
 }
 
-// TestOneLyingSourceOfTwoMovesNothing: two gateways that disagree give no majority, so the clock stays where it was and
-// the disagreement is logged; a third source that agrees with one of them settles it.
 func TestOneLyingSourceOfTwoMovesNothing(t *testing.T) {
 	logged := captureLog(t)
 	local := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

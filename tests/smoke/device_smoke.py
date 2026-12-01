@@ -1,48 +1,26 @@
-"""The device side on a real machine of each OS, as a person adds one: .github/workflows/device-smoke.yml runs this on
-GitHub's Linux, macOS and Windows runners, where sudo, launchd and the Windows service manager are at hand and the
-runner may be changed. Through the public Pkarr gateways and Nostr relays, as `-m live` of tests/flow does.
+"""The device side on a real machine of each OS, as a person adds one, through the public gateways and relays;
+.github/workflows/device-smoke.yml runs it on GitHub's runners. The steps, in this order, each a failure when it
+does not hold:
+  S9  `init` makes the owner key; a second `init` exits 1.
+  S1  `add smoke-<os> --os <os>` prints the one line and the two short lines.
+  S2  the one line, run as root or Administrator, exits 0, and add says "smoke-<os> is ready".
+  S3  `check` exits 0 with no FAIL line.
+  S10 `devices` lists smoke-<os> online.
+  S4  `pass` prints one bundle; with it `exec -- whoami` and `info` work.
+  S11 a user of its own: an info-only pass is refused exec; with the S4 bundle exec prints stdout and stderr, exits 3.
+  S12 a revoked pass is refused within 6 minutes; the S4 bundle still works.
+  S6  `update` to the second build exits 0; info, exec and check then work.
+  S7  `rollback` exits 0; info, exec and check then work.
+  S8  `update` to a broken candidate exits 1 saying "rolled back"; info, exec and check then work.
+  S13 `remove`: devices lists none and no pass names it; the S4 bundle still runs on the device.
+  S5  `uninstall --purge` leaves no service and no installed path.
 
-What it substitutes, and only that: the release download is the binary built from the checkout, served over plain
-HTTP on 127.0.0.1 (`add --download-url ... --sha256 ...`, so add prints the one line); the update's download is a
-second build of the same checkout with another node version (`-X .../node.Version=...`), served the same way; the
-owner's store is files in a temporary config dir (DEVICE_ACCESS_STORE=file, XDG_CONFIG_HOME).
-
-Steps, each one a failure when it does not hold. They run in this order: S9, S1, S2, S3, S10, S4, S11, S12, S6, S7,
-S8, S13, S5; each of S6, S7 and S8 ends with a `check`.
-  S9  the owner, local mode: `init` makes the owner key; a second `init` exits 1 ("init never replaces one").
-  S1  `add smoke-<os> --os <os>` prints three lines: the one line, then the two short lines.
-  S2  the one line, run as a person does (sh, whose sudo needs no password on the runner; PowerShell as
-      Administrator), exits 0, and add says "smoke-<os> is ready" and exits 0.
-  S3  `check`, as root or Administrator, exits 0 with no FAIL line (tried again for up to 3 minutes: the board record
-      and the relay subscription take a moment).
-  S10 `devices` lists smoke-<os> with its node key, online.
-  S4  `pass ci --devices smoke-<os> --kinds info,exec --days 1` prints one bundle whose pass names kinds info and exec
-      and expires in a day; with it `exec smoke-<os> -- whoami` prints the node's account (root; nt authority\\system)
-      and `info smoke-<os>` the device's OS.
-  S11 the user, on a machine of its own (a config dir with no owner key): `use -` keeps the bundle of a pass of kind
-      info; `status` names the user and the device online; `info` works; `exec` exits 255 saying the kind is not in
-      the token. Then `use -` of the S4 bundle: `status` names that user, and `exec` of a command that prints on stdout
-      and on stderr and exits 3 prints both, in one stream, and exits 3.
-  S12 `revoke <jti>` of a third pass, which worked before: within 6 minutes (the documented 5, and the gateways) the
-      device refuses it, "token revoked", exit 255, while the S4 bundle still works.
-  S6  `update smoke-<os> --download-url <the second build> --sha256 <its sha256>` exits 0; then info says the second
-      build's version, exec whoami still works, and `check` passes.
-  S7  `rollback smoke-<os>` exits 0; then info says the first build's version, exec whoami still works, `check` passes.
-  S8  `update` to a broken candidate (tests/smoke/broken_candidate: its `upgrade` is the second build's, told to
-      install the candidate itself, and its `run` exits 1) exits 1 saying "rolled back"; then info says the first
-      build's version, exec whoami still works, and `check` passes. On every OS.
-  S13 `remove smoke-<os>` exits 0 and says so; `devices` lists none; a second `remove` and a `pass` for the device
-      exit 1 and print no bundle; the S4 bundle, granted before, still runs `whoami` on the device, as the docs say.
-  S5  `uninstall --purge` exits 0, the service manager no longer knows the service, and no installed path is left,
-      the snapshot and the upgrade's status and log included.
-The node's log and the upgrade's log are printed before the uninstall, which removes them on macOS and Windows.
-
-Run (only on a machine you may install on and remove from, as a user with sudo, or as Administrator):
-    go build -o dist/device-access ./cmd/device-access   (dist/device-access.exe on Windows)
+Run only on a machine you may install on and remove from, with sudo or as Administrator:
+    go build -o dist/device-access ./cmd/device-access
     go build -ldflags "-X github.com/litvak-daniil/agent-device-access/node.Version=smoke-next" \\
-        -o dist/device-access-next ./cmd/device-access   (dist/device-access-next.exe on Windows)
+        -o dist/device-access-next ./cmd/device-access
     go build -ldflags "-X main.realBuild=$PWD/dist/device-access-next" \\
-        -o dist/broken-candidate ./tests/smoke/broken_candidate   (the path of the second build, as the device sees it)
+        -o dist/broken-candidate ./tests/smoke/broken_candidate
     uv run --frozen python -m tests.smoke.device_smoke --os linux --binary dist/device-access \\
         --next-binary dist/device-access-next --broken-binary dist/broken-candidate
 """
@@ -73,10 +51,9 @@ ADD_EXIT_S = 12 * 60
 CHECK_TRIES, CHECK_EVERY_S = 10, 20
 GONE_TRIES = 10
 COMMAND_TIMEOUT_S = 300
-# update and rollback wait up to 5 minutes (their --wait) for the device's outcome, after the order that starts it.
+# update and rollback wait up to 5 minutes (their --wait) after the order that starts them.
 UPDATE_TIMEOUT_S = 8 * 60
-# A device refuses a revoked pass within 5 minutes (its fetch of the owner record, docs/reference.md, Known limits 2);
-# the gateways may need a minute more to serve the new record.
+# A device fetches the owner record every 5 minutes; the gateways may need a minute more.
 REVOKE_WAIT_S, REVOKE_EVERY_S = 6 * 60, 10
 DEVICES_TRIES, DEVICES_EVERY_S = 6, 10
 DAY_S = 24 * 60 * 60
@@ -86,21 +63,17 @@ OUT_ERR_EXIT = 3
 
 @dataclass(frozen=True)
 class Device:
-    """What differs per OS on the device side: where the binary is installed, how a command gets root or
-    Administrator, how to read the node's log and the upgrade's, what says the service is gone, and every path the
-    install and an upgrade make."""
-
-    os: str  # add --os
+    os: str
     installed: Path
     elevate: list[str]
     show_log: list[str]
     show_upgrade_log: list[str]
-    service_known: list[str]  # exits 0 while the service manager knows the service
+    service_known: list[str]
     paths: list[Path]
-    account: str  # what `whoami` prints for the node's account
+    account: str
     info_os: str
-    out_err_exit3: str  # a command in the device's shell: prints out on stdout, err on stderr, exits OUT_ERR_EXIT
-    out_err_printed: str  # what exec prints for it: the two streams in one, as text (line ends read as \n)
+    out_err_exit3: str
+    out_err_printed: str
 
 
 def device_of(os_name: str) -> Device:
@@ -164,8 +137,7 @@ def device_of(os_name: str) -> Device:
 
 
 def with_upgrade_dirs(state: Path) -> list[Path]:
-    """The state directory and the three an upgrade keeps beside it: the snapshot, a rollback's swap, and the
-    upgrade's status, log, lock and supervisor (node/install.go, upgradeDirs)."""
+    """The state dir and the three an upgrade keeps beside it (node/install.go, upgradeDirs)."""
     return [state, *(state.with_name(state.name + suffix) for suffix in (".prev", ".swap", ".upgrade"))]
 
 
@@ -175,7 +147,6 @@ class QuietFiles(http.server.SimpleHTTPRequestHandler):
 
 
 def serve_binary(binary: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    """The binary's directory over plain HTTP on 127.0.0.1, and the URL of the directory there."""
     handler = functools.partial(QuietFiles, directory=str(binary.parent))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -193,8 +164,7 @@ CLIXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 
 
 def readable(output: str) -> str:
-    """Windows PowerShell's output as text: started with -EncodedCommand and its stderr a pipe, it writes errors as
-    CLIXML, `#< CLIXML` and XML with each line in an <S S="Error"> element and line ends as _x000D__x000A_."""
+    """Windows PowerShell started with -EncodedCommand writes stderr as CLIXML; this gives the text back."""
     if not output.startswith("#< CLIXML"):
         return output
     lines = (html.unescape(line) for line in CLIXML_ERROR.findall(output))
@@ -208,9 +178,7 @@ def run(
     timeout_s: int = COMMAND_TIMEOUT_S,
     stdin: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """The command (or what shown says of it, for the one line, which holds the invite), its exit code and output in
-    the log; the bundle and the invite stay out of it, so a bundle goes in through stdin, which the log does not
-    show."""
+    """Logs the command, exit code and output; a bundle goes in through stdin, which the log does not show."""
     LOG.info("$ %s", shown or " ".join(command))
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout_s, check=False, input=stdin)
     LOG.info("exit %d\n%s%s", done.returncode, readable(done.stdout), readable(done.stderr))
@@ -218,8 +186,7 @@ def run(
 
 
 def one_line_command(device: Device, line: str) -> list[str]:
-    """The one line as a person runs it: sh (the line calls sudo itself), or Windows PowerShell 5.1, the one every
-    Windows has, given the line encoded so that no quoting of the command line can change it."""
+    """The one line as a person runs it: sh, or Windows PowerShell 5.1 with the line encoded against quoting."""
     if device.os == "windows":
         encoded = base64.b64encode(line.encode("utf-16-le")).decode()
         return ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
@@ -237,7 +204,7 @@ def expect(holds: bool, step: str, detail: str) -> None:
 
 
 def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dict[str, str]) -> None:
-    """S1, S2: add in the background, the one line it printed run on this machine."""
+    """S1, S2."""
     name = f"smoke-{device.os}"
     command = [*cli, "add", name, "--os", device.os, "--download-url", url, "--sha256", sha256, "--wait", ADD_WAIT]
     LOG.info("$ %s  (in the background)", " ".join(command))
@@ -260,7 +227,7 @@ def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dic
 
 
 def owner_makes_the_key(cli: list[str], env: dict[str, str]) -> None:
-    """S9: init makes the owner key, and never replaces it."""
+    """S9."""
     made = run([*cli, "init"], env)
     again = run([*cli, "init"], env)
     ok = made.returncode == 0 and "owner key created" in made.stderr
@@ -281,8 +248,7 @@ def check_until_pass(device: Device, env: dict[str, str], step: str) -> None:
 
 
 def owner_lists_the_device(cli: list[str], device: Device, env: dict[str, str]) -> None:
-    """S10: devices says the device's node key and that it is online (the record may take a moment to reach the
-    gateways the owner reads)."""
+    """S10."""
     name = f"smoke-{device.os}"
     for _ in range(DEVICES_TRIES):
         listed = run([*cli, "devices"], env)
@@ -294,7 +260,6 @@ def owner_lists_the_device(cli: list[str], device: Device, env: dict[str, str]) 
 
 
 def pass_for(cli: list[str], env: dict[str, str], user: str, device: Device, kinds: str, step: str) -> str:
-    """A pass of one day for the user on the device, with the kinds: its bundle. Not logged."""
     name = f"smoke-{device.os}"
     command = [*cli, "pass", user, "--devices", name, "--kinds", kinds, "--days", "1"]
     LOG.info("$ %s  (the bundle is not logged)", " ".join(command))
@@ -310,15 +275,14 @@ def unpadded_b64url(text: str) -> bytes:
 
 
 def token_of(bundle: str) -> dict[str, Any]:
-    """The pass inside a bundle, read without checking its signature (the device checks that): the bundle is b64url of
-    JSON with the pass, and the pass is b64url of the token's JSON, a dot and the signature."""
+    """The pass inside a bundle, read without checking its signature (the device checks it)."""
     pass_blob = json.loads(unpadded_b64url(bundle))["pass"]
     token: dict[str, Any] = json.loads(unpadded_b64url(pass_blob.split(".")[0]))
     return token
 
 
 def use_the_device(cli: list[str], device: Device, env: dict[str, str]) -> dict[str, str]:
-    """S4: a pass, then exec and info with it. The environment with the pass's bundle, for the steps after."""
+    """S4; returns the environment with the pass's bundle."""
     name = f"smoke-{device.os}"
     bundle = pass_for(cli, env, "ci", device, "info,exec", "S4")
     token = token_of(bundle)
@@ -336,8 +300,7 @@ def use_the_device(cli: list[str], device: Device, env: dict[str, str]) -> dict[
 
 
 def user_side(cli: list[str], device: Device, env: dict[str, str], owner_bundle: str) -> None:
-    """S11: a user on a machine of its own, a config dir with no owner key and no known device: a pass that grants
-    info, refused exec, then the pass that grants exec, and exec's output and exit code."""
+    """S11."""
     name = f"smoke-{device.os}"
     with tempfile.TemporaryDirectory(prefix="device-access-smoke-user-") as user_config:
         user_env = {**env, "XDG_CONFIG_HOME": user_config}
@@ -364,7 +327,7 @@ def user_side(cli: list[str], device: Device, env: dict[str, str], owner_bundle:
 
 
 def revoke_a_pass(cli: list[str], device: Device, env: dict[str, str]) -> None:
-    """S12: the device refuses a revoked pass within the documented time, and the other pass goes on working."""
+    """S12."""
     name = f"smoke-{device.os}"
     victim = pass_for(cli, env, "victim", device, "info,exec", "S12")
     victim_env = {**env, "DEVICE_ACCESS_BUNDLE": victim}
@@ -387,8 +350,7 @@ def revoke_a_pass(cli: list[str], device: Device, env: dict[str, str]) -> None:
 
 
 def owner_removes_the_device(cli: list[str], device: Device, env: dict[str, str]) -> None:
-    """S13: remove takes the device off the owner's list and no new pass names it; a pass granted before still runs
-    on it."""
+    """S13."""
     name = f"smoke-{device.os}"
     removed = run([*cli, "remove", name], env)
     expect(
@@ -406,7 +368,6 @@ def owner_removes_the_device(cli: list[str], device: Device, env: dict[str, str]
 
 
 def runs_version(cli: list[str], device: Device, env: dict[str, str], step: str, version: str) -> None:
-    """info says the node version, exec whoami still prints the node's account, and check passes."""
     name = f"smoke-{device.os}"
     info = run([*cli, "info", name], env)
     facts = json.loads(info.stdout) if info.returncode == 0 else {}
@@ -426,7 +387,7 @@ def version_of(binary: Path) -> str:
 def update_and_roll_back(
     cli: list[str], device: Device, base_url: str, binary: Path, next_binary: Path, env: dict[str, str]
 ) -> None:
-    """S6, S7: update to the second build, then roll back to the first."""
+    """S6, S7."""
     name = f"smoke-{device.os}"
     url, sha256 = base_url + next_binary.name, sha256_of(next_binary)
     updated = run([*cli, "update", name, "--download-url", url, "--sha256", sha256], env, timeout_s=UPDATE_TIMEOUT_S)
@@ -440,7 +401,7 @@ def update_and_roll_back(
 def update_to_a_broken_candidate(
     cli: list[str], device: Device, base_url: str, binary: Path, broken: Path, env: dict[str, str]
 ) -> None:
-    """S8: the device rolls back by itself, and update says so."""
+    """S8."""
     name = f"smoke-{device.os}"
     url, sha256 = base_url + broken.name, sha256_of(broken)
     updated = run([*cli, "update", name, "--download-url", url, "--sha256", sha256], env, timeout_s=UPDATE_TIMEOUT_S)
@@ -479,8 +440,7 @@ def uninstall_if_installed(device: Device, env: dict[str, str]) -> None:
 
 def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) -> None:
     config = Path(tempfile.mkdtemp(prefix="device-access-smoke-"))
-    # PSModulePath goes too: the step's shell on Windows is PowerShell 7, and Windows PowerShell 5.1 started with 7's
-    # PSModulePath cannot load its own modules; without the variable 5.1 sets its own, as when a person opens it.
+    # Windows PowerShell 5.1 cannot load its modules with PowerShell 7's PSModulePath, the step's shell on Windows.
     env = {k: v for k, v in os.environ.items() if not k.startswith("DEVICE_ACCESS_") and k.upper() != "PSMODULEPATH"}
     env |= {"DEVICE_ACCESS_STORE": "file", "XDG_CONFIG_HOME": str(config)}
     if {next_binary.parent, broken_binary.parent} != {binary.parent}:
@@ -489,7 +449,6 @@ def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) 
         )
     server, base_url = serve_binary(binary)
     cli = [str(binary)]
-    # Each cleanup step runs, last in first out, whatever an earlier one raised; the errors surface chained.
     with contextlib.ExitStack() as cleanup:
         cleanup.callback(shutil.rmtree, config, ignore_errors=True)
         cleanup.callback(server.shutdown)

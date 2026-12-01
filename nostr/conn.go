@@ -12,32 +12,26 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// MaxFrameBytes caps what the node reads of one relay message; an answer chunk event is about 55 KB.
+// MaxFrameBytes caps one relay message; an answer chunk event is about 55 KB.
 const MaxFrameBytes = 1 << 20
 
-// PingEvery and PingTimeout: every connection sends a websocket ping this often and is closed when no pong comes in
-// time. A connection that died without a close (the route changed when the uplink moved from a phone to a cable, or
-// the device was suspended) ends within PingEvery + PingTimeout, not when TCP keepalive gives up minutes later.
+// A connection that died without a close (uplink moved, device suspended) ends within PingEvery + PingTimeout.
 const (
 	PingEvery   = 30 * time.Second
 	PingTimeout = 10 * time.Second
 )
 
-// OK is a relay's answer to a published event (NIP-01 `["OK", <id>, <accepted>, <message>]`).
 type OK struct {
 	Accepted bool
 	Message  string
 }
 
-// Handlers get what a relay sends besides the answers a caller waits for. Each may be nil.
 type Handlers struct {
 	Event  func(sub string, e Event)
 	Notice func(text string)
-	// Closed: the relay ended a subscription that was already running (NIP-01 `["CLOSED", <sub>, <reason>]`).
 	Closed func(c *Conn, sub, reason string)
 }
 
-// Conn is one websocket to one relay (NIP-01: "Clients SHOULD open a single websocket connection to each relay").
 type Conn struct {
 	URL      string
 	ws       *websocket.Conn
@@ -48,14 +42,10 @@ type Conn struct {
 	subWait  map[string]chan string // the CLOSED reason, or "" for EOSE
 	done     chan struct{}
 	readErr  error
-	pingErr  error // why pingLoop closed the connection, under mu
+	pingErr  error
 }
 
-// Dial connects to a relay. The error names the HTTP status of a refused upgrade (a CDN in front of a relay
-// answers 503 now and then). observe, when set, gets the Date header of the upgrade's answer when it arrives. A
-// redirect is not followed: a relay, or whoever controls its DNS or TLS, cannot send the caller (the node runs as root
-// inside the device's network) to another host or port; it fails like a refused upgrade (wire.NoRedirectHTTP, E26).
-// The client has no timeout of its own: ctx bounds the dial.
+// Dial follows no redirect: a relay must not send the node, root inside the device's network, to another host.
 func Dial(ctx context.Context, url string, handlers Handlers, observe func(date string)) (*Conn, error) {
 	ws, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: wire.NoRedirectHTTP(0)})
 	if resp != nil && observe != nil {
@@ -77,8 +67,6 @@ func Dial(ctx context.Context, url string, handlers Handlers, observe func(date 
 	return c, nil
 }
 
-// pingLoop pings the relay every PingEvery; a ping without a pong within PingTimeout closes the connection, and
-// Err says so.
 func (c *Conn) pingLoop() {
 	ticker := time.NewTicker(PingEvery)
 	defer ticker.Stop()
@@ -101,7 +89,6 @@ func (c *Conn) pingLoop() {
 	}
 }
 
-// Done is closed when the connection ends; Err then says why.
 func (c *Conn) Done() <-chan struct{} { return c.done }
 
 func (c *Conn) Err() error {
@@ -123,7 +110,6 @@ func (c *Conn) send(ctx context.Context, message []any) error {
 	return c.ws.Write(ctx, websocket.MessageText, frame)
 }
 
-// Subscribe sends ["REQ", id, filter] and waits for EOSE. A CLOSED instead is an error with the relay's reason.
 func (c *Conn) Subscribe(ctx context.Context, id string, filter map[string]any) error {
 	wait := make(chan string, 1)
 	c.mu.Lock()
@@ -145,7 +131,6 @@ func (c *Conn) Subscribe(ctx context.Context, id string, filter map[string]any) 
 	}
 }
 
-// Publish sends ["EVENT", e] and waits for the relay's OK for that id.
 func (c *Conn) Publish(ctx context.Context, e Event) (OK, error) {
 	wait := make(chan OK, 1)
 	c.mu.Lock()
@@ -186,14 +171,12 @@ func (c *Conn) readLoop() {
 	}
 }
 
-// handle reads one relay message; a message that does not parse is skipped, since a relay is trusted for nothing.
 func (c *Conn) handle(data []byte) {
 	var parts []json.RawMessage
 	var kind string
 	if json.Unmarshal(data, &parts) != nil || len(parts) == 0 || json.Unmarshal(parts[0], &kind) != nil {
 		return
 	}
-	// text is parts[i] as a string; false when it is missing or is not one, and then the message is skipped.
 	text := func(i int) (string, bool) {
 		var s string
 		if i >= len(parts) || json.Unmarshal(parts[i], &s) != nil {
@@ -224,7 +207,7 @@ func (c *Conn) handle(data []byte) {
 		if wait != nil {
 			select {
 			case wait <- OK{Accepted: accepted, Message: message}:
-			default: // the relay repeated its OK for this id; the first one stands
+			default: // a repeated OK; the first one stands
 			}
 		}
 	case "EOSE", "CLOSED":
@@ -234,7 +217,7 @@ func (c *Conn) handle(data []byte) {
 		}
 		reason := ""
 		if kind == "CLOSED" {
-			if len(parts) > 2 { // the reason may be left out, but not be something else than a string
+			if len(parts) > 2 {
 				if reason, ok = text(2); !ok {
 					return
 				}

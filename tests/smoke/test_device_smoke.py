@@ -1,6 +1,4 @@
-"""What tests/smoke/device_smoke.py reads from the CLI without a device: the strings and the bundle format its owner
-steps (S9, S4, S13) check, against the CLI built from this tree, in a config dir of the test's own (files, never the
-Keychain). No gateway, no relay, no device: `pass` signs offline for a device pinned in known_devices."""
+"""What tests/smoke/device_smoke.py reads from the CLI, checked without a device."""
 
 import base64
 import os

@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// BEP44, "Test Vectors", test 1 (mutable): the signed buffer and its signature.
+// BEP44 test vector 1 (mutable).
 func TestSignableMatchesTheBEP44Vector(t *testing.T) {
 	buf := signable(1, []byte("Hello World!"))
 	if string(buf) != "3:seqi1e1:v12:Hello World!" {
@@ -31,7 +31,7 @@ func TestSignableMatchesTheBEP44Vector(t *testing.T) {
 	}
 }
 
-// A packet signed by Pkarr's Rust implementation (the README key, read from relay.pkarr.org on 2026-11-20).
+// A packet signed by Pkarr's Rust implementation (the README key).
 func TestARustSignedPacketOpens(t *testing.T) {
 	const readmeKey = "o4dksfbqk85ogzdb5osziw6befigbuxmuxkuxq8434q89uj56uyy"
 	body, err := os.ReadFile("testdata/pkarr-readme-key.payload")
@@ -91,11 +91,10 @@ func TestARecordRoundTripsAndTheLimitHolds(t *testing.T) {
 	}
 }
 
-// fakeGateway keeps the newest payload per path, answers 409 to an older one, and can serve a payload of its choice.
 type fakeGateway struct {
 	mu     sync.Mutex
 	held   map[string][]byte
-	serve  []byte // when set, every GET gets this
+	serve  []byte
 	server *httptest.Server
 }
 
@@ -144,8 +143,6 @@ func TestResultsTextAndAnyOK(t *testing.T) {
 	}
 }
 
-// The gateway client stops at a redirect (CONTRACT.md E26): a 307 would send a signed packet again as a PUT body to
-// whatever host the gateway names.
 func TestTheGatewayClientFollowsNoRedirect(t *testing.T) {
 	var reached atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

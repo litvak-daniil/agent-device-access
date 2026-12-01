@@ -1,5 +1,4 @@
-// Package contract is the black-box contract suite of CONTRACT.md v3: the node as a process of the binary built from
-// this tree, the board and the channel as the fakes of internal/fakes, the owner and a sender in this process.
+// Package contract is the black-box suite of CONTRACT.md v3: the node binary of this tree against internal/fakes.
 package contract
 
 import (
@@ -30,16 +29,14 @@ import (
 )
 
 const (
-	nodeName = "pi-1"
-	// The suite runs the node's board loops on short intervals; join writes the production ones (300 s, 3600 s),
-	// which node/node_test.go TestEnvTextAndUnitText pins and the flow test on the VM runs.
+	nodeName          = "pi-1"
 	ownerRecordEveryS = 1
 	reannounceEveryS  = 3
 )
 
 var (
-	binary     string // the binary built from this tree, in TestMain
-	nodeBinary string // the binary the node runs: this one, or DEVICE_ACCESS_TEST_NODE (another build, for compatibility)
+	binary     string
+	nodeBinary string
 )
 
 func TestMain(m *testing.M) {
@@ -49,7 +46,7 @@ func TestMain(m *testing.M) {
 	}
 	binary = filepath.Join(dir, "device-access")
 	if runtime.GOOS == "windows" {
-		binary += ".exe" // os/exec runs a file of an absolute path on Windows only by an extension of PATHEXT
+		binary += ".exe" // Windows runs an absolute path only with a PATHEXT extension
 	}
 	build := exec.Command("go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-X github.com/litvak-daniil/agent-device-access/node.Version=test", "-o", binary, "../cmd/device-access")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -65,7 +62,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// stand is two fake gateways and two fake relays.
 type stand struct {
 	gateways []*fakes.Gateway
 	relays   []*fakes.Relay
@@ -100,23 +96,21 @@ func (s *stand) relayURLs() []string {
 	return urls
 }
 
-// nodeProcess is `device-access run` in a folder of its own.
 type nodeProcess struct {
 	t        *testing.T
 	dir      string
 	env      []string
-	gateways []string // the node's PKARR_GATEWAYS, where up looks for its device record
+	gateways []string
 	port     int
 	cmd      *exec.Cmd
-	done     chan struct{} // closed when the process has exited
+	done     chan struct{}
 	nodeKey  string
 }
 
 func newNode(t *testing.T, s *stand, ownerKey ed25519.PublicKey, kinds string) *nodeProcess {
 	dir := t.TempDir()
 	port := freePort(t)
-	// PATH, as a service manager gives its services one (systemd, Windows's service control manager): cmd.exe finds a
-	// program such as the ping of shell_windows_test.go on it.
+	// A PATH, as a service manager gives one: cmd.exe finds ping on it.
 	n := &nodeProcess{t: t, dir: dir, port: port, gateways: s.gatewayURLs(), env: []string{
 		"PATH=" + os.Getenv("PATH"), "NODE_NAME=" + nodeName, "OWNER_KEY=" + wire.B64(ownerKey),
 		"PKARR_GATEWAYS=" + strings.Join(s.gatewayURLs(), ","), "NOSTR_RELAYS=" + strings.Join(s.relayURLs(), ","),
@@ -151,11 +145,7 @@ func (n *nodeProcess) start() {
 	go func() { _ = cmd.Wait(); log.Close(); close(done) }()
 }
 
-// up waits until a relay holds the node's subscription and a gateway serves its device record, and remembers the node
-// key: a sender needs both before it sends an order (send reads the record first). The node subscribes on the relays
-// and publishes the record at once and in no fixed order (node.Run starts Link.start and Board.run side by side), so
-// link_up alone does not say that the record is there. After a restart the record of the instance before serves as
-// well: same node key, same relays.
+// up waits for the relay subscription and the board record both: the node starts them side by side, in no order.
 func (n *nodeProcess) up() bool {
 	linked := waitFor(20*time.Second, func() bool {
 		var health struct {
@@ -178,7 +168,6 @@ func (n *nodeProcess) up() bool {
 	return true
 }
 
-// onBoard: a gateway serves a device record under the node key whose signature checks, as sender.record reads it.
 func (n *nodeProcess) onBoard() bool {
 	key, err := wire.PublicKey(n.nodeKey)
 	if err != nil {
@@ -192,8 +181,6 @@ func (n *nodeProcess) onBoard() bool {
 	return err == nil
 }
 
-// stop ends the node as a service manager does: SIGTERM, which the node does not catch, so it ends at once. Windows
-// has no SIGTERM; there Kill (TerminateProcess) ends it the same way.
 func (n *nodeProcess) stop() {
 	if n.cmd != nil && !n.exited() {
 		if runtime.GOOS == "windows" {
@@ -232,7 +219,6 @@ func (n *nodeProcess) lines(name string) int {
 	return strings.Count(string(raw), "\n")
 }
 
-// call is one request to the node's direct port; it returns the status, 0 when the port does not answer.
 func (n *nodeProcess) call(method, path string, body, out any) int {
 	var reader io.Reader
 	if body != nil {
@@ -266,7 +252,6 @@ func waitFor(limit time.Duration, condition func() bool) bool {
 	return false
 }
 
-// sender is the owner's and one sender's side in memory: tokens, orders, the owner record, the channel.
 type sender struct {
 	t         *testing.T
 	s         *stand
@@ -371,7 +356,6 @@ type outcome struct {
 	err    error
 }
 
-// send delivers through the channel; the answer is checked against the node key.
 func (s *sender) send(message wire.OrderMessage, patience time.Duration) outcome {
 	record, ok := s.record()
 	if !ok {
@@ -394,7 +378,6 @@ func (s *sender) send(message wire.OrderMessage, patience time.Duration) outcome
 	return outcome{answer: &answer, blob: blob}
 }
 
-// direct sends to the node's direct port, which answers 503 until the node's time sources agree (E28).
 func (s *sender) direct(message wire.OrderMessage) wire.Answer {
 	var reply struct {
 		Answer string `json:"answer"`

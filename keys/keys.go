@@ -1,5 +1,4 @@
-// Package keys derives a party's transport keys from its Ed25519 seed, so that each party keeps one secret
-// (CONTRACT.md, "Parties and keys"): key = HKDF-SHA256(ikm = seed, salt = 32 zero bytes, info, 32 bytes).
+// Package keys derives transport keys from the Ed25519 seed: HKDF-SHA256(seed, salt = 32 zero bytes, info), 32 bytes.
 package keys
 
 import (
@@ -17,7 +16,6 @@ const (
 	X25519Info = "agent-device-access/v3/x25519"
 )
 
-// Transport holds the keys a party uses on the channel: its Nostr identity and the X25519 key envelopes are sealed to.
 type Transport struct {
 	Nostr  *btcec.PrivateKey
 	X25519 *ecdh.PrivateKey

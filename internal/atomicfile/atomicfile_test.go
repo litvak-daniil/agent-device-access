@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// TestWriteReplacesTheFile: the new content replaces the old, also when a crash left a longer temp file, and no temp
-// file stays. The mode is atomicfile_unix_test.go's: Windows keeps only a read-only bit.
 func TestWriteReplacesTheFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "device-access-node.service")
 	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
@@ -25,7 +23,6 @@ func TestWriteReplacesTheFile(t *testing.T) {
 	assertOnlyTheFile(t, path)
 }
 
-// assertOnlyTheFile: the directory of path holds path, a left-over path+".tmp" of a crash, and nothing else.
 func assertOnlyTheFile(t *testing.T, path string) {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(path))
@@ -39,9 +36,6 @@ func assertOnlyTheFile(t *testing.T, path string) {
 	}
 }
 
-// TestWriteDoesNotShareATempFileWithAnotherWriter: a file named path+".tmp" that is another hard link to a file a
-// second writer holds open is not written through: each Write has a temp file of its own, so two writers of one
-// path never share an inode and never mix their bytes.
 func TestWriteDoesNotShareATempFileWithAnotherWriter(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "known_devices")
@@ -63,8 +57,6 @@ func TestWriteDoesNotShareATempFileWithAnotherWriter(t *testing.T) {
 	}
 }
 
-// TestAFailedRenameLeavesNoTempFile: the temp file is whole, but the rename over the target fails (here the target is
-// a directory); the temp file goes.
 func TestAFailedRenameLeavesNoTempFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "known_devices")
 	if err := os.MkdirAll(filepath.Join(path, "inside"), 0o700); err != nil {
