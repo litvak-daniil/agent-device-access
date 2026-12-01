@@ -102,13 +102,14 @@ func (s *stand) relayURLs() []string {
 
 // nodeProcess is `device-access run` in a folder of its own.
 type nodeProcess struct {
-	t       *testing.T
-	dir     string
-	env     []string
-	port    int
-	cmd     *exec.Cmd
-	done    chan struct{} // closed when the process has exited
-	nodeKey string
+	t        *testing.T
+	dir      string
+	env      []string
+	gateways []string // the node's PKARR_GATEWAYS, where up looks for its device record
+	port     int
+	cmd      *exec.Cmd
+	done     chan struct{} // closed when the process has exited
+	nodeKey  string
 }
 
 func newNode(t *testing.T, s *stand, ownerKey ed25519.PublicKey, kinds string) *nodeProcess {
@@ -116,7 +117,7 @@ func newNode(t *testing.T, s *stand, ownerKey ed25519.PublicKey, kinds string) *
 	port := freePort(t)
 	// PATH, as a service manager gives its services one (systemd, Windows's service control manager): cmd.exe finds a
 	// program such as the ping of shell_windows_test.go on it.
-	n := &nodeProcess{t: t, dir: dir, port: port, env: []string{
+	n := &nodeProcess{t: t, dir: dir, port: port, gateways: s.gatewayURLs(), env: []string{
 		"PATH=" + os.Getenv("PATH"), "NODE_NAME=" + nodeName, "OWNER_KEY=" + wire.B64(ownerKey),
 		"PKARR_GATEWAYS=" + strings.Join(s.gatewayURLs(), ","), "NOSTR_RELAYS=" + strings.Join(s.relayURLs(), ","),
 		"NODE_STATE_DIR=" + filepath.Join(dir, "state"), fmt.Sprintf("DIRECT_ADDR=127.0.0.1:%d", port),
@@ -150,9 +151,13 @@ func (n *nodeProcess) start() {
 	go func() { _ = cmd.Wait(); log.Close(); close(done) }()
 }
 
-// up waits until a relay holds the node's subscription and remembers the node key.
+// up waits until a relay holds the node's subscription and a gateway serves its device record, and remembers the node
+// key: a sender needs both before it sends an order (send reads the record first). The node subscribes on the relays
+// and publishes the record at once and in no fixed order (node.Run starts Link.start and Board.run side by side), so
+// link_up alone does not say that the record is there. After a restart the record of the instance before serves as
+// well: same node key, same relays.
 func (n *nodeProcess) up() bool {
-	return waitFor(20*time.Second, func() bool {
+	linked := waitFor(20*time.Second, func() bool {
 		var health struct {
 			NodeKey string `json:"node_key"`
 			LinkUp  bool   `json:"link_up"`
@@ -163,6 +168,28 @@ func (n *nodeProcess) up() bool {
 		n.nodeKey = health.NodeKey
 		return health.LinkUp
 	})
+	if !linked {
+		return false
+	}
+	if !waitFor(20*time.Second, n.onBoard) {
+		n.t.Logf("node %s subscribed, but no gateway served its device record within 20 s", n.nodeKey)
+		return false
+	}
+	return true
+}
+
+// onBoard: a gateway serves a device record under the node key whose signature checks, as sender.record reads it.
+func (n *nodeProcess) onBoard() bool {
+	key, err := wire.PublicKey(n.nodeKey)
+	if err != nil {
+		return false
+	}
+	packet, _ := (&pkarr.Client{Gateways: n.gateways, HTTP: http.DefaultClient}).GetNewest(context.Background(), key)
+	if packet == nil {
+		return false
+	}
+	_, err = records.ParseDevice(key, *packet)
+	return err == nil
 }
 
 // stop ends the node as a service manager does: SIGTERM, which the node does not catch, so it ends at once. Windows
