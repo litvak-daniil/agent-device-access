@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## 0.5.0 (2026-12-01)
+## 0.6.0 (2026-12-01)
 
 1. Every desktop OS: the release builds `device-access` for Linux (amd64, arm64, armv7, armv6), macOS (Apple silicon
    and Intel) and Windows (amd64, arm64), each with its `.sha256` and build provenance; CI runs `go vet` and the tests
