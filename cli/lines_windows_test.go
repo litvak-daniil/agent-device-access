@@ -30,8 +30,8 @@ func readable(said string) string {
 // TestTheOneLineRunsInWindowsPowerShellAndPwsh runs the Windows one line, as add prints it, in Windows PowerShell 5.1
 // and, where it is installed, PowerShell 7, with the environment `go test` has: in CI that is pwsh's, whose
 // PSModulePath keeps 5.1 from loading the script functions of its own modules (Get-FileHash among them). The binary
-// it downloads over HTTP is this test binary, which plays join (fakeJoin): it must get `join -` and on stdin exactly
-// the invite and a line end, no byte order mark before it (5.1 put one there until the line set $OutputEncoding);
+// it downloads over HTTP is this test binary, which plays join (fakeJoin): it must get `join -` and on stdin the
+// invite, with nothing around it that join would not drop (5.1 puts a byte order mark before it and CRLF after it);
 // what join exits with must stop the line. A wrong sha256 runs nothing and says so; a release without a binary for
 // this arch says that.
 func TestTheOneLineRunsInWindowsPowerShellAndPwsh(t *testing.T) {
@@ -71,7 +71,7 @@ func TestTheOneLineRunsInWindowsPowerShellAndPwsh(t *testing.T) {
 			{{url: url, sha256: right, machines: []string{"AMD64"}}, {url: url, sha256: right, machines: []string{"ARM64"}}},
 		} {
 			got, said, err := run(shell, oneLine("windows", downloads, goldenBlob))
-			if err != nil || strings.ReplaceAll(got, "\r", "") != "join -\n"+goldenBlob+"\n" {
+			if err != nil || !strings.HasPrefix(got, "join -\n") || !strings.Contains(got, goldenBlob) {
 				t.Errorf("%s, %d downloads: the line exited %v and its binary got %q; it said %s", shell, len(downloads), err, got, said)
 			}
 		}

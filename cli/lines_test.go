@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -67,7 +68,7 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 	const release = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.6.0/device-access-"
 	ones, twos, threes, fours := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)
 	tail := `f=$(mktemp) && curl -fsSLo "$f" "$u" && echo "$s  $f" | %s -c - && chmod +x "$f" && printf '%%s\n' 'eyJ2IjozfQ.c2ln' | sudo "$f" join - && rm -f "$f"`
-	powershell := `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $OutputEncoding=[Text.UTF8Encoding]::new($false); [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; %s; ` +
+	powershell := `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; %s; ` +
 		`$f=Join-Path $env:TEMP "device-access-$([guid]::NewGuid()).exe"; Invoke-WebRequest -UseBasicParsing $u -OutFile $f; ` +
 		`if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($f))) -replace '-') -ne $s){Remove-Item $f; throw "device-access: the download of $u does not match its sha256"}; 'eyJ2IjozfQ.c2ln' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`
 	for _, c := range []struct {
@@ -242,9 +243,10 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 }
 
 // fakeJoinEnv names the file where the test binary, run as the device's binary by the one line, writes its arguments
-// and its stdin; fakeJoin is that run. It exits 0 only for `join -` with exactly goldenBlob and a line end (LF or
-// CRLF) on stdin, nothing before it, a byte order mark neither, and 5 otherwise, so that the line fails as it would
-// with a join that took nothing else.
+// and its stdin; fakeJoin is that run. It takes what join takes: Windows PowerShell 5.1 pipes the invite with a byte
+// order mark before it and CRLF after it, and join drops whitespace and U+FEFF at both ends (node/install.go,
+// trimPasted, the same rule as here). It exits 0 only for `join -` with exactly goldenBlob left after that, and 5
+// otherwise, so that the line fails as it would with the real join.
 const fakeJoinEnv = "DEVICE_ACCESS_TEST_FAKE_JOIN"
 
 func fakeJoin(out string) int {
@@ -255,7 +257,8 @@ func fakeJoin(out string) int {
 	if err := os.WriteFile(out, append([]byte(strings.Join(os.Args[1:], " ")+"\n"), stdin...), 0o600); err != nil {
 		return 4
 	}
-	if strings.Join(os.Args[1:], " ") != "join -" || strings.TrimSuffix(strings.TrimSuffix(string(stdin), "\n"), "\r") != goldenBlob {
+	trimmed := strings.TrimFunc(string(stdin), func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+	if strings.Join(os.Args[1:], " ") != "join -" || trimmed != goldenBlob {
 		return 5
 	}
 	return 0
