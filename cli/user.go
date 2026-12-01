@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +33,125 @@ const (
 	// onlineWithin: a node publishes its record at start and every hour, so a newer one means it ran within the hour.
 	onlineWithin = 70 * time.Minute
 )
+
+// runUser runs a user's command (a Claude, a Codex, a person). info and exec return their own exit code.
+func runUser(store Store, b *board, iss *issuer, command string, args []string, out *output) (int, error) {
+	switch command {
+	case "use":
+		if len(args) != 1 {
+			return 0, errUsage
+		}
+		return 0, use(store, args[0], out)
+	case "status":
+		flags := flag.NewFlagSet("status", flag.ContinueOnError)
+		sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+		if err := flags.Parse(args); err != nil {
+			return 0, errUsage
+		}
+		return 0, status(store, b, *sender, out)
+	case "info":
+		return runInfo(store, b, iss, args, out)
+	case "exec":
+		return runExec(store, b, iss, args, out)
+	case "login":
+		return 0, runLogin(iss, args, out)
+	case "mfa":
+		if len(args) != 1 || args[0] != "enroll" {
+			return 0, errUsage
+		}
+		if iss == nil {
+			return 0, needIssuer("mfa enroll")
+		}
+		return 0, mfaEnroll(iss, newPrompt(out))
+	case "logout":
+		if len(args) != 0 {
+			return 0, errUsage
+		}
+		return 0, logout(store, out)
+	case "request":
+		return 0, runRequest(iss, store, args, out)
+	}
+	return 0, errUsage
+}
+
+func runInfo(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
+	flags := flag.NewFlagSet("info", flag.ContinueOnError)
+	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	device, rest, err := positional(args, flags)
+	if err != nil || len(rest) > 0 {
+		return 0, errUsage
+	}
+	answer, err := ask(store, b, iss, *sender, device, "info", map[string]any{}, infoPatience, out)
+	if err != nil {
+		return 0, err
+	}
+	if answer.Decision != "accepted" {
+		return 0, fmt.Errorf("%s %s the order: %s", device, answer.Decision, answer.Reason)
+	}
+	out.print(answer.Output)
+	return 0, nil
+}
+
+func runExec(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
+	flags := flag.NewFlagSet("exec", flag.ContinueOnError)
+	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	timeout := flags.Int("timeout-s", 60, "")
+	device, words, err := positional(args, flags)
+	if err != nil || len(words) == 0 {
+		return 0, errUsage
+	}
+	command := strings.Join(words, " ") // as ssh does
+	patience := time.Duration(*timeout)*time.Second + execPatienceExtra
+	answer, err := ask(store, b, iss, *sender, device, "exec", map[string]any{"cmd": command, "timeout_s": *timeout}, patience, out)
+	if err != nil {
+		return 0, err
+	}
+	fmt.Fprint(out.stdout, answer.Output)
+	if answer.Decision != "accepted" || answer.ExitCode == nil {
+		out.say("device-access: %s %s the order: %s", device, answer.Decision, answer.Reason)
+		return execFailed, nil
+	}
+	return *answer.ExitCode, nil
+}
+
+// runLogin reads `login [--provider github|google]` (the browser) or `login --password [--email E]`.
+func runLogin(iss *issuer, args []string, out *output) error {
+	flags := flag.NewFlagSet("login", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	provider := flags.String("provider", "github", "")
+	password := flags.Bool("password", false, "")
+	email := flags.String("email", "", "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+		return errUsage
+	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if (*password && given["provider"]) || (!*password && given["email"]) {
+		return errors.New("give --provider for the browser's login, or --password with --email, not both")
+	}
+	if iss == nil {
+		return needIssuer("login")
+	}
+	if *password {
+		return loginPassword(iss, *email, newPrompt(out))
+	}
+	return login(iss, *provider, newPrompt(out))
+}
+
+func runRequest(iss *issuer, store Store, args []string, out *output) error {
+	flags := flag.NewFlagSet("request", flag.ContinueOnError)
+	kinds := flags.String("kinds", "info", "")
+	days := flags.Int("days", 1, "")
+	agent := flags.String("agent", "", "")
+	devices, rest, err := positional(args, flags)
+	if err != nil || len(rest) > 0 {
+		return errUsage
+	}
+	if iss == nil {
+		return needIssuer("request")
+	}
+	return request(iss, store, wire.CommaList(devices), wire.CommaList(*kinds), *days, *agent, out)
+}
 
 type bundle struct {
 	V      int    `json:"v"`

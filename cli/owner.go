@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"regexp"
 	"slices"
@@ -73,6 +74,96 @@ func openOwner(store Store, known knownDevices, b *board, out *output, iss *issu
 		o.mode = &issuerMode{issuer: iss, store: store, out: out}
 	}
 	return o
+}
+
+// runOwner runs an owner's command (on his Mac).
+func runOwner(o *owner, command string, args []string) error {
+	switch command {
+	case "init":
+		return o.mode.init()
+	case "add":
+		return runAdd(o, args)
+	case "enroll":
+		device, _, err := positional(args, flag.NewFlagSet("enroll", flag.ContinueOnError))
+		if err != nil {
+			return err
+		}
+		return o.enroll(device)
+	case "pass":
+		return runPass(o, args)
+	case "revoke":
+		jti, _, err := positional(args, flag.NewFlagSet("revoke", flag.ContinueOnError))
+		if err != nil {
+			return err
+		}
+		return o.revoke(jti)
+	case "devices":
+		return o.devices()
+	case "import":
+		if len(args) != 0 {
+			return errUsage
+		}
+		return o.mode.importLedger()
+	case "approve":
+		if len(args) > 1 || (len(args) == 1 && strings.HasPrefix(args[0], "-")) {
+			return errUsage
+		}
+		id := ""
+		if len(args) == 1 {
+			id = args[0]
+		}
+		return o.mode.approve(id)
+	}
+	return errUsage
+}
+
+func runAdd(o *owner, args []string) error {
+	flags := flag.NewFlagSet("add", flag.ContinueOnError)
+	arch := flags.String("arch", "arm64", "")
+	url := flags.String("download-url", "", "")
+	sum := flags.String("sha256", "", "")
+	kinds := flags.String("kinds", "info,exec", "")
+	relayList := flags.String("relays", strings.Join(relays(), ","), "")
+	wait := flags.Duration("wait", 10*time.Minute, "")
+	device, rest, err := positional(args, flags)
+	if err != nil || len(rest) > 0 {
+		return errUsage
+	}
+	archGiven := false
+	flags.Visit(func(f *flag.Flag) { archGiven = archGiven || f.Name == "arch" })
+	if archGiven && *url != "" {
+		return errors.New("give --arch or --download-url, not both")
+	}
+	if *url == "" {
+		if *arch != "arm64" && *arch != "amd64" {
+			return fmt.Errorf("--arch %q is not arm64 or amd64", *arch)
+		}
+		*url = releaseDownload(*arch)
+	}
+	return o.add(addOptions{device: device, downloadURL: *url, sha256: *sum, kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
+}
+
+func runPass(o *owner, args []string) error {
+	flags := flag.NewFlagSet("pass", flag.ContinueOnError)
+	devices := flags.String("devices", "", "")
+	kinds := flags.String("kinds", "info,exec", "")
+	days := flags.Int("days", 7, "")
+	user, rest, err := positional(args, flags)
+	if err != nil || len(rest) > 0 || *devices == "" {
+		return errUsage
+	}
+	bundle, token, err := o.pass(user, wire.CommaList(*devices), wire.CommaList(*kinds), *days)
+	if err != nil {
+		return err
+	}
+	o.out.print(bundle)
+	o.out.say(`the line above is the bundle of %[1]s: a secret like an API key. Whoever holds it can run %[2]s on %[3]s until %[4]s.
+Give it to the user or agent as a secret, then either
+  export %[5]s=<bundle>          (an agent's environment or a cloud secret)
+  device-access use <bundle>     (keeps it in that machine's store)
+Revoke it with: device-access revoke %[6]s`,
+		user, strings.Join(token.Kinds, ","), *devices, passExpiry(token.Exp), bundleEnv, token.Jti)
+	return nil
 }
 
 type addOptions struct {
