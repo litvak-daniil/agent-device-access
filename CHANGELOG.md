@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.4.0 (2026-12-01)
 
 1. The public repository no longer carries the design notes (`design/`) or the probe pages (`docs/probes/`); README,
    "Status" says that 0.3.0 is released and records what was run with its dates, and CONTRACT.md names the probe

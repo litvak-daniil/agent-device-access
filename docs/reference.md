@@ -60,7 +60,7 @@ encrypted to their recipient (CONTRACT.md, "Parties and keys").
 
 Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
 [--relays ..] [--wait 10m]` (makes the owner key when there is none; the download URL defaults to
-`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-linux-<arch>`;
+`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-linux-<arch>`;
 without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only); `enroll <device>` (finish an `add`
 that stopped waiting);
 `pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices`.
@@ -165,7 +165,7 @@ the old `/usr/local/bin/device-access-node`); a cloud sender uses one `DEVICE_AC
 
 ## Status
 
-Pre-1.0: version 0.3.0, released on 2026-12-01 as the GitHub release `v0.3.0` ([`release.md`](release.md),
+Pre-1.0: version 0.4.0, released on 2026-12-01 as the GitHub release `v0.4.0` ([`release.md`](release.md),
 [`CHANGELOG.md`](../CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](../CONTRACT.md)). There has been no
 outside security audit ([`SECURITY.md`](../SECURITY.md), "Not covered"). What it has run on (the transcripts are not
 published, "Layout" 4):
@@ -177,8 +177,12 @@ published, "Layout" 4):
    start with two users (CONTRIBUTING.md, "Tests", `-m flow`, `-m live` and `-m quickstart`).
 3. The issuer: `tests/flow/test_issuer.py` (I1-I7) on the same VM against a Supabase test project, two runs on
    2026-11-28, both passing.
-4. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
+4. On 2026-12-01, on this tree: the Go suite with `-race` on macOS; on the Lima VM (aarch64 Ubuntu with systemd) as
+   the device, the flow F1-F10 with local fakes and the README's Quick start (`-m flow`, `-m quickstart`), and the
+   flow against the public gateways and relays under a TCP 443-only firewall, one run, all criteria passing
+   (`-m live`).
+5. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
    CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
-5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
+6. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
    from the GitHub release's binary on a device (no recorded run: the VM tests serve the binary built from this tree
    from a file server of their own, `DownloadServer` in `tests/flow/vm.py`).

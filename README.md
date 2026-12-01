@@ -13,7 +13,7 @@ The owner's Mac (Apple silicon) adds `jetson-1`, a Linux device with systemd, `c
 1. Get the binary on the Mac; it is kept only if its sha256 matches the one the release publishes
    ([`docs/release.md`](docs/release.md) says what that check proves):
 
-       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-darwin-arm64
+       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-darwin-arm64
        curl -fsSLO "$u" -O "$u.sha256" && shasum -a 256 -c device-access-darwin-arm64.sha256 && mkdir -p bin && mv device-access-darwin-arm64 bin/device-access && chmod +x bin/device-access
 
    Or build it in a clone of this repository with Go 1.27 (an Intel Mac has no release binary):
@@ -33,10 +33,10 @@ The owner's Mac (Apple silicon) adds `jetson-1`, a Linux device with systemd, `c
    Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they do not check
    the download):
 
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-linux-arm64
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-linux-arm64
        chmod +x d && sudo ./d join K7QM-3XRA-9TPW
 
-   `add` ends with `jetson-1 is ready: node key <node key>, node v0.3.0, relays ...`. On the device, this prints one
+   `add` ends with `jetson-1 is ready: node key <node key>, node v0.4.0, relays ...`. On the device, this prints one
    `PASS` line each for the service, the node key, the direct port, the board record and the relays:
 
        sudo device-access check
@@ -72,7 +72,7 @@ agent's environment as `DEVICE_ACCESS_BUNDLE` (a cloud agent's secret, or `expor
 ```console
 $ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
 $ device-access info jetson-1
-{"hostname":"jetson-1","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.3.0"}
+{"hostname":"jetson-1","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.4.0"}
 $ device-access exec jetson-1 -- df -h /
 device-access: jetson-1 refused the order: kind not in token
 ```
@@ -111,9 +111,9 @@ adds a line saying from when it renews itself.
 ```console
 $ device-access status
 user claude (from DEVICE_ACCESS_BUNDLE); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
-jetson-1  online (record published 12m0s ago, node v0.3.0)
+jetson-1  online (record published 12m0s ago, node v0.4.0)
 $ bin/device-access devices
-jetson-1  node key <node key>  online (record published 12m0s ago, node v0.3.0)
+jetson-1  node key <node key>  online (record published 12m0s ago, node v0.4.0)
 ```
 
 ## Read more

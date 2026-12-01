@@ -365,7 +365,7 @@ the one `add` reads from `<download url>.sha256`):
 check and `sudo`; `printf` is a shell builtin, so the invite reaches join on stdin and stands in no process's
 arguments and in no sudo log (it stays in the shell's history). The download URL is `http(s)://<host>[:<port>][/<path>]`
 without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-linux-<arch>`
-(`<tag>` is `ReleaseTag`, `v0.3.0`; `--arch arm64`, the default, or `amd64`). A server that serves another file than
+(`<tag>` is `ReleaseTag`, `v0.4.0`; `--arch arm64`, the default, or `amd64`). A server that serves another file than
 the sha256 names fails the install before anything runs. The sha256 of `--sha256` is the owner's, of the release he
 built (docs/release.md); the one read from the release is the release's own (E29).
 
