@@ -23,6 +23,20 @@ and the third-party notices:
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-windows-arm64.exe ./cmd/device-access
     (cd dist && for f in device-access-linux-amd64 device-access-linux-arm64 device-access-linux-armv7 device-access-linux-armv6 device-access-darwin-arm64 device-access-darwin-amd64 device-access-windows-amd64.exe device-access-windows-arm64.exe; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
 
+## Which file
+
+Every binary plays every role. The newest release's are at
+`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>`, each with its `.sha256`:
+
+1. `device-access-darwin-arm64`: a Mac with Apple silicon.
+2. `device-access-darwin-amd64`: an Intel Mac.
+3. `device-access-windows-amd64.exe`: a Windows PC (x64).
+4. `device-access-windows-arm64.exe`: Windows on Arm.
+5. `device-access-linux-amd64`: Linux on x86-64.
+6. `device-access-linux-arm64`: 64-bit ARM Linux, such as a Jetson or a Raspberry Pi with a 64-bit OS.
+7. `device-access-linux-armv7`: a Raspberry Pi with a 32-bit OS.
+8. `device-access-linux-armv6`: a Raspberry Pi 1 or Zero (ARMv6).
+
 ## Checking a downloaded binary
 
 On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerShell's `-eq` ignores the case), and
@@ -30,8 +44,8 @@ On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerSh
 
 The release serves the seventeen files and the provenance bundle `device-access-v0.9.0.intoto.jsonl` as its assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/<file>`, and the newest release's at
-`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>` (the README's Download); GitHub
-answers these URLs with a 302 to its asset host, which `curl -L` and `add` follow. `add` names
+`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>` (the README's download
+lines); GitHub answers these URLs with a 302 to its asset host, which `curl -L` and `add` follow. `add` names
 `device-access-<os>-<arch>` of its own release there and reads each `.sha256` for the one line, which checks that
 sha256 on the device before anything runs. That sha256 is the one the release serves: it catches a download other
 than the file `add` was told about, not a release that is not your build; to pin your own build, give

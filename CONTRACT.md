@@ -457,9 +457,8 @@ The owner's (D1-D11), each with its reason:
    on rate-limit and ban. Reason: each relay failed in its own way in the probe (CDN 503, an IP ban, an event size
    limit); one was always enough.
 6. D6 Time from the gateways' Date headers. Reason: a 443-only firewall drops NTP; a Jetson has no RTC.
-7. D7 Our HTTP relay leaves the product; tests use local fakes; the binary comes from `--download-url` (since D11 its
-   default was the release on GitHub Pages, since E29 a versioned GitHub release asset). Reason: no server of ours;
-   the binaries are published apart from the source repository (it was private when this was decided).
+7. D7 Our HTTP relay leaves the product; tests use local fakes; the binary comes from `--download-url`, by default a
+   release asset of this repository (E29). Reason: no server of ours.
 8. D8 Cloud mode from the environment, one pass per agent. Reason: a cloud agent has no Keychain; its own narrow,
    short pass can be revoked alone. Since D10 the three variables are one, `DEVICE_ACCESS_BUNDLE`.
 9. D9 One Go binary for the three roles (owner `init`, `add`, `enroll`, `pass`, `revoke`, `devices`; user `use`,
