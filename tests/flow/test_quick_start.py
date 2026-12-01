@@ -23,7 +23,7 @@ run:
   Q5  the device's journal names both users; the README holds the one sentence for an agent; uninstall leaves nothing.
 
 Run (from the repository root): uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1
-Transcript: docs/probes/evidence-2026-11-20/v3-quick-start-run<N>.txt and .json
+Transcript: tests/flow/transcripts/<UTC date>/v3-quick-start-run<N>.txt and .json
 """
 
 import json
@@ -44,7 +44,6 @@ from tests.flow.build import DIST, REPO, build, sha256_of
 from tests.flow.transcript import VM, Transcript
 from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device
 
-EVIDENCE = REPO / "docs" / "probes" / "evidence-2026-11-20"
 README_URL = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-linux-arm64"
 README_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
@@ -76,7 +75,7 @@ def test_quick_start(request: pytest.FixtureRequest) -> None:
     env["DEVICE_ACCESS_RELAYS"] = ",".join(r.url for r in relays)
     if "GOPATH" in os.environ:
         env["GOPATH"] = os.environ["GOPATH"]
-    t = Transcript(EVIDENCE / f"v3-quick-start-run{run}", env, REPO / "bin" / "device-access")
+    t = Transcript.for_run(f"v3-quick-start-run{run}", env, REPO / "bin" / "device-access")
     download = DownloadServer()
     ports = [download.port] + [g.port for g in gateways] + [r.port for r in relays]
     tunnel = Tunnel(t, ports)

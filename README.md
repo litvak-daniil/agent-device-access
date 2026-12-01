@@ -281,8 +281,8 @@ the binary on the device is `/usr/local/bin/device-access` (a join or an uninsta
    sides.
 3. `contract/`, `internal/fakes/`: the contract suite and its fakes. `tests/flow/`: the VM tests (Python).
 4. `docs/design/supabase-issuer.md`: the issuer's design. The VM tests write their transcripts to
-   `docs/probes/evidence-*/`, which git ignores; those, the probe programs and the research notes are not published:
-   they carry local paths and network addresses.
+   `tests/flow/transcripts/<UTC date of the run>/`, which git ignores; those, the probe programs and the research notes
+   are not published: they carry local paths and network addresses.
 
 ## Status
 

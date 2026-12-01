@@ -24,6 +24,9 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 6. A relay that answers one event with OK more than once no longer stops the connection: the first OK counts and the
    rest are dropped. Before, the connection read nothing more and never ended, so the node did not reconnect to that
    relay and kept reporting it as up.
+7. The VM tests write their transcripts to `tests/flow/transcripts/<UTC date of the run>/`, which git ignores, and
+   create that directory themselves, so the quick start test no longer ends in FileNotFoundError on a fresh clone;
+   before, they wrote to `docs/probes/evidence-2026-11-20/` and `-11-28/` under fixed past dates.
 
 ## 0.3.0 (2026-12-01)
 

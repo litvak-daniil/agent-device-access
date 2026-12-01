@@ -46,7 +46,7 @@ Declared before the first run of v3 (2026-11-20), F1-F10 of the first flow adapt
       works (flow: also while a relay forges an answer to every order).
   F9  `sudo device-access uninstall --purge` exits 0 and leaves no unit, binary, env or state.
 
-Run (one command, from the repository root; transcripts docs/probes/evidence-2026-11-20/v3-<mode>-run<N>.*):
+Run (one command, from the repository root; transcripts tests/flow/transcripts/<UTC date>/v3-<mode>-run<N>.*):
   uv run pytest -m flow tests/flow/test_flow.py --flow-run 1
   uv run pytest -m live tests/flow/test_flow.py --flow-run 1
 """
@@ -74,12 +74,11 @@ from tests.conftest import delete_service
 from tests.fakes.board import signed_payload, z_encode
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.nostr_relay import FakeRelay
-from tests.flow.build import DIST, REPO, build, host_platform, sha256_of
+from tests.flow.build import DIST, build, host_platform, sha256_of
 from tests.flow.transcript import VM, Transcript
 from tests.flow.vm import DEVICE_ACCESS_PATHS, DownloadServer, Tunnel, purge_device, start_device, until
 
 DEVICE = "device-access-test"
-EVIDENCE = REPO / "docs" / "probes" / "evidence-2026-11-20"
 DIRECT = "127.0.0.1:7701"
 EXEC_FAILED = 255
 DEBUG_COMMAND = "uname -a; df -h /; journalctl -u device-access-node -n 5 --no-pager"
@@ -184,8 +183,7 @@ def run_flow(request: pytest.FixtureRequest, mode: Mode) -> None:
     cli = build(*host_platform(), f"v3-{mode}-run{run}")
     build("linux", "arm64", f"v3-{mode}-run{run}")
     fakes = Fakes([FakeGateway(), FakeGateway()], [FakeRelay(), FakeRelay()]) if mode is Mode.FLOW else None
-    EVIDENCE.mkdir(parents=True, exist_ok=True)
-    t = Transcript(EVIDENCE / f"v3-{mode}-run{run}", owner_environment(workdir, service, fakes), cli)
+    t = Transcript.for_run(f"v3-{mode}-run{run}", owner_environment(workdir, service, fakes), cli)
     download = DownloadServer()
     flow = Flow(t, mode, fakes, download, Tunnel(t, [download.port, *(fakes.ports() if fakes else [])]))
     t.note(f"v3 {mode} run {run}; Keychain service {service}; gateways {flow.gateways()}")
