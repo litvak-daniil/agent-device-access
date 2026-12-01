@@ -21,13 +21,14 @@ and many users can share one device) run orders; the **device** runs the node.
    makes one only when there is none: on a Mac that already holds an owner key, the new device joins that owner. For
    a separate owner, run its commands with a store and config dir of their own, such as
    `DEVICE_ACCESS_KEYCHAIN_SERVICE=<another name> XDG_CONFIG_HOME=<new dir>` ("Configuration, all explicit").
-2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`; a Mac
-   has `curl`, `shasum` and `sudo`); on Windows in PowerShell run as Administrator (Windows PowerShell 5.1 or
-   PowerShell 7; it checks with `Get-FileHash`). It downloads the release binary, checks its sha256 before anything
-   runs, and installs it as a service, the invite going in on stdin, never in the process list. To type by hand
-   instead, `add` also prints two short lines, with the code it drew in place of `K7QM-3XRA-9TPW`; they download the
-   binary of one arch (the first of the release for the OS: arm64, or amd64 on Windows; `--arch` another) and do not
-   check it. When `add` could not read every sha256, it prints only these and says why.
+2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`; a Mac has
+   `curl`, `shasum` and `sudo`); on Windows in PowerShell run as Administrator (Windows PowerShell 5.1 or PowerShell 7;
+   it checks with .NET's SHA-256, not `Get-FileHash`, which Windows PowerShell 5.1 cannot load when started from
+   PowerShell 7). It downloads the release binary, checks its sha256 before anything runs, and installs it as a service,
+   the invite going in on stdin, never in the process list. To type by hand instead, `add` also prints two short lines,
+   with the code it drew in place of `K7QM-3XRA-9TPW`; they download the binary of one arch (the first of the release
+   for the OS: arm64, or amd64 on Windows; `--arch` another) and do not check it. When `add` could not read every
+   sha256, it prints only these and says why.
 
    Then `check`, as root or Administrator, says whether it works (the service, the node key, the direct port, the
    board record, the relays), and the service manager shows the service (next section).

@@ -16,8 +16,12 @@ import (
 const testReleaseSHA = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 
 // TestMain keeps the package's tests off the network: a test that serves no release of its own gets a refused fetch
-// of the checksum, never an answer of github.com.
+// of the checksum, never an answer of github.com. With fakeJoinEnv set, the test binary plays the device's
+// device-access that the one line downloads and runs (lines_windows_test.go).
 func TestMain(m *testing.M) {
+	if out := os.Getenv(fakeJoinEnv); out != "" {
+		os.Exit(fakeJoin(out))
+	}
 	checksumTransport = offline{}
 	os.Exit(m.Run())
 }

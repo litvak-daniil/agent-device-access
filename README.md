@@ -48,7 +48,7 @@ The owner's Mac adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`.
 
    A Mac or a Windows PC is added the same way: `add lab-mac --os macos` prints the line for Terminal (it checks with
    `shasum` and installs a launchd daemon), `add lab-pc --os windows` the line for PowerShell run as Administrator (it
-   checks with `Get-FileHash` and installs a Windows service).
+   checks with .NET's SHA-256 and installs a Windows service).
 
    `add` ends with `jetson-1 is ready: node key <node key>, node v0.6.0, relays ...`. On the device, this prints one
    `PASS` line each for the service, the node key, the direct port, the board record and the relays (on Windows, as

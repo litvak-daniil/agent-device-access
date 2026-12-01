@@ -26,10 +26,12 @@ import argparse
 import base64
 import functools
 import hashlib
+import html
 import http.server
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -41,6 +43,7 @@ LOG = logging.getLogger("device-smoke")
 ADD_WAIT = "10m"
 ADD_EXIT_S = 12 * 60
 CHECK_TRIES, CHECK_EVERY_S = 10, 20
+GONE_TRIES = 10
 COMMAND_TIMEOUT_S = 300
 
 
@@ -122,12 +125,25 @@ def serve_binary(binary: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
     return server, f"http://127.0.0.1:{server.server_port}/{binary.name}"
 
 
+CLIXML_ERROR = re.compile(r'<S S="Error">(.*?)</S>', re.DOTALL)
+CLIXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
+
+
+def readable(output: str) -> str:
+    """Windows PowerShell's output as text: started with -EncodedCommand and its stderr a pipe, it writes errors as
+    CLIXML, `#< CLIXML` and XML with each line in an <S S="Error"> element and line ends as _x000D__x000A_."""
+    if not output.startswith("#< CLIXML"):
+        return output
+    lines = (html.unescape(line) for line in CLIXML_ERROR.findall(output))
+    return "".join(CLIXML_ESCAPE.sub(lambda m: chr(int(m[1], 16)), line) for line in lines)
+
+
 def run(command: list[str], env: dict[str, str], shown: str = "") -> subprocess.CompletedProcess[str]:
     """The command (or what shown says of it, for the one line, which holds the invite), its exit code and output in
     the log; the bundle and the invite stay out of it."""
     LOG.info("$ %s", shown or " ".join(command))
     done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=False)
-    LOG.info("exit %d\n%s%s", done.returncode, done.stdout, done.stderr)
+    LOG.info("exit %d\n%s%s", done.returncode, readable(done.stdout), readable(done.stderr))
     return done
 
 
@@ -205,7 +221,12 @@ def use_the_device(cli: list[str], device: Device, env: dict[str, str]) -> None:
 def uninstall(device: Device, env: dict[str, str]) -> None:
     """S5."""
     removed = run([*device.elevate, str(device.installed), "uninstall", "--purge"], env)
-    known = run(device.service_known, env)
+    # Windows' service manager deletes a service once the last handle to it is closed, which may come a moment later.
+    for _ in range(GONE_TRIES):
+        known = run(device.service_known, env)
+        if known.returncode != 0:
+            break
+        time.sleep(1)
     left = [str(path) for path in device.paths if path.exists()]
     detail = f"uninstall exited {removed.returncode}; service known: {known.returncode == 0}; left {left}"
     expect(removed.returncode == 0 and known.returncode != 0 and not left, "S5", detail)
@@ -213,7 +234,9 @@ def uninstall(device: Device, env: dict[str, str]) -> None:
 
 def smoke(device: Device, binary: Path) -> None:
     config = Path(tempfile.mkdtemp(prefix="device-access-smoke-"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith("DEVICE_ACCESS_")}
+    # PSModulePath goes too: the step's shell on Windows is PowerShell 7, and Windows PowerShell 5.1 started with 7's
+    # PSModulePath cannot load its own modules; without the variable 5.1 sets its own, as when a person opens it.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DEVICE_ACCESS_") and k.upper() != "PSMODULEPATH"}
     env |= {"DEVICE_ACCESS_STORE": "file", "XDG_CONFIG_HOME": str(config)}
     server, url = serve_binary(binary)
     cli = [str(binary)]

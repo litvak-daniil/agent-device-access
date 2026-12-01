@@ -5,7 +5,7 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 ## Unreleased
 
 1. A device can now be a Mac or a Windows PC as well as Linux: `device-access add <name> --os macos|windows` prints
-   one line to paste (sh with shasum on macOS, PowerShell with Get-FileHash on Windows) that picks the release binary
+   one line to paste (sh with shasum on macOS, PowerShell with .NET's SHA-256 on Windows) that picks the release binary
    for the device's arch itself and checks its sha256, and `join` installs the node as a launchd daemon or a Windows
    service (SYSTEM) with `check` and `uninstall` on all three; on Linux the one line now picks among amd64, arm64,
    armv7 and armv6 too, and `--sha256` needs `--arch` or `--download-url`. `run` takes `--env-file`. The workflow

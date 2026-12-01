@@ -2,8 +2,10 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -67,7 +69,7 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 	tail := `f=$(mktemp) && curl -fsSLo "$f" "$u" && echo "$s  $f" | %s -c - && chmod +x "$f" && printf '%%s\n' 'eyJ2IjozfQ.c2ln' | sudo "$f" join - && rm -f "$f"`
 	powershell := `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; %s; ` +
 		`$f=Join-Path $env:TEMP "device-access-$([guid]::NewGuid()).exe"; Invoke-WebRequest -UseBasicParsing $u -OutFile $f; ` +
-		`if((Get-FileHash $f -Algorithm SHA256).Hash -ne $s){Remove-Item $f; throw "device-access: the download of $u does not match its sha256"}; 'eyJ2IjozfQ.c2ln' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`
+		`if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($f))) -replace '-') -ne $s){Remove-Item $f; throw "device-access: the download of $u does not match its sha256"}; 'eyJ2IjozfQ.c2ln' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`
 	for _, c := range []struct {
 		os        string
 		downloads []download
@@ -237,4 +239,19 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 			t.Errorf("add %v: exit %d %q %s", c.args, code, stdout, stderr)
 		}
 	}
+}
+
+// fakeJoinEnv names the file where the test binary, run as the device's binary by the one line, writes its arguments
+// and its stdin; fakeJoin is that run.
+const fakeJoinEnv = "DEVICE_ACCESS_TEST_FAKE_JOIN"
+
+func fakeJoin(out string) int {
+	stdin, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return 3
+	}
+	if err := os.WriteFile(out, append([]byte(strings.Join(os.Args[1:], " ")+"\n"), stdin...), 0o600); err != nil {
+		return 4
+	}
+	return 0
 }
