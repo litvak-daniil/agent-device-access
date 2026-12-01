@@ -186,6 +186,8 @@ def sha256_of(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# The short code in a short line: it opens the invite until the device joined, so it stays out of the log.
+SHORT_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\b")
 CLIXML_ERROR = re.compile(r'<S S="Error">(.*?)</S>', re.DOTALL)
 CLIXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 
@@ -243,7 +245,7 @@ def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dic
     try:
         assert adding.stdout is not None
         lines = [adding.stdout.readline().rstrip("\n") for _ in range(3)]
-        short = [line.split(" join ")[0] for line in lines[1:]]
+        short = [SHORT_CODE.sub("<code>", line) for line in lines[1:]]
         expect(all(lines), "S1", f"{len(lines[0])} characters of the one line; the short lines start {short}")
         joined = run(one_line_command(device, lines[0]), env, shown=f"{one_line_command(device, '')[0]} <the one line>")
         if joined.returncode != 0:

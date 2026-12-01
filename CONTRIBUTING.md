@@ -191,14 +191,14 @@ Owner, local mode:
 5. `devices`: Go `contract/cli_test.go:235`; smoke S10, S13; VM F2.
 6. `revoke`: Go `contract/cli_test.go:475` (a fake device, seconds), [`cli/import_test.go:77`](cli/import_test.go); smoke
    S12 (a real device refuses the pass within 6 minutes, the documented 5 and a minute of the gateways); VM F8, I6.
-7. `remove`: Go gap for the local mode (`cli/lab_test.go:329` is the issuer mode); smoke S13 and
+7. `remove`: Go gap for the local mode (`cli/member_flow_test.go:329` is the issuer mode); smoke S13 and
    `tests/smoke/test_device_smoke.py` (the device keeps running, a pass granted before still works).
 
 Owner and member, issuer mode (`member`, `link`, `approve`, `import`, and `add`, `pass`, `revoke`, `remove`
 through the issuer):
 
-8. Go against a fake issuer: [`cli/lab_test.go:245`](cli/lab_test.go) (`member`), `:59` (`link`),
-   [`cli/issuer_test.go:909`](cli/issuer_test.go) (`approve`), `cli/import_test.go:22` (`import`), `cli/lab_test.go:329`
+8. Go against a fake issuer: [`cli/member_flow_test.go:245`](cli/member_flow_test.go) (`member`), `:59` (`link`),
+   [`cli/issuer_test.go:909`](cli/issuer_test.go) (`approve`), `cli/import_test.go:22` (`import`), `cli/member_flow_test.go:329`
    (`remove`). Against a real Supabase: VM I1-I9 only, so on Linux only. Smoke: none, see "Not covered".
 
 User:

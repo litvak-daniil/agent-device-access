@@ -156,7 +156,7 @@ def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
                               stderr=subprocess.PIPE, text=True)  # fmt: skip
     assert adding.stdout is not None
     printed = [adding.stdout.readline().strip(), adding.stdout.readline().strip()]
-    code = re.search(r" join (\S+)", printed[1])
+    code = re.search(r" printf %s (\S+) ", printed[1])
     gateways = " --gateways " + t.env["DEVICE_ACCESS_GATEWAYS"]
     documented = lines_starting(lines, *DEVICE_LINES)
     expected = [

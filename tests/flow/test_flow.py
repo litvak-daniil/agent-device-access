@@ -20,7 +20,8 @@ own, deleted at the end; known_devices and the board timestamps in a config dir 
 
 Declared before the first run of v3 (2026-11-20), F1-F10 of the first flow adapted; changed for the one binary
 (2026-11-20) and for the short code (2026-11-20, D11) before their first runs:
-  F1  `device-access add` prints two short lines (`curl -fLo d <url>`, `chmod +x d && sudo ./d join <code> ...`);
+  F1  `device-access add` prints two short lines (`curl -fLo d <url>`,
+      `chmod +x d && printf %s <code> | sudo ./d join ...`);
       typed in the VM's shell in the home directory, both exit 0; `d` is the binary of dist; join read the invite under
       the code, printed its node key and "enrollment record published" with a 2xx; the unit is active and enabled.
   F2  `add` says the device is ready with the key join printed; `device-access devices` shows it online;
@@ -258,7 +259,8 @@ def f1_f2(flow: Flow) -> None:
     joined = re.search(r"node key (\S+);", installed.stdout)
     enrolled = re.search(r"enrollment record published: (.*); the owner's add, while it waits", installed.stdout)
     is_dist = sha256 in t.device("sha256sum ~/d").stdout
-    ok = lines[0] == f"curl -fLo d {url}" and lines[1].startswith("chmod +x d && sudo ./d join ")
+    ok = lines[0] == f"curl -fLo d {url}"
+    ok = ok and lines[1].startswith("chmod +x d && printf %s ") and " | sudo ./d join" in lines[1]
     ok = ok and downloaded.returncode == 0 and installed.returncode == 0 and is_dist and unit == ["active", "enabled"]
     ok = ok and "read the invite under the code" in installed.stdout and joined is not None
     ok = ok and enrolled is not None and re.search(r": 2\d\d", enrolled[1]) is not None
