@@ -139,7 +139,7 @@ func use(store Store, text string, out *output) error {
 
 // keep stores the user's key and pass and makes the user the default one: for `use` and for `request`.
 func keep(store Store, id identity, out *output) error {
-	if err := store.Write(senderAccount(id.name), wire.B64(id.key.Seed())+":"+id.pass); err != nil {
+	if err := storePass(store, id); err != nil {
 		return err
 	}
 	if err := store.Write(defaultSenderAccount, id.name); err != nil {
@@ -147,6 +147,11 @@ func keep(store Store, id identity, out *output) error {
 	}
 	out.say("stored the pass of %s in %s; it is the default user now: device-access status", id.name, store.Where())
 	return nil
+}
+
+// storePass writes the user's item sender:<name>, `<seed>:<pass>`.
+func storePass(store Store, id identity) error {
+	return store.Write(senderAccount(id.name), wire.B64(id.key.Seed())+":"+id.pass)
 }
 
 // status says who I am, what my pass allows, and whether each device in it is online.
@@ -162,6 +167,13 @@ func status(store Store, b *board, name string, out *output) error {
 	}
 	out.print(fmt.Sprintf("user %s (from %s); pass %s expires %s (%s); kinds %s",
 		id.name, id.source, id.token.Jti, passExpiry(id.token.Exp), left, strings.Join(id.token.Kinds, ",")))
+	renewalLine, err := renewalStatus(store, id)
+	if err != nil {
+		return err
+	}
+	if renewalLine != "" {
+		out.print(renewalLine)
+	}
 	for _, host := range id.token.Hosts {
 		out.print(fmt.Sprintf("%s  %s", host.Name, deviceState(b, host.Key)))
 	}
@@ -198,9 +210,14 @@ func deviceState(b *board, nodeKey string) string {
 	return fmt.Sprintf("%s (record published %v ago, node %s)", state, age, record.NodeVersion)
 }
 
-// ask sends one order to one device: its key from the pass, its record from the board, then the channel.
-func ask(store Store, b *board, name, device, kind string, args map[string]any, patience time.Duration) (wire.Answer, error) {
+// ask sends one order to one device: the pass, renewed first when it is due (renewIfDue), the device's key from it,
+// its record from the board, then the channel.
+func ask(store Store, b *board, iss *issuer, name, device, kind string, args map[string]any, patience time.Duration, out *output) (wire.Answer, error) {
 	id, err := loadIdentity(store, name)
+	if err != nil {
+		return wire.Answer{}, err
+	}
+	id, err = renewIfDue(store, iss, id, out)
 	if err != nil {
 		return wire.Answer{}, err
 	}

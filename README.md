@@ -113,6 +113,25 @@ project (free plan, nothing to run), which grants passes by the owner's rules
    back, and a device refuses the pass within 5 min (`tests/flow/test_issuer.py` measured 234.79 s). One owner record
    lists at most 24 unexpired revoked passes; users' revocations stop at 16, so 8 stay for the owner.
 
+A pass that `request` got renews itself. `request` keeps what it asked for next to the pass, in the store item
+`renewal:<name>` (b64 of JSON: `jti`, `sender_key`, `devices`, `kinds`, `days`, `agent`, `granted`, the time the
+pass came, and `failed_at`, `failure`, `off` about its renewal; no secret), which applies to whatever pass of that
+sender key `sender:<name>` holds. When `info` or `exec` finds less than half of the pass's life left (12 hours into a
+one-day pass) or none, it first sends the same request again, on the same key, through the stored session, keeps the
+new pass, sends the order with it and says so on stderr:
+`device-access: renewed the pass of <name> through the issuer; the new pass <jti> is valid until <time>`. The old pass
+is not revoked and stays valid until it runs out, so an agent holds up to two live passes of the 8 a user may hold.
+When the renewal fails (the issuer is down or paused, the session is gone, the cap is reached), a pass that is still
+valid is used as it is, one stderr line says what failed, and no command asks the issuer for that pass again within the
+hour; a pass that has run out stops the command with the failure and the commands that fix it, `login` and the same
+`request`. A renewal that comes back waiting for the owner's approval (the rule no longer covers it, or the pass came
+from an approval) turns renewal off for that pass, because the issuer keeps one pending request per user and a new one
+replaces the old: every `info` and `exec` then says to ask the owner to approve it and to run the same `request`, which
+turns renewal on again. `status` says from when the pass renews itself, or why it does not. Commands run at once renew
+once: each takes the lock `renewal.lock` in the config dir (as `request` does to store a pass) and looks again; one
+that waits more than 5 s goes on with its valid pass. A bundle (`use`, `DEVICE_ACCESS_BUNDLE`) never renews itself:
+its key is not the one `request` made.
+
 When the project is paused (free plan, a week without calls) or down, passes already issued keep working; new passes
 and revocations wait until it is up. Keep passes short.
 
@@ -146,8 +165,8 @@ code's record is read through the gateways compiled into the binary, or `--gatew
 owner's gateways are others), `check`, `run`, `uninstall [--purge]`, `version`.
 
 `exec` prints the output and exits with the device's exit code; 255 means device-access itself failed, or the device
-refused or cut the order (the reason is on stderr). `status` says who you are, when your pass expires, its devices
-and kinds, and whether each device is online (its record on the board is younger than 70 minutes; a node writes it
+refused or cut the order (the reason is on stderr). `status` says who you are, when your pass expires, when a pass
+from `request` renews itself, its devices and kinds, and whether each device is online (its record on the board is younger than 70 minutes; a node writes it
 at start and every hour).
 
 ## Cloud mode and agents
@@ -165,10 +184,11 @@ can be revoked alone.
 2. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain, service `DEVICE_ACCESS_KEYCHAIN_SERVICE`, default
    `device-access`) or `file` (0600 files in `$XDG_CONFIG_HOME/device-access/secrets/`); unset: the Keychain on macOS,
    files elsewhere. Values reach `security` on stdin, never in a process argument.
-3. `XDG_CONFIG_HOME` (default `~/.config`): `device-access/known_devices` (the owner's enrolled devices) and
+3. `XDG_CONFIG_HOME` (default `~/.config`): `device-access/known_devices` (the owner's enrolled devices),
    `device-access/board-timestamps.json` (the highest timestamp verified per key: an older board record is never
-   taken). `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file (as in 16b7710);
-   `board-timestamps.json` then sits next to it.
+   taken) and `device-access/renewal.lock` (held while a command renews a pass, "Passes from an issuer").
+   `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file (as in 16b7710); `board-timestamps.json` then sits
+   next to it.
 4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.

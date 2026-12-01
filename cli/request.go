@@ -34,9 +34,15 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 	if err != nil {
 		return err
 	}
-	status, answer, err := iss.requestPass(passRequest{
-		SenderKey: wire.B64(key.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Agent: agent,
-	})
+	// The renewal lock before the issuer is asked (cli/renewal.go): the pass and its item are then written while no
+	// renewal writes either, and a lock that cannot be taken costs no pass.
+	unlock, err := lockRenewal(runOutLockPatience)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	asked := passRequest{SenderKey: wire.B64(key.Public().(ed25519.PublicKey)), Devices: devices, Kinds: kinds, Days: days, Agent: agent}
+	status, answer, err := iss.requestPass(asked)
 	if err != nil {
 		return err
 	}
@@ -48,6 +54,11 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 	}
 	id, err := issuedIdentity(key, answer)
 	if err != nil {
+		return err
+	}
+	// The item first: a pass is never stored without the request that renews it. A pass granted after the owner's
+	// approval gets it too: the answer does not say how the issuer granted it.
+	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked)); err != nil {
 		return err
 	}
 	if err := keep(store, id, out); err != nil {

@@ -157,6 +157,11 @@ type fakeIssuer struct {
 	imports    []contractImport
 
 	noExpiresAt bool // the token answers lack expires_at (they still carry expires_in)
+
+	issuedAgo  time.Duration // a user's pass is signed as if granted this long ago: its exp is that much nearer
+	renamedSub string        // when set, the rule's sub in a user's pass instead of "anna" (the owner renamed the rule)
+	passStatus int           // when not 0, what POST /pass answers, with the platform's {"message"}
+	duringPass func()        // when set, runs as a user's pass is granted, before the answer: another command meanwhile
 }
 
 // newIssuerTest makes a machine of the test's own (a file store and the config in a temp dir, a fake gateway) in
@@ -438,12 +443,19 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.passes = append(f.passes, body)
+	if f.passStatus != 0 {
+		reply(w, f.passStatus, map[string]any{"message": "the function is not available"})
+		return
+	}
 	var sub string
 	switch {
 	case body.Sub != nil && f.tamper != "escapes":
 		sub = *body.Sub
 	case body.Sub == nil && (f.grantAtOnce || f.useApproval(body)):
 		sub = "anna"
+		if f.renamedSub != "" {
+			sub = f.renamedSub
+		}
 		if body.Agent != nil {
 			sub += "_" + *body.Agent
 		}
@@ -458,7 +470,7 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := wire.Token{V: wire.Version, Typ: "token", Sub: sub, SenderKey: body.SenderKey, Kinds: body.Kinds,
-		Exp: float64(time.Now().Add(time.Duration(body.Days) * day).Unix())}
+		Exp: float64(time.Now().Add(time.Duration(body.Days)*day - f.issuedAgo).Unix())}
 	for _, device := range body.Devices {
 		key, ok := f.devices[device]
 		if !ok {
@@ -482,6 +494,9 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	blob, err := wire.Sign(f.owner, token)
 	if err != nil {
 		f.t.Error(err)
+	}
+	if f.duringPass != nil && body.Sub == nil {
+		f.duringPass()
 	}
 	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub})
 }

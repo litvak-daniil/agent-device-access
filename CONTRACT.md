@@ -404,7 +404,9 @@ temp file, fsynced, renamed, and the directory fsynced.
    `DEVICE_ACCESS_SENDER` must then name the same user or none); else from the store's item `sender:<name>`
    (`<seed>:<token>`), the name being `--sender`, `DEVICE_ACCESS_SENDER`, or the default `use` kept. The token's `sub`
    must be the user's name, a name of the Encoding's alphabet, and its `sender_key` the seed's public key, and the
-   token must be one signed blob, else it fails loud before anything is sent or stored.
+   token must be one signed blob, else it fails loud before anything is sent or stored. A pass that the CLI got from
+   the issuer with `request` renews itself (README, "Passes from an issuer"): the new pass replaces this item in the
+   same format, and the request is kept in the item `renewal:<name>`, which a CLI that does not know it never reads.
 3. A sender takes an answer only when it is signed by the node key from the token and its `order_id` and `host` are the
    ones of the order sent. An answer with `sender` null (checks 0–1) is not a refusal it can rely on: the node does not
    remember it, so an unaltered copy delivered later would still run; the CLI reports it as an error naming both

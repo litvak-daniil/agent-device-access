@@ -57,7 +57,8 @@ user (a Claude, a Codex, a person):
   request <device>,.. [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: ask for a pass for this machine's own key (one per
                                         agent name); a pass comes back and becomes the default user, or the
-                                        request waits until the owner approves it: then run it again
+                                        request waits until the owner approves it: then run it again. info
+                                        and exec send the same request again once half the pass's life is gone
 issuer mode (DEVICE_ACCESS_ISSUER unset is the local mode, the owner key on this machine):
   DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co; the issuer holds the owner
                                         key: init refuses, and add, enroll, pass and revoke go through it
@@ -177,9 +178,9 @@ func dispatch(command string, args []string, out *output) (int, error) {
 		}
 		return 0, status(store, b, *sender, out)
 	case "info":
-		return runInfo(store, b, args, out)
+		return runInfo(store, b, iss, args, out)
 	case "exec":
-		return runExec(store, b, args, out)
+		return runExec(store, b, iss, args, out)
 	case "login":
 		return 0, runLogin(iss, args, out)
 	case "mfa":
@@ -339,14 +340,14 @@ Revoke it with: device-access revoke %[6]s`,
 	return nil
 }
 
-func runInfo(store Store, b *board, args []string, out *output) (int, error) {
+func runInfo(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 {
 		return 0, errUsage
 	}
-	answer, err := ask(store, b, *sender, device, "info", map[string]any{}, infoPatience)
+	answer, err := ask(store, b, iss, *sender, device, "info", map[string]any{}, infoPatience, out)
 	if err != nil {
 		return 0, err
 	}
@@ -357,7 +358,7 @@ func runInfo(store Store, b *board, args []string, out *output) (int, error) {
 	return 0, nil
 }
 
-func runExec(store Store, b *board, args []string, out *output) (int, error) {
+func runExec(store Store, b *board, iss *issuer, args []string, out *output) (int, error) {
 	flags := flag.NewFlagSet("exec", flag.ContinueOnError)
 	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
 	timeout := flags.Int("timeout-s", 60, "")
@@ -367,7 +368,7 @@ func runExec(store Store, b *board, args []string, out *output) (int, error) {
 	}
 	command := strings.Join(words, " ") // as ssh does
 	patience := time.Duration(*timeout)*time.Second + execPatienceExtra
-	answer, err := ask(store, b, *sender, device, "exec", map[string]any{"cmd": command, "timeout_s": *timeout}, patience)
+	answer, err := ask(store, b, iss, *sender, device, "exec", map[string]any{"cmd": command, "timeout_s": *timeout}, patience, out)
 	if err != nil {
 		return 0, err
 	}

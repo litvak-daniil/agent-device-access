@@ -26,6 +26,11 @@ const (
 func senderAccount(name string) string   { return "sender:" + name }   // `<seed>:<pass>`
 func inviteAccount(device string) string { return "invite:" + device } // `<invite public key>:<exp>`
 
+// renewalAccount: b64 of JSON {"jti","sender_key","devices","kinds","days","agent","granted","failed_at","failure",
+// "off"}, next to sender:<name> when `request` got that pass from the issuer: the request to send again and how its
+// renewal went (cli/renewal.go). It holds no secret.
+func renewalAccount(name string) string { return "renewal:" + name }
+
 // requestKeyAccount: the user's own Ed25519 seed (b64) that `request` made, one per agent name ("" is no agent).
 func requestKeyAccount(agent string) string {
 	if agent == "" {
