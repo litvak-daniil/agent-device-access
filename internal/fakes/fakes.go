@@ -182,6 +182,7 @@ const (
 	Forge                 // forward, and answer every order with an answer event signed by the relay's own key
 	RateLimited           // refuse every event with NIP-01's "rate-limited:" prefix
 	Silent                // forward every event, never answer OK (an overloaded or hostile relay)
+	RepeatOK              // answer every event with the same OK three times (a broken or hostile relay)
 )
 
 // Relay forwards each event to the open subscriptions whose filter matches (kinds, #p, #e) and stores nothing, as
@@ -329,7 +330,14 @@ func (r *Relay) event(from *websocket.Conn, e nostr.Event, size int) {
 		r.send(from, []any{"OK", e.ID, false, "rate-limited: you are noting too much"})
 		return
 	}
-	if mode != Silent {
+	answers := 1
+	switch mode {
+	case Silent:
+		answers = 0
+	case RepeatOK:
+		answers = 3
+	}
+	for range answers {
 		r.send(from, []any{"OK", e.ID, true, ""})
 	}
 	r.mu.Lock()

@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
 
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
 	"github.com/litvak-daniil/agent-device-access/nostr"
@@ -59,6 +62,49 @@ func TestARelayThatAnswersPingsStaysConnected(t *testing.T) {
 	case <-conn.Done():
 		t.Fatalf("ended: %v", conn.Err())
 	case <-time.After(2*nostr.PingEvery + nostr.PingTimeout):
+	}
+}
+
+// A relay that answers one event with OK three times, as a broken or hostile relay may, does not stop the
+// connection. Publish takes the first OK and the channel it waits on holds the second; a third OK that the read loop
+// routes to that channel before Publish's deferred delete has nowhere to go. A blocking send there stopped the read
+// loop for good: the connection read nothing more and never ended, so the node never reconnected.
+func TestRepeatedOKsDoNotStopTheConnection(t *testing.T) {
+	// With one P, the Publish goroutine that the first OK wakes runs only once the read loop blocks, so the read loop
+	// routes all three OKs before Publish deletes its waiter: the order in which a blocking send wedges the loop.
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	relay := fakes.NewRelay()
+	defer relay.Stop()
+	relay.Set(func(r *fakes.Relay) { r.Mode = fakes.RepeatOK })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := nostr.Dial(ctx, relay.URL(), nostr.Handlers{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	key, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 { // each publish after the first gets its OK only if the read loop still reads
+		e := nostr.Event{CreatedAt: int64(i), Kind: 1}
+		if err := e.Sign(key); err != nil {
+			t.Fatal(err)
+		}
+		publishCtx, cancelPublish := context.WithTimeout(context.Background(), 5*time.Second)
+		ok, err := conn.Publish(publishCtx, e)
+		cancelPublish()
+		if err != nil || !ok.Accepted {
+			t.Fatalf("publish %d: %v %+v; the connection stopped reading after the repeated OKs", i, err, ok)
+		}
+	}
+	relay.Stop()
+	select {
+	case <-conn.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection did not notice that the relay closed it")
 	}
 }
 

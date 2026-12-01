@@ -21,6 +21,9 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    start again.
 5. The command line writes its files (the file store's items, `board-timestamps.json`) the way the node does: temp
    file, fsync, rename, fsync of the directory. A write that fails leaves no `.tmp` behind.
+6. A relay that answers one event with OK more than once no longer stops the connection: the first OK counts and the
+   rest are dropped. Before, the connection read nothing more and never ended, so the node did not reconnect to that
+   relay and kept reporting it as up.
 
 ## 0.3.0 (2026-12-01)
 

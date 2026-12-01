@@ -218,7 +218,10 @@ func (c *Conn) handle(data []byte) {
 		wait := c.okWait[text(1)]
 		c.mu.Unlock()
 		if wait != nil {
-			wait <- OK{Accepted: accepted, Message: text(3)}
+			select {
+			case wait <- OK{Accepted: accepted, Message: text(3)}:
+			default: // the relay repeated its OK for this id; the first one stands
+			}
 		}
 	case "EOSE", "CLOSED":
 		sub := text(1)
