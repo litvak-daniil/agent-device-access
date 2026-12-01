@@ -79,7 +79,7 @@ func TestAnswerEventsSplitAndJoin(t *testing.T) {
 }
 
 func TestChunkRefusesABadTag(t *testing.T) {
-	for _, tag := range [][]string{{"chunk", "0"}, {"chunk", "x", "2"}, {"chunk", "2", "2"}, {"chunk", "-1", "2"}, {"chunk", "0", "65"}} {
+	for _, tag := range [][]string{{"chunk"}, {"chunk", "0"}, {"chunk", "x", "2"}, {"chunk", "2", "2"}, {"chunk", "-1", "2"}, {"chunk", "0", "65"}} {
 		if _, _, ok := Chunk(Event{Tags: [][]string{tag}}); ok {
 			t.Fatalf("%v taken", tag)
 		}

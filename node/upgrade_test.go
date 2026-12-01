@@ -92,3 +92,31 @@ func TestFileTailIsTheLastLines(t *testing.T) {
 		t.Fatalf("a missing file %q", got)
 	}
 }
+
+// TestAnUpgradeInsideTheNodesUnitIsRefused: systemd ends every process in a stopped unit's cgroup, so a foreground
+// supervisor in the node's own unit would end with the service it stops. /proc/self/cgroup names the unit, on
+// cgroup v2 and v1.
+func TestAnUpgradeInsideTheNodesUnitIsRefused(t *testing.T) {
+	const unit = "device-access-node.service"
+	inside := []string{
+		"0::/system.slice/" + unit + "\n",
+		"0::/system.slice/" + unit + "/sub\n",
+		"12:cpu:/system.slice/" + unit + "\n1:name=systemd:/system.slice/" + unit + "\n",
+	}
+	outside := []string{
+		"0::/user.slice/user-1000.slice/session-3.scope\n",
+		"0::/system.slice/device-access-upgrade.service\n",
+		"0::/system.slice/not-" + unit + "\n",
+		"",
+	}
+	for _, text := range inside {
+		if !inUnit(text, unit) {
+			t.Errorf("%q is inside the unit", text)
+		}
+	}
+	for _, text := range outside {
+		if inUnit(text, unit) {
+			t.Errorf("%q is outside the unit", text)
+		}
+	}
+}

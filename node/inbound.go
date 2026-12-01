@@ -75,8 +75,10 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.drops.drop(relay, err.Error())
 		return
 	}
-	peeked, _ := wire.PeekOrder(msg.Order) // unverified: only to recognize a copy of an order still in flight
-	if peeked.ID != "" && !in.markInFlight(peeked.ID) {
+	// Unverified: only to recognize a copy of an order still in flight. An order without a valid id goes on to the
+	// node, which refuses it (check 0); it is not tracked.
+	peeked, valid := wire.PeekOrder(msg.Order)
+	if valid && !in.markInFlight(peeked.ID) {
 		in.drops.drop(relay, "a copy of an order still queued or running")
 		return
 	}

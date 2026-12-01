@@ -67,10 +67,6 @@ func requireAdmin() error {
 	return nil
 }
 
-// beforeBinaryCopy has nothing to do: the copy is renamed over the binary the job runs, and the restart runs the new
-// one.
-func beforeBinaryCopy() error { return nil }
-
 // startService writes the plist and loads it again: bootout of the job loaded before, so that launchd reads the new
 // plist, then bootstrap, which starts it. enable undoes a disable (launchctl disable, or Login Items in System
 // Settings), which would make bootstrap fail.
@@ -97,9 +93,11 @@ func restartService() error {
 // AbandonProcessGroup), which is why an upgrade started through exec runs in a session of its own (detachUpgrade).
 func stopService() error { return unload() }
 
+// serviceInstalled: a plist that cannot be examined counts as installed, so that the step that needs it fails with
+// the reason.
 func serviceInstalled() bool {
-	_, err := os.Stat(plistFile)
-	return err == nil
+	found, err := present(plistFile)
+	return found || err != nil
 }
 
 // detachUpgrade starts the program in a new session (setsid), so in a process group of its own, which launchd does
@@ -164,11 +162,6 @@ func unload() error {
 }
 
 func loaded() bool { return exec.Command("launchctl", "print", launchdTarget).Run() == nil }
-
-// runService runs the node: launchd starts it as any program.
-func runService(node func()) { node() }
-
-func privateDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 
 func launchctl(args ...string) error {
 	cmd := exec.Command("launchctl", args...)

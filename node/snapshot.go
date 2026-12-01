@@ -40,12 +40,27 @@ type snapshotPath struct {
 	Copy   string      `json:"copy,omitempty"` // the name of its copy in the snapshot directory
 }
 
-// takeSnapshot copies the paths into dir, replacing whatever was there, and writes the manifest last. A path must be
-// a regular file or a directory of regular files and directories; anything else (a link, a device) fails loud.
+// takeSnapshot copies the paths into dir, replacing whatever was there, and writes the manifest last. It builds the
+// snapshot in <dir>.new and moves it to dir only when it is whole, so that a snapshot that fails (a link in the
+// install, a full disk) leaves the one before, the rollback point, as it was. A path must be a regular file or a
+// directory of regular files and directories; anything else (a link, a device) fails loud.
 func takeSnapshot(dir string, paths []string, version string, now time.Time) error {
+	building := dir + ".new"
+	if err := os.RemoveAll(building); err != nil {
+		return err
+	}
+	if err := writeSnapshot(building, paths, version, now); err != nil {
+		_ = os.RemoveAll(building)
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
+	return os.Rename(building, dir)
+}
+
+// writeSnapshot is takeSnapshot's copy into a directory that does not exist yet.
+func writeSnapshot(dir string, paths []string, version string, now time.Time) error {
 	if err := privateDir(dir); err != nil {
 		return err
 	}
@@ -112,19 +127,46 @@ func restorePath(dir string, entry snapshotPath) error {
 	case !entry.Exists:
 		return os.RemoveAll(entry.Path)
 	case entry.Dir:
-		if err := os.RemoveAll(entry.Path); err != nil {
-			return err
-		}
-		if err := privateDir(entry.Path); err != nil {
-			return err
-		}
-		if err := copyTree(filepath.Join(dir, entry.Copy), entry.Path); err != nil {
-			return err
-		}
-		return os.Chmod(entry.Path, entry.Mode)
+		return restoreDir(filepath.Join(dir, entry.Copy), entry)
 	default:
 		return copyFile(filepath.Join(dir, entry.Copy), entry.Path, entry.Mode)
 	}
+}
+
+// restoreDir puts the copy of a directory back at entry.Path. The copy is made beside it in <path>.restore and moved
+// in only when whole, the directory that is there moving aside to <path>.replaced meanwhile: nothing is removed
+// before the restored directory is in place, so that a failure midway leaves the directory as it was (a node key and
+// a node.env that a half-done restore removed would be lost with the device's identity).
+func restoreDir(copy string, entry snapshotPath) error {
+	building, replaced := entry.Path+".restore", entry.Path+".replaced"
+	if err := os.RemoveAll(building); err != nil {
+		return err
+	}
+	if err := privateDir(building); err != nil {
+		return err
+	}
+	if err := copyTree(copy, building); err != nil {
+		_ = os.RemoveAll(building)
+		return err
+	}
+	if err := os.Chmod(building, entry.Mode); err != nil {
+		_ = os.RemoveAll(building)
+		return err
+	}
+	if err := os.RemoveAll(replaced); err != nil {
+		return err
+	}
+	if err := os.Rename(entry.Path, replaced); err != nil && !errors.Is(err, os.ErrNotExist) {
+		_ = os.RemoveAll(building)
+		return err
+	}
+	if err := os.Rename(building, entry.Path); err != nil {
+		if backErr := os.Rename(replaced, entry.Path); backErr != nil && !errors.Is(backErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("and %s could not be moved back: %w", replaced, backErr))
+		}
+		return err
+	}
+	return os.RemoveAll(replaced)
 }
 
 // copyPath copies a regular file, or a directory of them, to target.

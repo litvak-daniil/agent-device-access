@@ -206,7 +206,7 @@ device is online (its record on the board is younger than 70 minutes; a node wri
    fixed name refuses a second one while it runs; stopping the node's unit ends every process in it); on macOS a new
    session (`setsid`: launchd kills the process group of a job it stops, and only that); on Windows a detached
    process (the service manager ends only the service's own process, and the job object of `exec` ends its processes
-   only at a timeout). Without `--detach` it runs in the foreground, from a root shell, not through `exec`.
+   only at a timeout). Without `--detach` it runs in the foreground, from a root shell, not through `exec`; on Linux it refuses to run inside the node's own unit (`/proc/self/cgroup`), since systemd would end it with the unit.
 3. The supervisor waits until the node has written its answer to the order that started it (`running.json` gone,
    CONTRACT.md "State on disk" 4; up to a minute) and 3 s more for the answer to go out; reads the node's record on
    the board (no record: nothing changes, `rolled-back`); stops the service; snapshots into `<state dir>.prev` (made
@@ -221,8 +221,9 @@ device is online (its record on the board is younger than 70 minutes; a node wri
 4. Healthy, within `--wait` (2 min): the service runs, the direct port answers with the node's name and key, a relay
    holds its subscription, and the board serves a device record newer than the one before the restart, published by
    the new version; then 10 s more of the service running and the port answering. Healthy: `ok`, and the binary of
-   16b7710 goes. Not: the end of the node's log goes into the upgrade log, the snapshot is put back exactly (a path
-   that did not exist is removed), the service starts again and must be healthy the same way with the version
+   16b7710 goes. Not: the end of the node's log goes into the upgrade log, the snapshot is put back (a path
+   that did not exist is removed; the state directory stays the running node's, as in `rollback`, so that the answers
+   the node tried gave are not lost), the service starts again and must be healthy the same way with the version
    before: `rolled-back` (exit 1); else `rollback-failed` (exit 2), everything in the log.
 5. `rollback` runs the installed binary's `upgrade --rollback --detach` (after a rollback to the layout of 16b7710,
    whose binary has no `upgrade`, the copy `<state dir>.upgrade/supervisor`, which no restore touches): it snapshots

@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -85,15 +86,16 @@ func split(data []byte, size int) [][]byte {
 // Chunk is (index, count) of an answer piece, (0, 1) of a whole answer; false for a chunk tag that is not two numbers
 // with 0 <= index < count <= MaxChunks.
 func Chunk(e Event) (int, int, bool) {
-	tag := e.Tag("chunk")
-	if tag == nil {
+	i := slices.IndexFunc(e.Tags, func(tag []string) bool { return len(tag) > 0 && tag[0] == "chunk" })
+	if i < 0 {
 		return 0, 1, true
 	}
-	if len(tag) < 2 {
+	tag := e.Tags[i] // a bare ["chunk"] is a chunk tag without its numbers, not no chunk tag
+	if len(tag) < 3 {
 		return 0, 0, false
 	}
-	index, err1 := strconv.Atoi(tag[0])
-	count, err2 := strconv.Atoi(tag[1])
+	index, err1 := strconv.Atoi(tag[1])
+	count, err2 := strconv.Atoi(tag[2])
 	if err1 != nil || err2 != nil || index < 0 || index >= count || count > MaxChunks {
 		return 0, 0, false
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
+	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
 	"github.com/litvak-daniil/agent-device-access/wire"
@@ -25,7 +26,7 @@ import (
 // back"). `upgrade --binary PATH`, as root or Administrator, is the supervisor: it stops the service, snapshots
 // everything the install owns into <state dir>.prev (snapshot.go), installs the binary in this layout (over the
 // layout of 16b7710 too), starts the service and waits until the new node is healthy; when it is not, it puts the
-// snapshot back, starts the node that ran before and waits until that one is healthy. `upgrade --rollback` swaps the
+// snapshot back (all but the state directory, which stays the running node's), starts the node that ran before and waits until that one is healthy. `upgrade --rollback` swaps the
 // install with the snapshot, so a second rollback returns to the newer one. Each run replaces status.json and appends
 // to upgrade.log in <state dir>.upgrade, which neither a snapshot nor a restore touches, so the CLI reads both through
 // exec whichever node runs then.
@@ -39,18 +40,14 @@ import (
 //	serviceInstalled()  whether the service is installed
 //	detachUpgrade(...)  start the supervisor outside the service, so that it outlives the service's stop
 //	nodeLogTail()       the end of the node's log
+//
+// A run reaches the service manager through ops (deviceOps), which a test replaces.
 
 const (
 	// DefaultUpgradeWait is how long a new or a restored node has to become healthy.
 	DefaultUpgradeWait = 2 * time.Minute
 	// orderWait bounds the wait for the node to finish the order that is running (settle).
 	orderWait = time.Minute
-	// upgradeSettle: once that order's answer is on disk, the supervisor waits this long before it stops the node,
-	// which meanwhile sends the answer.
-	upgradeSettle = 3 * time.Second
-	// upgradeStable: a healthy node must keep running and answering this long before it counts.
-	upgradeStable     = 10 * time.Second
-	upgradeProbeEvery = 3 * time.Second
 	// upgradeLockWait: a detached supervisor waits this long for the lock, which its detacher holds until it has
 	// written the status.
 	upgradeLockWait = 30 * time.Second
@@ -64,6 +61,32 @@ const (
 	upgradeLockFile   = "lock"
 	supervisorFile    = "supervisor"
 )
+
+// The waits of a run, variables so that a test does not wait them out.
+var (
+	// upgradeSettle: once that order's answer is on disk, the supervisor waits this long before it stops the node,
+	// which meanwhile sends the answer.
+	upgradeSettle = 3 * time.Second
+	// upgradeStable: a healthy node must keep running and answering this long before it counts.
+	upgradeStable     = 10 * time.Second
+	upgradeProbeEvery = 3 * time.Second
+)
+
+// deviceOps is what a run asks of the OS: the service manager (each service_<os>.go) and the direct port. A test
+// puts its own in ops, so that putBack, rollback and upgrade run on temporary directories without a service.
+type deviceOps struct {
+	stop    func() error                       // stop the service and wait for its process to end
+	start   func() error                       // write the service's definition and (re)start it
+	restart func() error                       // (re)start the service from its definition as it is now
+	state   func() (running bool, line string) // whether the service runs, and a line that says so
+	health  func() (healthReply, error)        // what the direct port answers
+	logTail func() string                      // the end of the node's log
+}
+
+var ops = deviceOps{
+	stop: stopService, start: startService, restart: restartService, state: serviceState,
+	health: func() (healthReply, error) { return readHealth(installDirect) }, logTail: nodeLogTail,
+}
 
 // The values of UpgradeStatus.Status.
 const (
@@ -241,6 +264,9 @@ func supervise(status UpgradeStatus, work func(r *upgradeRun) error) error {
 	if err := refuseReplacingSelf(); err != nil {
 		return err
 	}
+	if err := refuseInsideService(); err != nil {
+		return err
+	}
 	dir := installed.upgradeDir()
 	if err := privateDir(dir); err != nil {
 		return err
@@ -277,6 +303,18 @@ func refuseReplacingSelf() error {
 	return nil
 }
 
+// inUnit says whether the text of /proc/<pid>/cgroup places the process in the systemd unit: its cgroup path (the
+// last field of a line, `0::/system.slice/<unit>` on cgroup v2) holds the unit's name as a directory.
+func inUnit(cgroup, unit string) bool {
+	for _, line := range strings.Split(cgroup, "\n") {
+		path := line[strings.LastIndex(line, ":")+1:]
+		if slices.Contains(strings.Split(path, "/"), unit) {
+			return true
+		}
+	}
+	return false
+}
+
 // lockUpgrade takes the lock of the upgrade directory, waiting up to wait for it, and returns its release. One
 // upgrade at a time: a second fails loud.
 func lockUpgrade(dir string, wait time.Duration) (func(), error) {
@@ -286,13 +324,13 @@ func lockUpgrade(dir string, wait time.Duration) (func(), error) {
 		return nil, err
 	}
 	for deadline := time.Now().Add(wait); ; time.Sleep(200 * time.Millisecond) {
-		locked, err := tryLock(file)
+		locked, err := filelock.TryLock(file)
 		if err != nil {
 			file.Close()
 			return nil, fmt.Errorf("lock %s: %w", path, err)
 		}
 		if locked {
-			return func() { _ = unlock(file); _ = file.Close() }, nil
+			return func() { _ = filelock.Unlock(file); _ = file.Close() }, nil
 		}
 		if !time.Now().Before(deadline) {
 			file.Close()
@@ -356,7 +394,7 @@ func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	}
 	err = copyFile(candidate, installed.binary, 0o755)
 	if err == nil {
-		err = startService()
+		err = ops.start()
 	}
 	if err != nil {
 		r.say("install %s as %s: %v", candidate, installed.binary, err)
@@ -399,7 +437,7 @@ func (r *upgradeRun) rollback(wait time.Duration) error {
 	_, err = restoreSnapshot(prev, installed.stateDir)
 	if err == nil {
 		r.say("put back the install from %s, keeping the state %s", prev, installed.stateDir)
-		err = restartService()
+		err = ops.restart()
 	}
 	if err != nil {
 		r.say("roll back to %s: %v", prev, err)
@@ -461,7 +499,7 @@ func (r *upgradeRun) readRunningNode() (installedNode, records.Device, error) {
 
 // stopAndSnapshot stops the service and takes the snapshot of the install into dir.
 func (r *upgradeRun) stopAndSnapshot(dir, version string) error {
-	if err := stopService(); err != nil {
+	if err := ops.stop(); err != nil {
 		return fmt.Errorf("stop the service %s: %w", serviceName, err)
 	}
 	r.say("stopped the service %s", serviceName)
@@ -472,16 +510,19 @@ func (r *upgradeRun) stopAndSnapshot(dir, version string) error {
 	return nil
 }
 
-// putBack restores the snapshot in dir over a node that is not healthy, and starts the node it holds again.
+// putBack restores the snapshot in dir over a node that is not healthy, and starts the node it holds again. The
+// state directory stays the running node's, as in rollback: the node that was tried may have answered orders, and the
+// snapshot's state knows nothing of them, so that an order answered then would run again when its sender sends it
+// again. A service that cannot be stopped stops putBack: a node that may still run is writing the state.
 func (r *upgradeRun) putBack(dir string, node installedNode, version string, wait time.Duration) error {
-	r.say("the end of the node's log:\n%s", nodeLogTail())
-	if err := stopService(); err != nil {
-		r.say("stop the service %s: %v", serviceName, err)
+	r.say("the end of the node's log:\n%s", ops.logTail())
+	if err := ops.stop(); err != nil {
+		return r.finish(UpgradeRollbackFailed, fmt.Sprintf("the service %s did not stop (%v), so %s was not put back: a node that may run is writing the state", serviceName, err, dir))
 	}
-	if _, err := restoreSnapshot(dir); err != nil {
+	if _, err := restoreSnapshot(dir, installed.stateDir); err != nil {
 		return r.finish(UpgradeRollbackFailed, fmt.Sprintf("%s could not be put back: %v", dir, err))
 	}
-	r.say("put back the install from %s", dir)
+	r.say("put back the install from %s, keeping the state %s", dir, installed.stateDir)
 	return r.startAgain(node, version, wait, fmt.Sprintf("the %s to %s did not take; node %s runs again", r.status.Action, r.status.To, version))
 }
 
@@ -492,7 +533,7 @@ func (r *upgradeRun) startAgain(node installedNode, version string, wait time.Du
 	if record, err := node.boardRecord(); err == nil {
 		after = record.Timestamp
 	}
-	if err := restartService(); err != nil {
+	if err := ops.restart(); err != nil {
 		return r.finish(UpgradeRollbackFailed, fmt.Sprintf("%s, but the service did not start: %v", what, err))
 	}
 	if !r.waitHealthy(node, version, after, wait) {
@@ -559,10 +600,10 @@ func (n installedNode) boardRecord() (records.Device, error) {
 // node's name and key, a relay holds its subscription, and the board serves a record newer than after, published by
 // the version (any version when it is ""). Else it says what is missing.
 func (n installedNode) missing(version string, after uint64) string {
-	if running, line := serviceState(); !running {
+	if running, line := ops.state(); !running {
 		return line
 	}
-	health, err := readHealth(installDirect)
+	health, err := ops.health()
 	if err != nil {
 		return fmt.Sprintf("the direct port %s: %v", installDirect, err)
 	}
@@ -589,10 +630,10 @@ func (n installedNode) missing(version string, after uint64) string {
 // upgradeStable; else what failed.
 func (n installedNode) stayedUp() string {
 	for end := time.Now().Add(upgradeStable); time.Now().Before(end); time.Sleep(time.Second) {
-		if running, line := serviceState(); !running {
+		if running, line := ops.state(); !running {
 			return "it stopped within " + upgradeStable.String() + ": " + line
 		}
-		if health, err := readHealth(installDirect); err != nil || health.NodeKey != wire.B64(n.key) {
+		if health, err := ops.health(); err != nil || health.NodeKey != wire.B64(n.key) {
 			return fmt.Sprintf("the direct port %s stopped answering within %v", installDirect, upgradeStable)
 		}
 	}

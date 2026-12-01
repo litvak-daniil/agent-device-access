@@ -36,36 +36,32 @@ const (
 // ErrNoAnswer: no answer arrived within the sender's patience.
 var ErrNoAnswer = errors.New("no answer")
 
-type incoming struct {
-	relay string
-	event nostr.Event
-}
-
 // Channel holds the connections of one call to the relays of one device.
 type Channel struct {
 	own      keys.Transport
 	ownNostr string
 	device   records.Device
-	events   chan incoming
+	events   chan nostr.Event
 	closed   chan struct{} // closed by Close: no Deliver reads events any more
 
 	mu       sync.Mutex
 	conns    map[string]*nostr.Conn
 	failures map[string]string
+	dialing  map[string]bool // relays a redial is under way for (reconnectLost)
 }
 
 // Open connects and subscribes on every relay of the device at once; at least one must take the subscription.
 func Open(own keys.Transport, device records.Device) (*Channel, error) {
 	c := &Channel{
-		own: own, ownNostr: nostr.PubKeyHex(own.Nostr), device: device, events: make(chan incoming, 4096),
-		closed: make(chan struct{}), conns: map[string]*nostr.Conn{}, failures: map[string]string{},
+		own: own, ownNostr: nostr.PubKeyHex(own.Nostr), device: device, events: make(chan nostr.Event, 4096),
+		closed: make(chan struct{}), conns: map[string]*nostr.Conn{}, failures: map[string]string{}, dialing: map[string]bool{},
 	}
 	var wg sync.WaitGroup
 	for _, relay := range device.Relays {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c.subscribe(relay)
+			c.subscribe(context.Background(), relay)
 		}()
 	}
 	wg.Wait()
@@ -75,11 +71,12 @@ func Open(own keys.Transport, device records.Device) (*Channel, error) {
 	return c, nil
 }
 
-func (c *Channel) subscribe(relay string) {
+// subscribe dials the relay and subscribes, within relayTimeout and ctx.
+func (c *Channel) subscribe(ctx context.Context, relay string) {
 	handlers := nostr.Handlers{
 		Event: func(_ string, e nostr.Event) {
 			select {
-			case c.events <- incoming{relay: relay, event: e}:
+			case c.events <- e:
 			case <-c.closed:
 			}
 		},
@@ -87,7 +84,7 @@ func (c *Channel) subscribe(relay string) {
 		// subscribe again.
 		Closed: func(conn *nostr.Conn, _, _ string) { conn.Close() },
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), relayTimeout)
+	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
 	defer cancel()
 	conn, err := nostr.Dial(ctx, relay, handlers, nil)
 	if err == nil {
@@ -97,26 +94,41 @@ func (c *Channel) subscribe(relay string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.dialing, relay)
 	if err != nil {
 		c.failures[relay] = err.Error()
 		return
+	}
+	select {
+	case <-c.closed: // a redial that outlived Close
+		conn.Close()
+		return
+	default:
 	}
 	delete(c.failures, relay)
 	c.conns[relay] = conn
 }
 
-// Close ends the connections; a relay's read loop that waits to hand Deliver an event is let go.
+// Close ends the connections, all at once and outside the lock: a silent relay holds its Close for seconds. A relay's
+// read loop that waits to hand Deliver an event is let go.
 func (c *Channel) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	select {
 	case <-c.closed:
 	default:
 		close(c.closed)
 	}
-	for _, conn := range c.conns {
-		conn.Close()
+	conns := slices.Collect(maps.Values(c.conns))
+	c.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, conn := range conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			conn.Close()
+		}()
 	}
+	wg.Wait()
 }
 
 func (c *Channel) failuresText() string {
@@ -158,41 +170,72 @@ func (c *Channel) Deliver(message wire.OrderMessage, patience time.Duration) (st
 		return "", fmt.Errorf("the order is %d bytes, over the %d an event carries", len(plaintext), nostr.ChunkBytes)
 	}
 	got := &answers{orderEvents: map[string]bool{}, pieces: map[string]map[int][]byte{}, seen: map[[32]byte]bool{}, dropped: map[string]int{}}
-	if err := c.publish(plaintext, got, true); err != nil {
+	event, err := c.orderEvent(plaintext, got)
+	if err != nil {
+		return "", err
+	}
+	if err := c.publish(context.Background(), event); err != nil {
 		return "", err
 	}
 	deadline := time.Now().Add(patience)
+	// The redials and the resubmits run beside the wait and end with it: a relay that hangs holds up nothing.
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	resubmitAt := time.Now().Add(ResubmitEvery)
+	var failedMu sync.Mutex
+	var lastPublishErr error
 	for time.Now().Before(deadline) {
 		select {
-		case in := <-c.events:
-			if blob, done := c.take(in.event, got); done {
+		case event := <-c.events:
+			if blob, done := c.take(event, got); done {
 				return blob, nil
 			}
 		case <-time.After(200 * time.Millisecond):
 		}
 		if time.Now().After(resubmitAt) {
-			c.reconnectLost()
-			_ = c.publish(plaintext, got, false) // a later copy no relay takes leaves the wait running
+			c.reconnectLost(ctx)
+			again, err := c.orderEvent(plaintext, got)
+			if err != nil {
+				return "", err
+			}
+			go func() {
+				// A later copy no relay takes leaves the wait running; the last such failure is reported with the timeout.
+				if err := c.publish(ctx, again); err != nil && ctx.Err() == nil {
+					failedMu.Lock()
+					lastPublishErr = err
+					failedMu.Unlock()
+				}
+			}()
 			resubmitAt = time.Now().Add(ResubmitEvery)
 		}
 	}
 	c.mu.Lock()
 	relays := slices.Sorted(maps.Keys(c.conns))
 	c.mu.Unlock()
-	return "", fmt.Errorf("%w within %v through %s; %s; a device that is offline, or cannot check the pass against its owner key, answers nothing",
-		ErrNoAnswer, patience, strings.Join(relays, ", "), got.droppedText())
+	failedMu.Lock()
+	defer failedMu.Unlock()
+	resubmitted := ""
+	if lastPublishErr != nil {
+		resubmitted = "; the last resubmit failed: " + lastPublishErr.Error()
+	}
+	return "", fmt.Errorf("%w within %v through %s; %s%s; a device that is offline, or cannot check the pass against its owner key, answers nothing",
+		ErrNoAnswer, patience, strings.Join(relays, ", "), got.droppedText(), resubmitted)
 }
 
-// publish sends a fresh order event (a new envelope, so a new id) to every connected relay and returns as soon as one
-// took it: a relay that takes events and never answers OK holds up nothing (CONTRACT.md E25); the others
-// finish in the background. The first copy must be taken by one relay.
-func (c *Channel) publish(plaintext []byte, got *answers, first bool) error {
+// orderEvent is a fresh order event (a new envelope, so a new id); its id is one of the order's own, which take then
+// ignores. Deliver's own goroutine calls it, the only one that touches got.
+func (c *Channel) orderEvent(plaintext []byte, got *answers) (nostr.Event, error) {
 	event, err := nostr.OrderEvent(c.own.Nostr, time.Now().Unix(), c.device.Nostr, c.device.X25519, plaintext)
-	if err != nil {
-		return err
+	if err == nil {
+		got.orderEvents[event.ID] = true
 	}
-	got.orderEvents[event.ID] = true
+	return event, err
+}
+
+// publish sends the event to every connected relay and returns as soon as one took it: a relay that takes events and
+// never answers OK holds up nothing (CONTRACT.md E25); the others finish in the background, each within relayTimeout
+// and ctx. It fails when no relay took the copy.
+func (c *Channel) publish(ctx context.Context, event nostr.Event) error {
 	c.mu.Lock()
 	conns := make(map[string]*nostr.Conn, len(c.conns))
 	for relay, conn := range c.conns {
@@ -202,7 +245,7 @@ func (c *Channel) publish(plaintext []byte, got *answers, first bool) error {
 	refusals := make(chan string, len(conns)) // "" when the relay took it; buffered, so a late relay does not block
 	for relay, conn := range conns {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), relayTimeout)
+			ctx, cancel := context.WithTimeout(ctx, relayTimeout)
 			defer cancel()
 			ok, err := conn.Publish(ctx, event)
 			switch {
@@ -223,21 +266,21 @@ func (c *Channel) publish(plaintext []byte, got *answers, first bool) error {
 		}
 		reports = append(reports, refusal)
 	}
-	if first {
-		sort.Strings(reports)
-		return fmt.Errorf("no relay took the order: %s", strings.Join(reports, "; "))
-	}
-	return nil
+	sort.Strings(reports)
+	return fmt.Errorf("no relay took the order: %s", strings.Join(reports, "; "))
 }
 
-// reconnectLost subscribes again on every relay of the device that holds no live subscription: one whose
-// connection ended, and one that failed before, also when it failed at the last tick.
-func (c *Channel) reconnectLost() {
+// reconnectLost subscribes again, in the background, on every relay of the device that holds no live subscription:
+// one whose connection ended, and one that failed before, also when it failed at the last tick. A relay that is
+// being dialed already is left to that dial. The dials end with ctx.
+func (c *Channel) reconnectLost(ctx context.Context) {
 	c.mu.Lock()
-	var lost []string
+	defer c.mu.Unlock()
 	for _, relay := range c.device.Relays {
-		conn, held := c.conns[relay]
-		if held {
+		if c.dialing[relay] {
+			continue
+		}
+		if conn, held := c.conns[relay]; held {
 			select {
 			case <-conn.Done():
 				delete(c.conns, relay)
@@ -245,11 +288,8 @@ func (c *Channel) reconnectLost() {
 				continue
 			}
 		}
-		lost = append(lost, relay)
-	}
-	c.mu.Unlock()
-	for _, relay := range lost {
-		c.subscribe(relay)
+		c.dialing[relay] = true
+		go c.subscribe(ctx, relay)
 	}
 }
 

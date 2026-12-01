@@ -115,8 +115,8 @@ from the store and never checked again. The numbers stay as the other documents 
 0. `bad order id`: the order payload, read without checking its signature, is not one JSON object; a key appears
    twice; a key equals another key or an order field (`v`, `typ`, `order_id`, `host`, `kind`, `args`, `issued_at`,
    `reply_x25519`) under Unicode simple case folding without being identical; `order_id` is not 32 lowercase hex
-   characters; **(v3, E23)** `kind` is not a string of 1–64 bytes; or `reply_x25519` is there and is not a string of
-   b64 of 32 bytes. The kind and the reply key are read before any signature is checked and written to the log, the
+   characters; **(v3, E23)** `kind` is not a string of 1–64 bytes; or `reply_x25519` is missing or is not a string of
+   b64 of 32 bytes (the answer is sealed to it, so an order without it is refused before it runs). The kind and the reply key are read before any signature is checked and written to the log, the
    journal and `answers.jsonl`, so an unchecked payload must not choose their size. The answer carries `order_id`
    `""`; **(v3)** the channel does not send it.
 1. `bad token signature`: the token is not signed by the owner key, does not parse, or its `v` is not 3.

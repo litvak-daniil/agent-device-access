@@ -324,3 +324,28 @@ func waitUntil(limit time.Duration, condition func() bool) bool {
 	}
 	return false
 }
+
+// TestARelayCannotFloodTheLogWithNotices: a relay's NOTICE is logged at once the first time, then at most once a
+// minute, cut to noticeLogChars, with the count of those left out.
+func TestARelayCannotFloodTheLogWithNotices(t *testing.T) {
+	capture := captureLog(t)
+	at := time.Unix(1_800_000_000, 0)
+	notices := &noticeLog{now: func() time.Time { return at }}
+	notices.notice("wss://r1", strings.Repeat("x", 1<<20))
+	for range 1000 {
+		notices.notice("wss://r1", "again")
+	}
+	notices.notice("wss://r2", "other relay")
+	at = at.Add(noticeEvery)
+	notices.notice("wss://r1", "a minute later")
+	logged := capture.text()
+	if lines := strings.Count(logged, "NOTICE"); lines != 3 {
+		t.Fatalf("%d lines logged, want 3 (r1 twice, r2 once):\n%.600s", lines, logged)
+	}
+	if len(logged) > 1000 {
+		t.Fatalf("%d bytes logged for a notice of 1 MiB", len(logged))
+	}
+	if !strings.Contains(logged, "(1000 more within") {
+		t.Fatalf("the left-out count is missing:\n%.600s", logged)
+	}
+}

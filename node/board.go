@@ -100,14 +100,18 @@ func (b *Board) publishOwn(ctx context.Context) bool {
 		log.Fatalf("board: the device record cannot be built: %v", err)
 	}
 	results := b.put(ctx, v)
+	conflict := "" // what the read after a 409 served, when it did not settle the conflict
 	if hasStatus(results, http.StatusConflict) {
-		if newest, _ := b.client.GetNewest(ctx, b.node.pub); newest != nil && newest.Timestamp >= b.lastPublished {
+		newest, read := b.client.GetNewest(ctx, b.node.pub)
+		if newest != nil && newest.Timestamp >= b.lastPublished {
 			b.lastPublished = newest.Timestamp
 			results = b.put(ctx, v)
+		} else {
+			conflict = "; the read of the newest record after the 409 gave " + pkarr.ResultsText(read)
 		}
 	}
 	if !pkarr.AnyOK(results) {
-		b.publishOutage.failed(fmt.Errorf("%s", pkarr.ResultsText(results)), time.Now())
+		b.publishOutage.failed(fmt.Errorf("%s%s", pkarr.ResultsText(results), conflict), time.Now())
 		return false
 	}
 	b.publishOutage.succeeded(time.Now())
@@ -131,7 +135,7 @@ func (b *Board) put(ctx context.Context, v []byte) []pkarr.Result {
 // reannounceOwner writes the owner record the node holds through every gateway unchanged: a BEP44 item may expire
 // after 2 hours without a put, and anyone may put a signed item again.
 func (b *Board) reannounceOwner(ctx context.Context) {
-	payload, _, revSeq, _ := b.node.revocations.Held()
+	payload, revSeq := b.node.revocations.Payload()
 	if payload == nil {
 		return
 	}

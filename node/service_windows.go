@@ -67,33 +67,17 @@ func requireAdmin() error {
 	return nil
 }
 
-// beforeBinaryCopy moves the installed binary aside to <binary>.old: Windows does not let a file replace a running
-// .exe, but lets it be renamed, so the running node goes on from the .old file until startService restarts the
-// service on the new binary, and a join that fails before leaves it running. An .old that a join before left behind
-// goes first; it is still running only if that join never got to restart the service, and then this fails loud. Join
-// run from the installed binary copies nothing (installBinary), so nothing moves.
-func beforeBinaryCopy() error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if strings.EqualFold(filepath.Clean(self), filepath.Clean(installed.binary)) {
-		return nil
-	}
-	old := installed.binary + ".old"
-	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove %s, which an earlier join moved aside: %w", old, err)
-	}
-	if err := os.Rename(installed.binary, old); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("move the installed binary aside to %s: %w", old, err)
-	}
-	return nil
-}
+// replaceBinary puts the staged copy in place of the installed binary. Windows does not let a file replace a running
+// .exe, but lets it be renamed, so the installed binary moves aside first (replaceMovingAside) and the running node
+// goes on from the .old file until startService restarts the service on the new binary; a join that fails before
+// leaves it running.
+func replaceBinary(staged, target string) error { return replaceMovingAside(staged, target) }
 
 // startService creates the service when there is none, sets its definition (the same again after a create, an
-// earlier install's otherwise), stops the node running from the binary beforeBinaryCopy moved aside, removes that
-// binary, and starts the service. A start the service manager made between the stop and ours (its restart after a
-// crash) runs the new binary as well, so "already running" is no failure.
+// earlier install's otherwise), stops the node running from the binary replaceBinary moved aside, starts the service,
+// and only then removes that binary: a cleanup that fails is said, and leaves the node running. A start the service
+// manager made between the stop and ours (its restart after a crash) runs the new binary as well, so "already
+// running" is no failure.
 func startService() error {
 	m, err := mgr.Connect()
 	if err != nil {
@@ -122,11 +106,11 @@ func startService() error {
 	if err := stopAndWait(s); err != nil {
 		return err
 	}
-	if err := os.Remove(installed.binary + ".old"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the binary the node ran from before: %w", err)
-	}
 	if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
 		return fmt.Errorf("start the service %s: %w", serviceName, err)
+	}
+	if err := os.Remove(installed.binary + ".old"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("the node runs, but %s, the binary it ran from before, could not be removed (the next join removes it): %v", installed.binary+".old", err)
 	}
 	return nil
 }

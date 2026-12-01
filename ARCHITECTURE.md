@@ -73,9 +73,9 @@ interface `ownerMode`.
    [`node.inviteUnderCode`](node/install.go), [`wire.OpenInvite`](wire/payloads.go); CONTRACT "Install on a device" 1.
 5. **Enrollment, then install.** The node key is loaded or made in a directory only root can open (on Windows a DACL
    of SYSTEM and the Administrators, [`node.privateDir`](node/service_windows.go)), and the enrollment record (name,
-   node key) is published under the invite key; when no gateway takes it, nothing is installed. Then the binary (on
-   Windows the running one is first moved aside to `.old`, since a running .exe cannot be replaced,
-   [`node.beforeBinaryCopy`](node/service_windows.go)), `node.env`, the service (the systemd unit, the launchd plist,
+   node key) is published under the invite key; when no gateway takes it, nothing is installed. Then the binary (copied whole
+   to `<binary>.new` first; on Windows the running one is then moved aside to `.old`, since a running .exe cannot be
+   replaced, [`node.replaceMovingAside`](node/install.go)), `node.env`, the service (the systemd unit, the launchd plist,
    the Windows service) started anew, and a wait for `/health` with the invited name. [`node.Join`](node/install.go), [`node.enrollAndConfigure`](node/install.go),
    [`node.publishEnrollment`](node/install.go), [`node.startService`](node/service_linux.go),
    [`node.startService`](node/service_darwin.go), [`node.startService`](node/service_windows.go),
@@ -283,16 +283,16 @@ interface `ownerMode`.
 
 1. `cmd/device-access`: `main`, which only calls `cli.Main`.
 2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`,
-   `shortcode`, `wire`, `internal/atomicfile`.
+   `shortcode`, `wire`, `internal/atomicfile`, `internal/filelock`.
 3. `node`: the device: join, check, run, uninstall, the checks and the work. Imports `clock`, `keys`, `nostr`,
-   `pkarr`, `records`, `shortcode`, `wire`, `internal/atomicfile`, and on Windows `golang.org/x/sys/windows/svc`.
+   `pkarr`, `records`, `shortcode`, `wire`, `internal/atomicfile`, `internal/filelock`, and on Windows `golang.org/x/sys/windows/svc`.
 4. `channel`: the sender's side of the channel. Imports `keys`, `nostr`, `records`, `wire`.
 5. `nostr`: events, relay connections, and the channel's order and answer events for both sides. Imports
    `envelope`, `wire`.
 6. `records`: the four board records. Imports `keys`, `pkarr`, `wire`.
 7. `pkarr`: signed packets, their DNS content and the gateway client. Imports `wire`.
 8. `shortcode`: the short code's keys and seal. Imports `wire`.
-9. `wire` (signed blobs, payloads, names and ids), `envelope`, `keys`, `clock`, `internal/atomicfile`: import no
+9. `wire` (signed blobs, payloads, names and ids), `envelope`, `keys`, `clock`, `internal/atomicfile`, `internal/filelock`: import no
    package of this module.
 10. Tests: `contract` (the contract suite, a node as a black box), `internal/fakes` (gateways and relays in-process),
     `internal/issuervectors` (the Go side of the issuer's test vectors), `internal/archdoc` (this file's references).

@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +34,7 @@ func goldenSeed(start byte) []byte {
 }
 
 // TestTheEnrollmentRecordMatchesTheGoldenFile: node/testdata/enrollment-record.hex is the record of invite seed
-// 00..1f, node seed 20..3f, name box, timestamp 1795000000000000; tests/test_transport_codecs.py parses the same file.
+// 00..1f, node seed 20..3f, name box, timestamp 1795000000000000.
 func TestTheEnrollmentRecordMatchesTheGoldenFile(t *testing.T) {
 	invite := ed25519.NewKeyFromSeed(goldenSeed(0))
 	node := ed25519.NewKeyFromSeed(goldenSeed(32))
@@ -95,8 +97,8 @@ func TestJoinPublishesTheEnrollmentRecordThroughEveryGatewayAndNeedsOne(t *testi
 
 // TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord (review finding 6): a device runs for owner A; a join with owner
 // B's invite that no gateway takes installs nothing, so A's owner-record.txt, its revocations across a restart, must
-// still be there, and the running service is left alone (beforeBinary, which stops it on Windows, does not run). A
-// join that gets through runs beforeBinary once and removes the record once node.env names owner B.
+// still be there, and the running service is left alone (replace, which moves the running binary aside on Windows, does not run). A
+// join that gets through runs replace once and removes the record once node.env names owner B.
 func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
 	defer refusing.Close()
@@ -115,12 +117,12 @@ func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }}
 	board := &pkarr.Client{Gateways: []string{refusing.URL}, HTTP: http.DefaultClient}
 	stopped := 0
-	stopTheService := func() error { stopped++; return nil }
+	stopTheService := func(staged, target string) error { stopped++; return os.Rename(staged, target) }
 	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
 		t.Fatalf("a join no gateway took: %v", err)
 	}
 	if stopped != 0 {
-		t.Fatal("a join no gateway took ran beforeBinary: on Windows it would have stopped the running node")
+		t.Fatal("a join no gateway took ran replace: on Windows it would have moved the running binary aside")
 	}
 	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); err != nil {
 		t.Fatalf("a failed join removed the running install's owner record: %v", err)
@@ -130,7 +132,7 @@ func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
 	}
 	board.Gateways = []string{taking.URL}
 	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err != nil || stopped != 1 {
-		t.Fatalf("join: %v; beforeBinary ran %d times", err, stopped)
+		t.Fatalf("join: %v; replace ran %d times", err, stopped)
 	}
 	env, _ := os.ReadFile(paths.envFile)
 	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); !os.IsNotExist(err) || !strings.Contains(string(env), "OWNER_KEY="+wire.B64(ownerB.pub)+"\n") {
@@ -200,5 +202,99 @@ func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
 	}
 	if got, _ := inviteText("-", strings.NewReader("a\uFEFFb")); got != "a\uFEFFb" {
 		t.Errorf("a mark inside the invite went: %q", got)
+	}
+}
+
+// TestAJoinThatGetsNoHealthAnswerSaysWhyTheLastAttemptFailed: the error names the last connection error, not only
+// that nothing answered.
+func TestAJoinThatGetsNoHealthAnswerSaysWhyTheLastAttemptFailed(t *testing.T) {
+	previous := joinWaitLimit
+	joinWaitLimit = time.Second
+	defer func() { joinWaitLimit = previous }()
+	closed := httptest.NewServer(http.NotFoundHandler())
+	addr := closed.Listener.Addr().String()
+	closed.Close() // nobody listens there now
+	_, err := waitForHealth(addr, "box")
+	if err == nil || !strings.Contains(err.Error(), "the last attempt:") || !strings.Contains(err.Error(), "connect") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// TestAnInviteWithABadSeedFailsLoud: the invite key's seed is checked where it is used.
+func TestAnInviteWithABadSeedFailsLoud(t *testing.T) {
+	_, err := publishEnrollment(context.Background(), &pkarr.Client{}, clock.New(), wire.Invite{InviteSeed: "x"}, make(ed25519.PublicKey, 32))
+	if err == nil || !strings.Contains(err.Error(), "the invite's seed") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// TestAFailedCopyOfTheBinaryLeavesTheInstalledOne: the copy is made beside the installed binary before anything is
+// replaced, so a copy that cannot be written, or a replace that fails, leaves the binary the service runs.
+func TestAFailedCopyOfTheBinaryLeavesTheInstalledOne(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "bin", "device-access")
+	write(t, target, "the installed binary", 0o755)
+	replaced := 0
+	replace := func(staged, target string) error { replaced++; return os.Rename(staged, target) }
+	// The copy cannot be written: its place is a directory with something in it.
+	write(t, target+".new/inside", "x", 0o600)
+	if err := installBinary(target, replace); err == nil || replaced != 0 {
+		t.Fatalf("a copy that cannot be written: %v, replace ran %d times", err, replaced)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "the installed binary" {
+		t.Fatalf("the installed binary is %q", got)
+	}
+	if err := os.RemoveAll(target + ".new"); err != nil {
+		t.Fatal(err)
+	}
+	// The replace fails: the copy is removed and the installed binary stays.
+	failing := func(string, string) error { return errors.New("the swap failed") }
+	if err := installBinary(target, failing); err == nil || !strings.Contains(err.Error(), "the swap failed") {
+		t.Fatalf("a replace that fails: %v", err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "the installed binary" {
+		t.Fatalf("the installed binary is %q", got)
+	}
+	if _, err := os.Stat(target + ".new"); !os.IsNotExist(err) {
+		t.Fatalf("the copy stays: %v", err)
+	}
+	// And it works: the installed binary is the running one now.
+	if err := installBinary(target, replace); err != nil || replaced != 1 {
+		t.Fatalf("a good install: %v, replace ran %d times", err, replaced)
+	}
+	if got, _ := os.ReadFile(target); string(got) == "the installed binary" {
+		t.Fatal("the binary was not replaced")
+	}
+}
+
+// TestMovingAsideGivesTheOldBinaryBackWhenTheSwapFails: Windows replaces a running binary by renaming it to .old; when
+// the copy then cannot be moved in, the .old goes back and the service path has its binary.
+func TestMovingAsideGivesTheOldBinaryBackWhenTheSwapFails(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "device-access.exe")
+	write(t, target, "old", 0o755)
+	write(t, target+".old", "an .old of an earlier join", 0o755)
+	if err := replaceMovingAside(filepath.Join(dir, "missing.new"), target); err == nil {
+		t.Fatal("a swap of a copy that is not there succeeded")
+	}
+	if got, _ := os.ReadFile(target); string(got) != "old" {
+		t.Fatalf("the service path holds %q", got)
+	}
+	write(t, filepath.Join(dir, "new"), "new", 0o755)
+	if err := replaceMovingAside(filepath.Join(dir, "new"), target); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != "new" {
+		t.Fatalf("the service path holds %q", got)
+	}
+	if got, _ := os.ReadFile(target + ".old"); string(got) != "old" {
+		t.Fatalf("the .old holds %q", got)
+	}
+	first := filepath.Join(dir, "fresh", "device-access.exe") // a first install: nothing to move aside
+	write(t, filepath.Join(dir, "staged"), "first", 0o755)
+	if err := os.MkdirAll(filepath.Dir(first), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceMovingAside(filepath.Join(dir, "staged"), first); err != nil {
+		t.Fatalf("a first install: %v", err)
 	}
 }

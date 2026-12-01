@@ -131,10 +131,12 @@ func sameTree(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// TestARestorePutsBackTheLayoutOf16b7710Exactly: an upgrade of an install of 16b7710 that did not take puts back
-// every file and directory with its content and mode, and removes what did not exist before: the binary of this
-// layout and the state files the new node wrote.
-func TestARestorePutsBackTheLayoutOf16b7710Exactly(t *testing.T) {
+// TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps: an upgrade of an install of 16b7710 that did not take puts
+// back every file and directory with its content and mode, and removes what did not exist before (the binary of this
+// layout), but leaves the state directory as the node that ran last left it: its answers are not dropped
+// (TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried runs it through the supervisor). Without a path to
+// keep, restoreSnapshot puts back everything, the state too, and removes what the new node wrote there.
+func TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
 	before := tree(t, i.root)
@@ -143,76 +145,33 @@ func TestARestorePutsBackTheLayoutOf16b7710Exactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.installNew(t, "the new node")
-	m, err := restoreSnapshot(prev)
+	afterTheNewNode := tree(t, i.root)
+	m, err := restoreSnapshot(prev, i.state)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sameTree(t, "after the restore", tree(t, i.root), before)
+	want := map[string]string{}
+	for path, what := range before {
+		if !strings.HasPrefix(path, i.state) {
+			want[path] = what
+		}
+	}
+	for path, what := range afterTheNewNode {
+		if strings.HasPrefix(path, i.state) {
+			want[path] = what
+		}
+	}
+	sameTree(t, "after the restore", tree(t, i.root), want)
 	if _, err := os.Lstat(i.binary); !os.IsNotExist(err) {
 		t.Errorf("the binary of this layout, which did not exist, is still there: %v", err)
 	}
 	if m.Version != "16b7710" || m.Taken != "2026-11-18T11:06:40Z" || len(m.Paths) != 5 || m.Paths[0].Exists || !m.Paths[1].Exists || !m.Paths[4].Dir {
 		t.Fatalf("the manifest %+v", m)
 	}
-}
-
-// TestASwapTwiceReturnsToTheNewerInstall: rollback swaps the install with the snapshot, keeping the running node's
-// state (its answers, so that no order answered since the upgrade runs again), so a second rollback runs the newer
-// install again; each time the snapshot names the version it holds.
-func TestASwapTwiceReturnsToTheNewerInstall(t *testing.T) {
-	i := newTestInstall(t)
-	i.layOutOld(t)
-	older := tree(t, i.root)
-	dir := t.TempDir()
-	prev, swap := filepath.Join(dir, "state.prev"), filepath.Join(dir, "state.swap")
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Now()); err != nil {
+	if _, err := restoreSnapshot(prev); err != nil {
 		t.Fatal(err)
 	}
-	i.installNew(t, "node v0.8.0")
-	newer := tree(t, i.root)
-
-	rollback := func(running string) manifest {
-		t.Helper()
-		if err := takeSnapshot(swap, i.owned(), running, time.Now()); err != nil {
-			t.Fatal(err)
-		}
-		m, err := restoreSnapshot(prev, i.state)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := replaceDir(swap, prev); err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	// withStateOf is the install of files with the state directory as it is in state.
-	withStateOf := func(files, state map[string]string) map[string]string {
-		merged := map[string]string{}
-		for path, what := range files {
-			if !strings.HasPrefix(path, i.state) {
-				merged[path] = what
-			}
-		}
-		for path, what := range state {
-			if strings.HasPrefix(path, i.state) {
-				merged[path] = what
-			}
-		}
-		return merged
-	}
-	if m := rollback("v0.8.0"); m.Version != "16b7710" {
-		t.Fatalf("the first rollback put back %q", m.Version)
-	}
-	sameTree(t, "after the first rollback", tree(t, i.root), withStateOf(older, newer))
-	write(t, filepath.Join(i.state, "answers.jsonl"), "{\"order_id\":\"1\"}\n{\"order_id\":\"2\"}\n{\"order_id\":\"3\"}\n", 0o600)
-	answeredByTheOlder := tree(t, i.root)
-	if m := rollback("16b7710"); m.Version != "v0.8.0" {
-		t.Fatalf("the second rollback put back %q", m.Version)
-	}
-	sameTree(t, "after the second rollback", tree(t, i.root), withStateOf(newer, answeredByTheOlder))
-	if _, err := os.Lstat(swap); !os.IsNotExist(err) {
-		t.Fatalf("the swap stays: %v", err)
-	}
+	sameTree(t, "after the restore of everything", tree(t, i.root), before)
 }
 
 // TestACutSnapshotIsNoSnapshot: the manifest is written last, so a snapshot a crash cut before it is refused, and the

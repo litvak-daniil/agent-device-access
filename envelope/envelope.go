@@ -12,6 +12,7 @@
 package envelope
 
 import (
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/rand"
@@ -30,8 +31,13 @@ const (
 	Overhead = headerSize + chacha20poly1305.Overhead
 )
 
-func key(shared, ephemeral, recipient []byte) ([]byte, error) {
-	return hkdf.Key(sha256.New, shared, slices.Concat(ephemeral, recipient), Info, chacha20poly1305.KeySize)
+// aead is the cipher of one envelope: its key comes from the shared secret, bound to both public keys.
+func aead(shared, ephemeral, recipient []byte) (cipher.AEAD, error) {
+	k, err := hkdf.Key(sha256.New, shared, slices.Concat(ephemeral, recipient), Info, chacha20poly1305.KeySize)
+	if err != nil {
+		return nil, err
+	}
+	return chacha20poly1305.New(k)
 }
 
 func Seal(recipient *ecdh.PublicKey, plaintext []byte) ([]byte, error) {
@@ -44,11 +50,7 @@ func Seal(recipient *ecdh.PublicKey, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	e, r := eph.PublicKey().Bytes(), recipient.Bytes()
-	k, err := key(shared, e, r)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := chacha20poly1305.New(k)
+	box, err := aead(shared, e, r)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +59,7 @@ func Seal(recipient *ecdh.PublicKey, plaintext []byte) ([]byte, error) {
 		return nil, err
 	}
 	header := slices.Concat([]byte{version}, e, nonce)
-	return aead.Seal(header, nonce, plaintext, slices.Concat([]byte{version}, e, r)), nil
+	return box.Seal(header, nonce, plaintext, slices.Concat([]byte{version}, e, r)), nil
 }
 
 func Open(own *ecdh.PrivateKey, sealed []byte) ([]byte, error) {
@@ -78,13 +80,9 @@ func Open(own *ecdh.PrivateKey, sealed []byte) ([]byte, error) {
 		return nil, err
 	}
 	r := own.PublicKey().Bytes()
-	k, err := key(shared, e, r)
+	box, err := aead(shared, e, r)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := chacha20poly1305.New(k)
-	if err != nil {
-		return nil, err
-	}
-	return aead.Open(nil, nonce, sealed[headerSize:], slices.Concat([]byte{version}, e, r))
+	return box.Open(nil, nonce, sealed[headerSize:], slices.Concat([]byte{version}, e, r))
 }

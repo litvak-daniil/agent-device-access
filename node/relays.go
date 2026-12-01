@@ -44,8 +44,46 @@ type relayPool struct {
 	onEvent  func(relay string, e nostr.Event)
 	notify   func()
 
+	notices noticeLog
+
 	mu     sync.Mutex
 	relays map[string]*relayState
+}
+
+const (
+	noticeEvery    = time.Minute
+	noticeLogChars = 200
+)
+
+// noticeLog logs a relay's NOTICE texts, which anyone running a relay can send as often and as long as it likes
+// (up to a frame of nostr.MaxFrameBytes): per relay the first at once and then at most one a minute, cut to
+// noticeLogChars, with the count of those left out.
+type noticeLog struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+	left map[string]int
+	now  func() time.Time // time.Now when nil
+}
+
+func (n *noticeLog) notice(relay, text string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now := time.Now
+	if n.now != nil {
+		now = n.now
+	}
+	if n.last == nil {
+		n.last, n.left = map[string]time.Time{}, map[string]int{}
+	}
+	if last, logged := n.last[relay]; logged && now().Sub(last) < noticeEvery {
+		n.left[relay]++
+		return
+	}
+	if runes := []rune(text); len(runes) > noticeLogChars {
+		text = string(runes[:noticeLogChars]) + fmt.Sprintf("... (%d characters)", len(runes))
+	}
+	log.Printf("channel %s: NOTICE %q (%d more within the last %v left out)", relay, text, n.left[relay], noticeEvery)
+	n.last[relay], n.left[relay] = now(), 0
 }
 
 func newRelayPool(urls []string, ownNostr string, observe func(relay, date string), onEvent func(relay string, e nostr.Event), notify func()) *relayPool {
@@ -114,10 +152,8 @@ func (p *relayPool) relayLoop(url string) {
 
 func (p *relayPool) connect(url string) (*nostr.Conn, error) {
 	handlers := nostr.Handlers{
-		Event: func(_ string, e nostr.Event) { p.onEvent(url, e) },
-		Notice: func(text string) {
-			log.Printf("channel %s: NOTICE %q", url, text)
-		},
+		Event:  func(_ string, e nostr.Event) { p.onEvent(url, e) },
+		Notice: func(text string) { p.notices.notice(url, text) },
 		Closed: func(conn *nostr.Conn, sub, reason string) {
 			log.Printf("channel %s: the relay closed subscription %q: %q; reconnecting", url, sub, reason)
 			conn.Close()

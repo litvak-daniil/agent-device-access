@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -97,13 +98,6 @@ func (g *Gateway) Payload(name string) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.held[name]
-}
-
-// Inject makes the gateway serve a payload it never checked (a hostile gateway).
-func (g *Gateway) Inject(name string, payload []byte) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.held[name] = payload
 }
 
 // Forget empties the gateway: a restart with an empty cache, or records expired from the DHT.
@@ -232,10 +226,8 @@ func (r *Relay) Subscribers(kind int) int {
 	count := 0
 	for _, filters := range r.subs {
 		for _, f := range filters {
-			for _, k := range f.Kinds {
-				if k == kind {
-					count++
-				}
+			if slices.Contains(f.Kinds, kind) {
+				count++
 			}
 		}
 	}
@@ -425,7 +417,7 @@ func (r *Relay) send(conn *websocket.Conn, message []any) {
 }
 
 func matches(f filter, e nostr.Event) bool {
-	if len(f.Kinds) > 0 && !containsInt(f.Kinds, e.Kind) {
+	if len(f.Kinds) > 0 && !slices.Contains(f.Kinds, e.Kind) {
 		return false
 	}
 	for name, wanted := range map[string][]string{"p": f.P, "e": f.E} {
@@ -434,15 +426,6 @@ func matches(f filter, e nostr.Event) bool {
 		}
 	}
 	return true
-}
-
-func containsInt(list []int, value int) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }
 
 func containsString(list []string, value string) bool {

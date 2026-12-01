@@ -244,7 +244,11 @@ func (n *Node) recoverRunning() error {
 	if wire.Open(n.cfg.OwnerKey, run.Message.Token, &token) == nil {
 		sender = &token.Sub
 	}
-	peeked, _ := wire.PeekOrder(run.Message.Order) // the order ran, so its payload had a valid id
+	peeked, ok := wire.PeekOrder(run.Message.Order)
+	if !ok {
+		// Only an order a node before this check let through (no reply key) can be here: it has no key to answer to.
+		log.Printf("order %q was running when the node stopped, and its payload has no valid id, kind and reply key: the answer is kept, never sent", run.OrderID)
+	}
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: run.OrderID, Host: n.cfg.Name, Decision: "interrupted", Reason: "node restarted while running", Sender: sender}
 	_, err = n.commit(answer, peeked.Kind, run.Path, peeked.Reply, orderHash(run.Message.Order))
 	return err

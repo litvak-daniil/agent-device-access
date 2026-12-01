@@ -4,6 +4,7 @@ package node
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -79,6 +80,9 @@ func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 // stderr (only its stdout goes to NUL) for 19 s; the answer comes execPipeWait after cmd.exe exits.
 func TestExecBackgroundChildDoesNotHoldTheAnswer(t *testing.T) {
 	r := newRig(t)
+	// The child outlives the order by design: end it, or it runs on after the test (this ping is the only one a test
+	// starts).
+	t.Cleanup(func() { _ = exec.Command("taskkill", "/F", "/IM", "ping.exe").Run() })
 	started := time.Now()
 	answer := r.exec("x5", map[string]any{"cmd": "start /b ping -n 20 127.0.0.1 >NUL& echo done"})
 	if elapsed := time.Since(started); elapsed > 4*time.Second {

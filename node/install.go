@@ -29,7 +29,8 @@ import (
 // Each service_<os>.go declares:
 //
 //	requireAdmin()      root (Administrator on Windows) and the service manager, or the error that says what to do
-//	beforeBinaryCopy()  what must happen before the binary is replaced (Windows stops the service)
+//	replaceBinary(staged, target)  put the copy of the binary at staged in place of the installed one (Windows moves
+//	                    the running binary aside first, and puts it back when the swap fails)
 //	startService()      write the service's definition and (re)start it
 //	serviceState()      whether the service runs, and the line check prints about it
 //	removeService()     stop the service and delete its definition, for uninstall
@@ -39,12 +40,14 @@ import (
 
 const (
 	installDirect = "127.0.0.1:7701"
-	joinWaitLimit = 15 * time.Second
 	// The production intervals of the board (CONTRACT.md, "Board"): the owner record every 5 minutes, the node's own
 	// record and the owner's re-announced every hour.
 	installOwnerRecordEveryS = 300
 	installReannounceEveryS  = 3600
 )
+
+// joinWaitLimit is how long join waits for the new service to answer on the direct port (a variable for the tests).
+var joinWaitLimit = 15 * time.Second
 
 // installPaths are where join writes the state, the binary and node.env, and what uninstall removes: the installed
 // ones (paths_<os>.go), or a temporary directory in a test.
@@ -112,7 +115,7 @@ func Join(inviteArg string, codeGateways []string) error {
 	if err != nil {
 		return err
 	}
-	enrolled, err := enrollAndConfigure(ctx, installed, invite, clk, board, beforeBinaryCopy)
+	enrolled, err := enrollAndConfigure(ctx, installed, invite, clk, board, replaceBinary)
 	if err != nil {
 		return err
 	}
@@ -145,10 +148,11 @@ func Join(inviteArg string, codeGateways []string) error {
 }
 
 // enrollAndConfigure is join from the node key to node.env: it loads or creates the node key, publishes the enrollment
-// record (nothing is installed when no gateway takes it), runs beforeBinary, copies the binary, writes node.env, and
+// record (nothing is installed when no gateway takes it), copies the binary beside its place and puts the copy in
+// place with replace (so that a copy that fails leaves the installed binary where it was), writes node.env, and
 // only then removes an owner record of another owner key: a join that fails before node.env names the new owner leaves
 // the running install with its owner's revocations. It returns the gateways' answers to the enrollment record.
-func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client, beforeBinary func() error) (string, error) {
+func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client, replace func(staged, target string) error) (string, error) {
 	ownerKey, err := wire.PublicKey(invite.OwnerKey)
 	if err != nil {
 		return "", err
@@ -167,11 +171,8 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 	if err != nil {
 		return "", err
 	}
-	if err := beforeBinary(); err != nil {
-		return "", err
-	}
-	if err := installBinary(paths.binary); err != nil {
-		return "", fmt.Errorf("copy the binary to %s: %w", paths.binary, err)
+	if err := installBinary(paths.binary, replace); err != nil {
+		return "", fmt.Errorf("install the binary as %s: %w", paths.binary, err)
 	}
 	if err := privateDir(paths.configDir); err != nil {
 		return "", err
@@ -276,7 +277,10 @@ func trimPasted(text string) string {
 
 // publishEnrollment writes the enrollment record under the invite key through every gateway; one 2xx is enough.
 func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Clock, invite wire.Invite, nodeKey ed25519.PublicKey) (string, error) {
-	key := inviteKey(invite)
+	key, err := wire.Seed(invite.InviteSeed)
+	if err != nil {
+		return "", fmt.Errorf("the invite's seed: %w", err)
+	}
 	keyPub := key.Public().(ed25519.PublicKey)
 	v, err := pkarr.BuildRecord(keyPub, records.EnrollmentEntries(invite.Name, nodeKey))
 	if err != nil {
@@ -339,8 +343,10 @@ func Uninstall(purge bool) error {
 	return nil
 }
 
-// installBinary copies the running executable to target, unless it already runs from there.
-func installBinary(target string) error {
+// installBinary copies the running executable to <target>.new, whole and synced, and then replace puts that copy in
+// place of target: a copy that fails (a full disk, a read error) has touched nothing installed. It does nothing when
+// the executable runs from target already.
+func installBinary(target string, replace func(staged, target string) error) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -351,19 +357,50 @@ func installBinary(target string) error {
 	if self == target {
 		return nil
 	}
-	source, err := os.Open(self)
+	data, err := os.ReadFile(self)
 	if err != nil {
 		return err
 	}
-	defer source.Close()
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	data, err := io.ReadAll(source)
-	if err != nil {
+	staged := target + ".new"
+	if err := atomicfile.Write(staged, data, 0o755); err != nil {
 		return err
 	}
-	return atomicfile.Write(target, data, 0o755)
+	if err := replace(staged, target); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	return nil
+}
+
+// replaceMovingAside puts the staged copy in place of target by moving target aside to <target>.old first, the way a
+// running binary is replaced where a file cannot be (Windows). The copy was made whole before this (installBinary),
+// and when the rename into place fails the .old goes back, so that the path the service runs never lacks a binary. An
+// .old that a join before left behind goes first; it is still running only if that join never got to restart the
+// service, and then this fails loud.
+func replaceMovingAside(staged, target string) error {
+	old := target + ".old"
+	if err := os.Remove(old); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s, which an earlier join moved aside: %w", old, err)
+	}
+	moved := true
+	if err := os.Rename(target, old); errors.Is(err, os.ErrNotExist) {
+		moved = false // a first install
+	} else if err != nil {
+		return fmt.Errorf("move the installed binary aside to %s: %w", old, err)
+	}
+	if err := os.Rename(staged, target); err != nil {
+		err = fmt.Errorf("move %s to %s: %w", staged, target, err)
+		if moved {
+			if backErr := os.Rename(old, target); backErr != nil {
+				err = errors.Join(err, fmt.Errorf("and %s could not be moved back: %w", old, backErr))
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 type healthReply struct {
@@ -379,15 +416,22 @@ func waitForHealth(addr, name string) (healthReply, error) {
 	client := wire.NoRedirectHTTP(time.Second)
 	var last healthReply
 	answered := false
+	var lastErr error // why the last attempt did not take
 	for deadline := time.Now().Add(joinWaitLimit); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		resp, err := client.Get("http://" + addr + "/health")
 		if err != nil {
+			lastErr = err
 			continue
 		}
 		var reply healthReply
 		decodeErr := json.NewDecoder(resp.Body).Decode(&reply)
 		resp.Body.Close()
-		if decodeErr != nil || reply.Name != name {
+		if decodeErr != nil {
+			lastErr = fmt.Errorf("the answer is not a health reply: %w", decodeErr)
+			continue
+		}
+		if reply.Name != name {
+			lastErr = fmt.Errorf("the port answers as %q, not %q", reply.Name, name)
 			continue
 		}
 		last, answered = reply, true
@@ -396,7 +440,7 @@ func waitForHealth(addr, name string) (healthReply, error) {
 		}
 	}
 	if !answered {
-		return last, fmt.Errorf("the service did not answer on %s within %s; see: %s", addr, joinWaitLimit, logTail)
+		return last, fmt.Errorf("the service did not answer on %s within %s (the last attempt: %v); see: %s", addr, joinWaitLimit, lastErr, logTail)
 	}
 	return last, nil
 }

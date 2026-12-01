@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,9 @@ func loadConfig() (Config, error) {
 	if len(missing) > 0 {
 		return cfg, fmt.Errorf("missing environment variables: %s", strings.Join(missing, ", "))
 	}
+	if err := checkDirectAddr(cfg.DirectAddr); err != nil {
+		return cfg, err
+	}
 	owner, err := wire.PublicKey(ownerText)
 	if err != nil {
 		return cfg, errors.New("OWNER_KEY is not b64 of 32 bytes")
@@ -82,6 +86,15 @@ func loadConfig() (Config, error) {
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// checkDirectAddr: DIRECT_ADDR is host:port with a port from 1 to 65535, which serveDirect listens on.
+func checkDirectAddr(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if number, convErr := strconv.Atoi(port); err != nil || host == "" || convErr != nil || number < 1 || number > 65535 {
+		return fmt.Errorf("DIRECT_ADDR %q is not host:port with a port from 1 to 65535", addr)
+	}
+	return nil
 }
 
 func seconds(name, text string) (time.Duration, error) {

@@ -46,10 +46,6 @@ func requireAdmin() error {
 	return nil
 }
 
-// beforeBinaryCopy has nothing to do: the copy is renamed over the binary the unit runs, and the restart runs the new
-// one.
-func beforeBinaryCopy() error { return nil }
-
 func startService() error {
 	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", unitFile, err)
@@ -72,9 +68,11 @@ func restartService() error {
 // runs in a unit of its own (detachUpgrade).
 func stopService() error { return systemctl("stop", serviceName) }
 
+// serviceInstalled: a unit file that cannot be examined counts as installed, so that the step that needs it fails
+// with the reason.
 func serviceInstalled() bool {
-	_, err := os.Stat(unitFile)
-	return err == nil
+	found, err := present(unitFile)
+	return found || err != nil
 }
 
 // upgradeUnit is the transient unit a detached upgrade runs in. Its fixed name makes a second detached upgrade fail
@@ -104,14 +102,18 @@ func nodeLogTail() string {
 }
 
 func serviceState() (running bool, line string) {
-	state, _ := exec.Command("systemctl", "is-active", serviceName).Output()
+	state, err := exec.Command("systemctl", "is-active", serviceName).Output()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) { // is-active exits 3 for a unit that is not active, and still prints its state
+		return false, fmt.Sprintf("service %s: cannot ask systemd: %v", serviceName, err)
+	}
 	text := strings.TrimSpace(string(state))
 	return text == "active", fmt.Sprintf("service %s is %s", serviceName, text)
 }
 
 func removeService() ([]string, error) {
-	if _, err := os.Stat(unitFile); err != nil {
-		return nil, nil
+	if found, err := present(unitFile); err != nil || !found {
+		return nil, err
 	}
 	if err := systemctl("disable", "--now", serviceName); err != nil {
 		return nil, err
@@ -121,11 +123,6 @@ func removeService() ([]string, error) {
 	}
 	return []string{unitFile}, systemctl("daemon-reload")
 }
-
-// runService runs the node: systemd starts it as any program.
-func runService(node func()) { node() }
-
-func privateDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 
 func systemctl(args ...string) error {
 	cmd := exec.Command("systemctl", args...)

@@ -38,6 +38,11 @@ func openStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	// MkdirAll leaves the mode of a directory that exists; the state holds the node key (CONTRACT.md, "State on disk").
+	// On Windows Chmod touches the read-only bit only, and join's privateDir has set the DACL.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
 	return &Store{dir: dir}, nil
 }
 

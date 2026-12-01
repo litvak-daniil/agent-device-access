@@ -186,7 +186,7 @@ func TestOrderChecks(t *testing.T) {
 		{"bad token signature", orderMessage(otherOwnerToken, r.order("a2", nil)), "bad token signature", nil},
 		{"token expired", orderMessage(r.token(map[string]any{"exp": testNow}), r.order("a3", nil)), "token expired", "claude"},
 		{"a token of contract v2", orderMessage(r.token(map[string]any{"v": 1}), r.order("a0", nil)), "bad token signature", nil},
-		{"bad order signature", orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("a4"), "host": "box", "kind": "echo", "args": map[string]any{"text": "x"}, "issued_at": testNow})), "bad order signature", "claude"},
+		{"bad order signature", orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("a4"), "host": "box", "kind": "echo", "args": map[string]any{"text": "x"}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})), "bad order signature", "claude"},
 		{"wrong host", orderMessage(r.token(nil), r.order("a5", map[string]any{"host": "other"})), "wrong host", "claude"},
 		{"host not in token", orderMessage(r.token(map[string]any{"hosts": r.hosts("other")}), r.order("a6", nil)), "host not in token", "claude"},
 		{"the token names this name with another device key", orderMessage(r.token(map[string]any{"hosts": anotherDevice}), r.order("a61", nil)), "host not in token", "claude"},
@@ -195,7 +195,7 @@ func TestOrderChecks(t *testing.T) {
 		{"order too old", orderMessage(r.token(nil), r.order("a9", map[string]any{"issued_at": testNow - 601})), "order too old", "claude"},
 		{"order from the future", orderMessage(r.token(nil), r.order("b1", map[string]any{"issued_at": testNow + 61})), "order from the future", "claude"},
 		// Two faults at once: the earlier check must win.
-		{"token expired beats bad order signature", orderMessage(r.token(map[string]any{"exp": testNow - 1}), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("b2"), "host": "box", "kind": "echo", "issued_at": testNow})), "token expired", "claude"},
+		{"token expired beats bad order signature", orderMessage(r.token(map[string]any{"exp": testNow - 1}), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("b2"), "host": "box", "kind": "echo", "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})), "token expired", "claude"},
 		{"wrong host beats kind not in token", orderMessage(r.token(map[string]any{"kinds": []string{}}), r.order("b3", map[string]any{"host": "other"})), "wrong host", "claude"},
 	}
 	for _, c := range cases {
@@ -497,7 +497,7 @@ func TestARepeatMustBeTheSameSignedOrder(t *testing.T) {
 	r := newRig(t)
 	real := orderMessage(r.token(nil), r.order("same", map[string]any{"kind": "exec", "args": map[string]any{"cmd": "echo secret"}}))
 	first := r.handle(real)
-	unsigned := wire.B64([]byte(fmt.Sprintf(`{"v":3,"typ":"order","order_id":%q,"host":"box","kind":"exec","args":{},"issued_at":%v}`, testID("same"), testNow))) + ".x"
+	unsigned := wire.B64([]byte(fmt.Sprintf(`{"v":3,"typ":"order","order_id":%q,"host":"box","kind":"exec","args":{},"issued_at":%v,"reply_x25519":%q}`, testID("same"), testNow, wire.B64(r.reply.PublicKey().Bytes())))) + ".x"
 	for _, copyOf := range []wire.OrderMessage{orderMessage("x", unsigned), orderMessage(real.Token, unsigned)} {
 		other := r.handle(copyOf)
 		if other.Decision != "refused" || other.Reason != "order id already used by another order" || other.Sender != nil || other.Output != "" {
@@ -526,7 +526,7 @@ func TestRefusalsBeforeTheOrderSignatureAreNotStored(t *testing.T) {
 	cases := map[string]wire.OrderMessage{
 		"token expired":       orderMessage(r.token(map[string]any{"exp": testNow - 86400*365}), r.order("expired", nil)),
 		"token revoked":       orderMessage(r.token(map[string]any{"jti": testID("revoked")}), r.order("revoked", nil)),
-		"bad order signature": orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("unsigned"), "host": "box", "kind": "echo", "args": map[string]any{}, "issued_at": testNow})),
+		"bad order signature": orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("unsigned"), "host": "box", "kind": "echo", "args": map[string]any{}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})),
 	}
 	for reason, msg := range cases {
 		for range 20 {

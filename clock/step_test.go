@@ -2,6 +2,7 @@ package clock
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +91,19 @@ func TestOldSamplesDoNotOutvoteFreshOnes(t *testing.T) {
 	}
 	if moved := c.Now().Sub(truth) - held; moved < -time.Second || moved > time.Second {
 		t.Fatalf("one lying gateway of two moved the corrected time by %v", moved)
+	}
+}
+
+// TestTheLocalClockIsComparedByItsWallReading: time.Now() carries a monotonic reading, and Sub of two such times
+// ignores a step of the wall clock between them, so the 30 s warning would never log after one. The clock keeps and
+// compares the wall reading only.
+func TestTheLocalClockIsComparedByItsWallReading(t *testing.T) {
+	c := &Clock{Local: time.Now, Monotonic: func() time.Duration { return 0 }}
+	c.Observe("wss://r1", dateOf(time.Now()))
+	if strings.Contains(c.startWall.String(), "m=") {
+		t.Fatalf("the first sample's local time %s carries a monotonic reading", c.startWall)
+	}
+	if strings.Contains(c.wall().String(), "m=") {
+		t.Fatalf("the local time %s carries a monotonic reading", c.wall())
 	}
 }

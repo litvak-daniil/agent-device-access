@@ -26,7 +26,7 @@ var orderFields = []string{"v", "typ", "order_id", "host", "kind", "args", "issu
 var errAmbiguousPayload = errors.New("a key is repeated, or differs from another key only by case")
 
 // PeekedOrder is what the node reads from an order payload before any signature is checked: the id that names the
-// order in its store, the kind for the journal, the key the channel seals the answer to, and the issue time, which the
+// order in its store, the kind for the journal, the key the channel seals the answer to (an order without one could run, and its answer could never be sent), and the issue time, which the
 // channel reads only for a repeat (a byte-identical copy of an order whose signature checked; 0 when not a number).
 type PeekedOrder struct {
 	ID       string
@@ -43,7 +43,7 @@ const maxKindBytes = 64
 // keeps the last of repeated keys: a payload with such keys could name one id to them and another to the node, so it
 // has no id here, and neither has a payload whose id is not 32 lowercase hex characters. The kind goes into the log,
 // the journal and answers.jsonl and the reply key into answers.jsonl before any signature is checked, so a payload
-// whose kind is not a string of 1-64 bytes, or whose reply_x25519 is there and is not b64 of 32 bytes, has no id
+// whose kind is not a string of 1-64 bytes, or whose reply_x25519 is missing or is not b64 of 32 bytes, has no id
 // either: an unchecked payload must not choose the size of what the node writes.
 func PeekOrder(blob string) (PeekedOrder, bool) {
 	p, _, _ := strings.Cut(blob, ".")
@@ -62,13 +62,11 @@ func PeekOrder(blob string) (PeekedOrder, bool) {
 	if json.Unmarshal(members["kind"], &peeked.Kind) != nil || len(peeked.Kind) == 0 || len(peeked.Kind) > maxKindBytes {
 		return PeekedOrder{}, false
 	}
-	if rawReply, named := members["reply_x25519"]; named {
-		if json.Unmarshal(rawReply, &peeked.Reply) != nil {
-			return PeekedOrder{}, false
-		}
-		if key, err := Unb64(peeked.Reply); err != nil || len(key) != 32 {
-			return PeekedOrder{}, false
-		}
+	if json.Unmarshal(members["reply_x25519"], &peeked.Reply) != nil { // a missing key unmarshals to an error too
+		return PeekedOrder{}, false
+	}
+	if key, err := Unb64(peeked.Reply); err != nil || len(key) != 32 {
+		return PeekedOrder{}, false
 	}
 	_ = json.Unmarshal(members["issued_at"], &peeked.IssuedAt)
 	return peeked, true

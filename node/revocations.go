@@ -81,6 +81,13 @@ func (r *Revocations) Held() (payload []byte, timestamp uint64, revSeq int64, re
 	return r.payload, r.held.Timestamp, r.held.RevSeq, len(r.held.Jtis)
 }
 
+// Payload returns the payload held (nil when none) and its rev_seq.
+func (r *Revocations) Payload() ([]byte, int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.payload, r.held.RevSeq
+}
+
 // forgetOwnerRecordOfAnotherOwner removes a kept record that owner does not check: the record of a previous owner
 // key says nothing about the new owner's tokens, and the node does not start with a record its owner key does not
 // check.

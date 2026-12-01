@@ -5,7 +5,9 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -64,8 +66,16 @@ func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 
 func TestExecBackgroundChildDoesNotHoldTheAnswer(t *testing.T) {
 	r := newRig(t)
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	t.Cleanup(func() { // the child outlives the order by design: end it, or it runs on after the test
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
 	started := time.Now()
-	answer := r.exec("x5", map[string]any{"cmd": "sleep 20 & echo done"})
+	answer := r.exec("x5", map[string]any{"cmd": "sleep 20 & echo $! > '" + pidFile + "'; echo done"})
 	if elapsed := time.Since(started); elapsed > 4*time.Second {
 		t.Fatalf("the answer waited %v for a background child", elapsed)
 	}

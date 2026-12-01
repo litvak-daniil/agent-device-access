@@ -193,41 +193,52 @@ func (c *Conn) handle(data []byte) {
 	if json.Unmarshal(data, &parts) != nil || len(parts) == 0 || json.Unmarshal(parts[0], &kind) != nil {
 		return
 	}
-	text := func(i int) string {
+	// text is parts[i] as a string; false when it is missing or is not one, and then the message is skipped.
+	text := func(i int) (string, bool) {
 		var s string
-		if i < len(parts) {
-			_ = json.Unmarshal(parts[i], &s)
+		if i >= len(parts) || json.Unmarshal(parts[i], &s) != nil {
+			return "", false
 		}
-		return s
+		return s, true
 	}
 	switch kind {
 	case "EVENT":
 		var e Event
-		if len(parts) < 3 || json.Unmarshal(parts[2], &e) != nil {
+		sub, ok := text(1)
+		if !ok || len(parts) < 3 || json.Unmarshal(parts[2], &e) != nil {
 			return
 		}
 		if c.handlers.Event != nil {
-			c.handlers.Event(text(1), e)
+			c.handlers.Event(sub, e)
 		}
 	case "OK":
 		var accepted bool
-		if len(parts) < 4 || json.Unmarshal(parts[2], &accepted) != nil {
+		id, ok := text(1)
+		message, messageOK := text(3)
+		if !ok || !messageOK || len(parts) < 4 || json.Unmarshal(parts[2], &accepted) != nil {
 			return
 		}
 		c.mu.Lock()
-		wait := c.okWait[text(1)]
+		wait := c.okWait[id]
 		c.mu.Unlock()
 		if wait != nil {
 			select {
-			case wait <- OK{Accepted: accepted, Message: text(3)}:
+			case wait <- OK{Accepted: accepted, Message: message}:
 			default: // the relay repeated its OK for this id; the first one stands
 			}
 		}
 	case "EOSE", "CLOSED":
-		sub := text(1)
+		sub, ok := text(1)
+		if !ok {
+			return
+		}
 		reason := ""
 		if kind == "CLOSED" {
-			reason = text(2)
+			if len(parts) > 2 { // the reason may be left out, but not be something else than a string
+				if reason, ok = text(2); !ok {
+					return
+				}
+			}
 			if reason == "" {
 				reason = "no reason given"
 			}
@@ -242,8 +253,9 @@ func (c *Conn) handle(data []byte) {
 			c.handlers.Closed(c, sub, reason)
 		}
 	case "NOTICE":
-		if c.handlers.Notice != nil {
-			c.handlers.Notice(text(1))
+		notice, ok := text(1)
+		if ok && c.handlers.Notice != nil {
+			c.handlers.Notice(notice)
 		}
 	}
 }

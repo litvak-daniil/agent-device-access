@@ -2,15 +2,19 @@ package nostr_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/coder/websocket"
 
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
 	"github.com/litvak-daniil/agent-device-access/nostr"
@@ -123,5 +127,68 @@ func TestDialFollowsNoRedirect(t *testing.T) {
 	_, err := nostr.Dial(ctx, "ws://"+strings.TrimPrefix(redirector.URL, "http://"), nostr.Handlers{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "answered 302") || reached.Load() != 0 {
 		t.Fatalf("dial: %v; the redirect target was called %d times", err, reached.Load())
+	}
+}
+
+// TestAMessageWithAFieldOfTheWrongTypeIsSkipped: a relay is trusted for nothing, so a message whose subscription id,
+// notice or reason is not a string reaches no handler (it used to arrive with an empty string in its place); the
+// well-formed message after it does.
+func TestAMessageWithAFieldOfTheWrongTypeIsSkipped(t *testing.T) {
+	key, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := nostr.Event{CreatedAt: 1, Kind: 1}
+	if err := event.Sign(key); err != nil {
+		t.Fatal(err)
+	}
+	eventJSON, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		for _, message := range []string{
+			`["EVENT",5,` + string(eventJSON) + `]`, `["NOTICE",5]`, `["CLOSED","orders",7]`,
+			`["EVENT","orders",` + string(eventJSON) + `]`, `["NOTICE","fine"]`,
+		} {
+			if err := ws.Write(r.Context(), websocket.MessageText, []byte(message)); err != nil {
+				return
+			}
+		}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	var mu sync.Mutex
+	var seen []string
+	note := func(what string) { mu.Lock(); seen = append(seen, what); mu.Unlock() }
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := nostr.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nostr.Handlers{
+		Event:  func(sub string, _ nostr.Event) { note("event " + sub) },
+		Notice: func(text string) { note("notice " + text) },
+		Closed: func(_ *nostr.Conn, sub, reason string) { note("closed " + sub + " " + reason) },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		mu.Lock()
+		done := len(seen) >= 2
+		mu.Unlock()
+		if done {
+			break
+		}
+	}
+	time.Sleep(100 * time.Millisecond) // anything wrongly dispatched after the two
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"event orders", "notice fine"}; !slices.Equal(seen, want) {
+		t.Fatalf("the handlers saw %q, want %q", seen, want)
 	}
 }

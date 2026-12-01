@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Version is the field `v` of every signed payload of contract v3; another value is refused.
@@ -121,7 +122,7 @@ func CheckURLs(what string, urls []string, schemes ...string) error {
 		for _, scheme := range schemes {
 			known = known || (strings.HasPrefix(url, scheme) && len(url) > len(scheme))
 		}
-		if !known || strings.ContainsAny(url, ", \t\n'\"") {
+		if !known || strings.ContainsAny(url, ",'\"") || strings.ContainsFunc(url, unicode.IsSpace) {
 			return fmt.Errorf("%s: %q is not a %s URL", what, url, strings.Join(schemes, " or "))
 		}
 	}

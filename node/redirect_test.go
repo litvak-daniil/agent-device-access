@@ -84,3 +84,30 @@ func TestJoinAndCheckFollowNoRedirectOfTheDirectPort(t *testing.T) {
 		t.Fatalf("the redirect target was called %d times", got)
 	}
 }
+
+// TestAConflictTheReadCannotSettleNamesTheRead: a gateway answers the device record's PUT with 409 and fails the read
+// that should say what it holds; the log says both, not only the 409.
+func TestAConflictTheReadCannotSettleNamesTheRead(t *testing.T) {
+	capture := captureLog(t)
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPut {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer gateway.Close()
+	r := newRig(t)
+	r.node.cfg.Gateways, r.node.cfg.Relays = []string{gateway.URL}, []string{"wss://relay.example"}
+	board, err := newBoard(r.node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if board.publishOwn(context.Background()) {
+		t.Fatal("a 409 counted as the record taken")
+	}
+	logged := capture.text()
+	if !strings.Contains(logged, ": 409") || !strings.Contains(logged, "the read of the newest record after the 409 gave") || !strings.Contains(logged, ": 500") {
+		t.Fatalf("the log:\n%s", logged)
+	}
+}

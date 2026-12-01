@@ -49,11 +49,15 @@ func Check() error {
 		return errors.New("the node is not installed")
 	}
 
-	health, err := readHealth(installDirect)
+	direct, err := directOf(env)
 	if err != nil {
-		report(false, "direct port %s: %v; see: %s", installDirect, err, logTail)
+		report(false, "%s: %v; join writes it", installed.envFile, err)
+	}
+	health, err := readHealth(direct)
+	if err != nil {
+		report(false, "direct port %s: %v; see: %s", direct, err, logTail)
 	} else {
-		report(health.Name == env["NODE_NAME"] && health.NodeKey == wire.B64(pub), "direct port %s answers as %s with node key %s", installDirect, health.Name, health.NodeKey)
+		report(health.Name == env["NODE_NAME"] && health.NodeKey == wire.B64(pub), "direct port %s answers as %s with node key %s", direct, health.Name, health.NodeKey)
 	}
 
 	served, detail := boardCheck(pub, wire.CommaList(env["PKARR_GATEWAYS"]))
@@ -108,6 +112,15 @@ func readHealth(addr string) (healthReply, error) {
 	defer resp.Body.Close()
 	var reply healthReply
 	return reply, json.NewDecoder(resp.Body).Decode(&reply)
+}
+
+// directOf is the port the node listens on, as node.env names it; installDirect, with the error, when it names none
+// that works, so that the check still looks where join puts it.
+func directOf(env map[string]string) (string, error) {
+	if err := checkDirectAddr(env["DIRECT_ADDR"]); err != nil {
+		return installDirect, err
+	}
+	return env["DIRECT_ADDR"], nil
 }
 
 // readEnvFile reads node.env, the `NAME=value` lines join wrote.

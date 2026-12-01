@@ -72,3 +72,26 @@ func TestAllowedKindsKeepsItsWhitespaceAndEmptyHandling(t *testing.T) {
 		}
 	}
 }
+
+// TestDirectAddrIsValidatedAndCheckReadsIt: a DIRECT_ADDR that is not host:port stops the node at start, and check
+// looks at the port node.env names, not at the one join writes.
+func TestDirectAddrIsValidatedAndCheckReadsIt(t *testing.T) {
+	r := newRig(t)
+	setJoinedEnv(t, r, []string{"info"})
+	for _, bad := range []string{"7701", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:70000", "127.0.0.1:http", ":7701"} {
+		t.Setenv("DIRECT_ADDR", bad)
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "DIRECT_ADDR") {
+			t.Errorf("DIRECT_ADDR=%q: err %v", bad, err)
+		}
+	}
+	t.Setenv("DIRECT_ADDR", "127.0.0.1:9001")
+	if cfg, err := loadConfig(); err != nil || cfg.DirectAddr != "127.0.0.1:9001" {
+		t.Fatalf("a good DIRECT_ADDR: %+v %v", cfg.DirectAddr, err)
+	}
+	if addr, err := directOf(map[string]string{"DIRECT_ADDR": "127.0.0.1:9001"}); err != nil || addr != "127.0.0.1:9001" {
+		t.Fatalf("check reads %q (%v)", addr, err)
+	}
+	if addr, err := directOf(map[string]string{"DIRECT_ADDR": "nope"}); err == nil || addr != installDirect {
+		t.Fatalf("an invalid value: %q (%v)", addr, err)
+	}
+}

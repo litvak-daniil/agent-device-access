@@ -71,7 +71,7 @@ func assertNothingStored(t *testing.T, r *rig) {
 // node read different ids; every such payload is refused before it can enter the store, the journal or the outbox.
 func TestOrderWithoutAValidIDIsRefusedAndLeavesNothing(t *testing.T) {
 	hexID := testID("valid")
-	rest := `"host":"box","kind":"echo","args":{"text":"hi"},"issued_at":1800000000`
+	rest := `"host":"box","kind":"echo","args":{"text":"hi"},"issued_at":1800000000,"reply_x25519":"` + wire.B64(make([]byte, 32)) + `"`
 	payloads := map[string]string{
 		"id with a percent escape":        `{"v":1,"typ":"order","order_id":"%zz",` + rest + `}`,
 		"id with a newline":               `{"v":1,"typ":"order","order_id":"a\nb",` + rest + `}`,
@@ -149,7 +149,7 @@ func TestUnattributedRefusalIsAnsweredButNotStored(t *testing.T) {
 func TestIDsWithANewlineCannotForgeALogLine(t *testing.T) {
 	capture := captureLog(t)
 	r := newRig(t)
-	payload := `{"v":3,"typ":"order","order_id":"` + testID("k") + `","host":"box","kind":"x\nFORGED kind","args":{},"issued_at":1800000000}`
+	payload := `{"v":3,"typ":"order","order_id":"` + testID("k") + `","host":"box","kind":"x\nFORGED kind","args":{},"issued_at":1800000000,"reply_x25519":"` + wire.B64(make([]byte, 32)) + `"}`
 	r.handle(orderMessage("x", signRaw(r.sender.priv, payload)))
 	if !strings.Contains(capture.text(), `"x\nFORGED kind"`) {
 		t.Fatalf("the quoted kind is not in the log:\n%s", capture.text())
@@ -169,6 +169,7 @@ func TestTheFieldsReadBeforeTheChecksAreBounded(t *testing.T) {
 		"an empty kind":              {"kind": "", "reply_x25519": reply},
 		"a kind that is a number":    {"kind": 5, "reply_x25519": reply},
 		"no kind":                    {"reply_x25519": reply},
+		"no reply key":               {"kind": "echo"},
 		"a reply key of 30,000":      {"kind": "echo", "reply_x25519": big},
 		"a reply key of 31 bytes":    {"kind": "echo", "reply_x25519": wire.B64(make([]byte, 31))},
 		"a reply key that is null":   {"kind": "echo", "reply_x25519": nil},
@@ -196,8 +197,8 @@ func TestTheFieldsReadBeforeTheChecksAreBounded(t *testing.T) {
 	}
 	r := newRig(t)
 	edge := r.sign(r.sender.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("edge"), "host": "box",
-		"kind": strings.Repeat("k", 64), "args": map[string]any{}, "issued_at": testNow})
+		"kind": strings.Repeat("k", 64), "reply_x25519": reply, "args": map[string]any{}, "issued_at": testNow})
 	if answer := r.handle(orderMessage(r.token(nil), edge)); answer.Reason != "kind not in token" {
-		t.Fatalf("a kind of 64 bytes without a reply key: %+v", answer)
+		t.Fatalf("a kind of 64 bytes: %+v", answer)
 	}
 }

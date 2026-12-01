@@ -76,6 +76,11 @@ func (c *Clock) init() {
 	}
 }
 
+// wall is Local() as a wall-clock reading only. time.Now() carries a monotonic reading too, and Sub of two times that
+// both carry one subtracts the monotonic readings, so a step of the wall clock would stay invisible in every
+// comparison with the local clock.
+func (c *Clock) wall() time.Time { return c.Local().Round(0) }
+
 // steady is the local clock of the first sample carried forward on the monotonic clock: it moves with the time that
 // passes and never with a step of the wall clock.
 func (c *Clock) steady(mono time.Duration) time.Time {
@@ -94,7 +99,7 @@ func (c *Clock) Observe(source, date string) {
 	c.init()
 	at := c.Monotonic()
 	if !c.started {
-		c.startWall, c.startMono, c.started = c.Local(), at, true
+		c.startWall, c.startMono, c.started = c.wall(), at, true
 	}
 	samples := append(c.sources[source], sample{offset: server.Add(dateResolution).Sub(c.steady(at)), at: at})
 	if len(samples) > SamplesPerSource {
@@ -157,7 +162,7 @@ func (c *Clock) ahead(at time.Duration) time.Duration {
 	if !c.settled {
 		return 0
 	}
-	return c.steady(at).Add(c.offset).Sub(c.Local())
+	return c.steady(at).Add(c.offset).Sub(c.wall())
 }
 
 // largestAgreeingGroup is the largest set of values that all lie within Agreement of one of them (the first such set
@@ -215,7 +220,7 @@ func median(values []time.Duration) time.Duration {
 
 // offsetsText names each source with its Date header minus the local clock now.
 func (c *Clock) offsetsText(names []string, offsets []time.Duration, at time.Duration) string {
-	toLocal := c.steady(at).Sub(c.Local())
+	toLocal := c.steady(at).Sub(c.wall())
 	text := ""
 	for i, name := range names {
 		if i > 0 {
