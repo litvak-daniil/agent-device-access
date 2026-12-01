@@ -1,2 +1,4 @@
-# Written by the Supabase CLI (supabase link and version checks): local state, never committed.
+# Written by the Supabase CLI (supabase link and version checks; supabase start, the local stack of CONTRIBUTING.md):
+# local state, never committed.
 .temp/
+.branches/

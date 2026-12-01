@@ -57,7 +57,34 @@ deliberate format change; the TypeScript must then match it.
    ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), plus `gofmt -l .`, which must print nothing.
 2. The Python commands check the VM tests themselves (`tests/`); run them when you change `tests/`.
 3. The VM tests (`flow`, `live`, `quickstart`, and `issuer` from `pyproject.toml`) need the Lima VM
-   `device-access-test` (above); the `issuer` test also needs a Supabase test project of your own (its
-   variables are in `tests/flow/test_issuer.py`). They are not run in CI. The `live` test publishes test records to
-   the public gateways and relays: run it only when a change touches the board, the channel or the clock, and say
-   in the pull request which VM tests you ran.
+   `device-access-test` (above); the `issuer` test also needs a Supabase test project of your own, or the local
+   stack below (its variables are in `tests/flow/test_issuer.py`). They are not run in CI. The `live` test publishes
+   test records to the public gateways and relays: run it only when a change touches the board, the channel or the
+   clock, and say in the pull request which VM tests you ran.
+
+### The issuer test on a local Supabase
+
+Supabase CLI 3.4 or later and Docker; from the repository root, in one shell. The stack runs only what the issuer
+uses (Postgres, Auth, PostgREST, the gateway, the Edge Runtime) and applies `supabase/migrations/`. The local Edge
+Runtime gives the function `SUPABASE_URL` and `SUPABASE_SECRET_KEYS` (`{"default": <the stack's secret key>}`)
+itself, so the env file holds only the three secrets of `supabase/README.md`. `config.toml` reads the Google client
+from the shell: any value starts the stack, and Google sign-in itself does not work locally (`login --password` does).
+
+```sh
+export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
+supabase start -x studio,realtime,storage-api,imgproxy,logflare,vector,supavisor,postgres-meta,mailpit
+d=$(mktemp -d) && umask 077 && supabase status -o json > "$d/status.json"
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["SECRET_KEY"])' "$d/status.json" > "$d/secret"
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > "$d/password"
+email="owner-$(python3 -c 'import secrets; print(secrets.token_hex(4))')@example.com"
+python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[2], "password": open(sys.argv[1]).read().strip(), "email_confirm": True}))' "$d/password" "$email" | curl -fsS http://127.0.0.1:54321/auth/v1/admin/users -H "apikey: $(cat "$d/secret")" -H 'Content-Type: application/json' -d @- | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' > "$d/admin_id"
+{ printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'ISSUER_ADMINS=%s\n' "$(cat "$d/admin_id")"; printf 'PKARR_GATEWAYS=%s\n' 'https://pkarr.pubky.app,https://relay.pkarr.org'; } > "$d/functions.env"
+supabase functions serve --env-file "$d/functions.env" > "$d/serve.log" 2>&1 & serve=$!
+until grep -q 'Serving functions' "$d/serve.log"; do sleep 1; done
+DEVICE_ACCESS_ISSUER=http://127.0.0.1:54321 DEVICE_ACCESS_ISSUER_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["PUBLISHABLE_KEY"])' "$d/status.json")" DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE="$d/secret" DEVICE_ACCESS_TEST_ADMIN_EMAIL="$email" DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE="$d/password" uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1
+kill "$serve"; supabase stop
+```
+
+`supabase stop` keeps the database for the next `supabase start` (`supabase db reset` empties it), so each run makes
+an owner of its own, with a fresh owner key. The function's log (one line per call, with the caller's `aal`) is
+`$d/serve.log`.

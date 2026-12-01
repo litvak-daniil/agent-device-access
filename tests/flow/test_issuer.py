@@ -3,14 +3,16 @@ and need it once he enrolled one, the owner adds a device through the issuer, us
 by the owner's rule or his approval, a user revokes his own pass and the device refuses it, the owner imports the Mac's
 ledger and revokes a pass of it, and the issuer's audit holds every step and no secret.
 
-Stand: the Supabase test project set up by supabase/README.md (the migrations, the function `issuer` with a test
-OWNER_SEED, ISSUER_ADMINS naming the admin below, PKARR_GATEWAYS the public gateways of wire/public.go, TOTP on as
-supabase/config.toml [auth.mfa.totp] has it); the public gateways and relays; the Lima VM `device-access-test` of
+Stand: the Supabase test project set up by supabase/README.md, or a local stack of supabase/ (CONTRIBUTING.md, "The
+issuer test on a local Supabase") (the migrations, the function `issuer` with a test OWNER_SEED, ISSUER_ADMINS naming
+the admin below, PKARR_GATEWAYS the public gateways of wire/public.go, TOTP on as supabase/config.toml
+[auth.mfa.totp] has it); the public gateways and relays; the Lima VM `device-access-test` of
 tests/flow/test_flow.py, fresh (no device-access path), which the test starts, purges and stops. `ssh -R` forwards only
 the download of the binary (a file server on dist/).
 
 Configuration, all required; a missing one fails the test with its name:
-  DEVICE_ACCESS_ISSUER                     the project URL https://<ref>.supabase.co
+  DEVICE_ACCESS_ISSUER                     the project URL https://<ref>.supabase.co, or http:// on the loopback for a
+                                           local stack (http://127.0.0.1:54321)
   DEVICE_ACCESS_ISSUER_KEY                 its publishable key (public)
   DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE  a 0600 file with the project's secret key sb_secret_...; only the test uses
                                            it, as the apikey header: the Auth admin API for its users and the admin's
@@ -180,8 +182,11 @@ class IssuerSetup:
 
 def issuer_setup() -> IssuerSetup:
     url = required("DEVICE_ACCESS_ISSUER").rstrip("/")
-    if not url.startswith("https://"):
-        pytest.fail(f"DEVICE_ACCESS_ISSUER {url!r} is not the project URL https://<ref>.supabase.co")
+    if not url.startswith("https://") and not is_loopback_http(url):
+        pytest.fail(
+            f"DEVICE_ACCESS_ISSUER {url!r} is not the project URL https://<ref>.supabase.co (http:// only on the "
+            "loopback, for a local Supabase)"
+        )
     secret_key = owner_only_file_text("DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE")
     if not secret_key.startswith("sb_secret_"):
         pytest.fail("DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE does not hold a secret key sb_secret_...")
@@ -192,6 +197,13 @@ def issuer_setup() -> IssuerSetup:
         admin_email=required("DEVICE_ACCESS_TEST_ADMIN_EMAIL"),
         admin_password=owner_only_file_text("DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE"),
     )
+
+
+def is_loopback_http(url: str) -> bool:
+    """http:// on the loopback, a local Supabase (`supabase start`): the CLI takes it as cli/lab.go checkIssuerURL
+    does."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")
 
 
 def required(variable: str) -> str:
