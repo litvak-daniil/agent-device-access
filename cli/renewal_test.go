@@ -28,7 +28,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// renewalItem is the store item renewal:<name> as README "Passes from an issuer" documents it. The tests read it
+// renewalItem is the store item renewal:<name> as docs/issuer.md, "Renewal", documents it. The tests read it
 // strictly, so that a renamed or an added field fails here.
 type renewalItem struct {
 	Jti       string   `json:"jti"`
@@ -306,7 +306,7 @@ func (d *fakeDevice) received(t *testing.T) []string {
 	return slices.Clone(d.passes)
 }
 
-// holdRenewalLock takes the lock README names, <config dir>/renewal.lock, as another device-access command renewing a
+// holdRenewalLock takes the lock docs/issuer.md names, <config dir>/renewal.lock, as another device-access command renewing a
 // pass would; the returned function lets it go.
 func holdRenewalLock(t *testing.T) func() {
 	t.Helper()

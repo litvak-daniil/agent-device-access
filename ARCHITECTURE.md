@@ -1,0 +1,257 @@
+# How agent-device-access works
+
+For someone who will read or change the code. The [README](README.md) says how to use it, [`CONTRACT.md`](CONTRACT.md)
+says what goes over the wire and onto disk; this file follows each path from the command a person types to its effect
+and names the code of every step. A code reference is always a link whose text is `package.Function` or `Type.Method` in
+backticks and whose target is the file that declares it, as [`Node.Handle`](node/node.go); in the issuer's TypeScript,
+`module.function`, as [`handlers.passRoute`](supabase/functions/issuer/handlers.ts). `internal/archdoc` fails when such
+a link names a file or a declaration that is not there. Contract sections are quoted: CONTRACT "Node checks" 3.
+
+## The parties and what each holds
+
+1. **Owner**, on a Mac: in the store (the login Keychain, or 0600 files) the owner Ed25519 key (`owner-key`), the
+   open invites (`invite:<device>`, `short-code:<device>`), the ledger of granted passes (`passes`) and the
+   revocations (`revocations`); the pinned devices in `known_devices`. In issuer mode the issuer holds the key, the
+   ledger and the revocations.
+2. **User** (a person, Claude, Codex): its own Ed25519 seed and the pass that names its public key, together the
+   bundle (`DEVICE_ACCESS_BUNDLE`, or the store item `sender:<name>`). A pass from the issuer also has its request in
+   `renewal:<name>` and its key in `request-key[:<agent>]`; the login session is `issuer-session`.
+3. **Device**: the node. `/etc/device-access/node.env` holds its name, the owner's public key, the gateways, the
+   relays and the allowed kinds; `/var/lib/device-access` holds its own key (`node-key.txt`), the answers given
+   (`answers.jsonl`), the journal and the newest owner record.
+4. **Board**: two public Pkarr gateways in front of the Mainline DHT; signed records only. **Channel**: three public
+   Nostr relays; signed events with encrypted content. Both are trusted for nothing (CONTRACT "Parties and keys" 4).
+5. **Issuer** (optional): one Supabase project; the owner seed as the function's secret `OWNER_SEED`, a rule per user,
+   the ledger of passes, the pending requests, the revocations and the audit (`supabase/migrations`).
+
+Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are derived from it
+([`keys.Derive`](keys/keys.go); CONTRACT "Parties and keys" 5).
+
+## From a command to its code
+
+[`main.main`](cmd/device-access/main.go) calls [`cli.Main`](cli/cli.go), which maps an error to exit code 1 (255 for
+`exec`). [`cli.dispatch`](cli/cli.go) sends the device's commands (`run`, `join`, `check`, `uninstall`, `version`)
+to [`cli.runDevice`](cli/device.go) without opening anything else. Every other command first opens the store
+([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the known devices and the issuer
+([`cli.openIssuer`](cli/issuer.go), nil when `DEVICE_ACCESS_ISSUER` is unset), so that a bad configuration is the
+error; then the owner's commands go to [`cli.runOwner`](cli/owner.go), the users' to [`cli.runUser`](cli/user.go).
+[`cli.openOwner`](cli/owner.go) is the one place that picks where the owner key lives: `localMode`
+(cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the interface `ownerMode`.
+
+## Add a device
+
+1. **`add jetson-1` on the Mac.** The name, the download URL, the kinds and the relays are checked; without
+   `--sha256` the sha256 is read from `<URL>.sha256`, over https only. The owner key is made when there is none.
+   [`owner.add`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go), [`localMode.ensureKey`](cli/owner_local.go);
+   CONTRACT "Install on a device".
+2. **The invite.** A one-time invite key is made and its public half kept as `invite:<device>` for 24 hours; the
+   invite (name, owner key, invite seed, gateways, relays, kinds, expiry) is signed by the mode: the owner key here,
+   or the issuer's `POST /sign-invite`. [`owner.invite`](cli/owner.go), [`issuer.signInvite`](cli/issuer.go);
+   CONTRACT "Payloads" 5.
+3. **The short code.** 60 random bits; the invite is sealed under a key derived from the code and published as a
+   board record under another key derived from it. `add` prints the one line (with the sha256) and the two short
+   lines, then waits. [`owner.publishCode`](cli/code.go), [`Code.Seal`](shortcode/shortcode.go),
+   [`cli.installLine`](cli/owner.go); CONTRACT "Short code", "Board" 5.4.
+4. **`join` on the device.** Root and systemd are required. A code is opened from its record; the invite's signature,
+   name, URLs and kinds are checked, then its expiry against the gateways' `Date` headers.
+   [`cli.runJoin`](cli/device.go), [`node.Join`](node/install.go), [`node.readInvite`](node/install.go),
+   [`node.inviteUnderCode`](node/install.go), [`wire.OpenInvite`](wire/payloads.go); CONTRACT "Install on a device" 1.
+5. **Enrollment, then install.** The node key is loaded or made, and the enrollment record (name, node key) is published
+   under the invite key; when no gateway takes it, nothing is installed. Then the binary, `node.env`, the unit,
+   `systemctl restart`, and a wait for `/health` with the invited name. [`node.enrollAndConfigure`](node/install.go),
+   [`node.publishEnrollment`](node/install.go), [`node.waitForHealth`](node/install.go); CONTRACT "Board" 5.3.
+6. **Back on the Mac.** `add` polls the enrollment records every 5 s and reads the code's record back every 15 s:
+   records for two devices, or a code record it did not write, stop it (someone else used the invite or the code).
+   It pins `<name> <node key>` (a different key pinned before fails), registers the device with the issuer in issuer
+   mode, deletes the invite and empties the code's record, then waits for the device record and says "is ready".
+   [`owner.waitForEnrollment`](cli/owner.go), [`owner.enrollment`](cli/owner.go), [`owner.watchCode`](cli/code.go),
+   [`owner.pinAndUseUp`](cli/owner.go), [`issuerMode.registerDevice`](cli/owner_issuer.go),
+   [`owner.waitForDeviceRecord`](cli/owner.go). `enroll` finishes an `add` that stopped waiting
+   ([`owner.enroll`](cli/owner.go)).
+7. **The node runs.** It reads `node.env` (every variable required), loads its state and settles an order cut by a
+   restart, then pings the gateways, fetches the owner record, publishes its device record (Nostr key, X25519 key,
+   relays) hourly, opens the relays and serves the direct port. [`node.Run`](node/run.go),
+   [`node.loadConfig`](node/config.go), [`Node.recoverRunning`](node/node.go), [`Board.run`](node/board.go),
+   [`Board.publishOwn`](node/board.go), [`Link.start`](node/link.go); CONTRACT "Node behaviour", "Board" 5.1.
+
+## Give a pass locally
+
+1. **`pass claude --devices jetson-1 --days 1`.** The name, kinds and days are checked, and the user's key pair is
+   made here, on the owner's Mac. [`cli.runPass`](cli/owner.go), [`owner.pass`](cli/owner.go).
+2. **Signing.** Every device must be pinned in `known_devices`, or the pass is refused ("not enrolled"): the pass
+   names each device by name and node key, so a device takes it only with both its own. The pass gets the kinds, the
+   expiry and a random jti, is signed with the owner key, and its jti and expiry go to the ledger that `revoke`
+   checks. [`localMode.signPass`](cli/owner_local.go), [`wire.Sign`](wire/blob.go); CONTRACT "Payloads" 1, D1.
+3. **The bundle.** Name, seed and pass as b64 JSON on stdout, the warning and the revoke command on stderr.
+   [`cli.bundleText`](cli/user.go); CONTRACT "Parties and keys" 2. In issuer mode step 2 is the issuer's
+   `POST /pass` naming the `sub`, which only an owner with a second factor may do
+   ([`issuerMode.signPass`](cli/owner_issuer.go)).
+
+## Get a pass from the issuer
+
+1. **`login`.** GitHub or Google through the browser (OAuth PKCE, the answer to `127.0.0.1:53682`), or email and
+   password; when the account has a TOTP factor, its code; the session is kept as `issuer-session`.
+   [`cli.login`](cli/login.go), [`cli.loginPassword`](cli/login.go), [`issuer.secondFactor`](cli/mfa.go),
+   [`cli.keepLogin`](cli/login.go).
+2. **`request jetson-1 --kinds info,exec --days 1 [--agent claude]`.** This machine's key for that agent name is made
+   once and kept, so an approved request and a renewal get a pass for the same key. Only its public key is sent, in
+   `POST /pass`, under the renewal lock. [`cli.request`](cli/request.go), [`cli.requestKey`](cli/request.go),
+   [`issuer.requestPass`](cli/issuer.go); design §3.3.
+3. **The issuer decides.** The access token must be a user of the project. Every device named must be registered (404
+   otherwise). An owner naming `sub` gets the pass `via: "owner"`; a request inside the user's rule (devices, kinds, at
+   most `max_days`) gets it `via: "rule"`, named `<rule sub>` or `<rule sub>_<agent>`; a request matching an approval
+   the owner gave (same key, devices, kinds, agent) gets it `via: "approval"`; any other is stored as pending and
+   answered 202. A grant signs the pass and records it with an audit row; a user's ninth live pass is refused (an
+   owner's pass is not counted). [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
+   [`handlers.passRoute`](supabase/functions/issuer/handlers.ts),
+   [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
+   [`handlers.insideRule`](supabase/functions/issuer/handlers.ts),
+   [`handlers.approves`](supabase/functions/issuer/handlers.ts),
+   [`handlers.grant`](supabase/functions/issuer/handlers.ts).
+4. **Approval.** On 202 the CLI prints the request id; the owner lists and approves with `approve`, and the user sends
+   the same `request` again. [`cli.approve`](cli/request.go),
+   [`handlers.approveRoute`](supabase/functions/issuer/handlers.ts).
+5. **Keeping the pass.** The pass must be for this key, of contract v3, with the jti the issuer named. The item
+   `renewal:<name>` is written first (its renewal off unless `via` is `rule` or absent), then the pass as
+   `sender:<name>`, the default user. [`cli.issuedIdentity`](cli/issuer.go), [`cli.grantedRenewal`](cli/renewal.go),
+   [`cli.keep`](cli/user.go); CONTRACT "Senders" 2.
+6. **Renewal at half-life.** Before every `info` and `exec`, a pass with a renewal item that is past half its life is
+   due, unless a renewal failed less than an hour ago and the pass is still valid. The command takes
+   `renewal.lock` (5 s; longer when the pass has run out), looks again, sends the same request on the same key, and
+   stores the new pass; the old one stays valid until its expiry. A 202 turns renewal off; a failure leaves a valid
+   pass in use with one stderr line, and stops a run-out one naming `login` and the same `request`.
+   [`cli.renewIfDue`](cli/renewal.go), [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go),
+   [`cli.renew`](cli/renewal.go), [`cli.failed`](cli/renewal.go); [`docs/issuer.md`](docs/issuer.md), "Renewal".
+
+## Run a command
+
+`exec` and `info` take this path; `exec` is described. CONTRACT "Senders", "Channel" and "Node checks" specify it.
+
+1. **`exec jetson-1 -- uname -a`.** The words after `--` are joined with spaces, as ssh does; the CLI waits for the
+   command's `--timeout-s` (60 by default) plus 30 s, `info` 30 s. [`cli.runExec`](cli/user.go),
+   [`cli.runInfo`](cli/user.go), [`cli.ask`](cli/user.go).
+2. **Load the pass.** `DEVICE_ACCESS_BUNDLE` when set, else the store item of `--sender`, `DEVICE_ACCESS_SENDER` or
+   the default user. The pass's `sub` must be the user's name and its `sender_key` the seed's public key, or nothing
+   is sent. [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go); CONTRACT "Senders" 2.
+3. **Renew if due**, as above. [`cli.renewIfDue`](cli/renewal.go).
+4. **Find the device.** Its node key comes from the pass's `hosts` (a device not named there is an error). The
+   newest device record whose signature checks is read from every gateway; one older than a timestamp seen before
+   is refused as a rollback (`board-timestamps.json`). It gives the device's Nostr key, X25519 key and relays.
+   [`board.newest`](cli/board.go), [`board.raiseFloor`](cli/board.go), [`Client.GetNewest`](pkarr/client.go),
+   [`records.ParseDevice`](records/records.go); CONTRACT "Senders" 1, "Board" 3, 5.1.
+5. **The order.** A random 32-hex order id, the kind, the arguments, `issued_at` and the user's X25519 key for the
+   reply, signed with the user's key; sent with the pass as one order message. [`cli.orderMessage`](cli/user.go);
+   CONTRACT "Payloads" 2-3.
+6. **Through the relays.** The CLI subscribes for answers on every relay of the device record (at least one must
+   take it), seals the message to the device's X25519 key in an order event, and publishes it; one relay's OK is
+   enough. Every 10 s without an answer it subscribes again where its subscription is lost and publishes a fresh
+   copy. [`channel.Open`](channel/channel.go), [`Channel.Deliver`](channel/channel.go),
+   [`Channel.publish`](channel/channel.go), [`Channel.reconnectLost`](channel/channel.go),
+   [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go); CONTRACT "Channel" 3, 5, 8.
+7. **The device receives.** One websocket per relay holds the subscription for order events to the node's Nostr key,
+   reconnecting with backoff. Each relay's read loop checks its own events: id and signature, kind and `p` tag before
+   the id counts as seen; content of at most 65,536 characters that opens with the node's X25519 key into an order
+   message (a pass and an order). Copies seen before, or of an order still queued or running, are dropped; at most 64
+   wait. Drops are counted by reason and logged at most once a minute. [`relayPool.relayLoop`](node/relays.go),
+   [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go), [`inbound.openOrder`](node/inbound.go),
+   [`dropLog.drop`](node/inbound.go); CONTRACT "Channel" 7, 7.1.
+8. **One order at a time.** The work loop starts only once the clock's sources agree (CONTRACT "Clock"), then hands
+   each order to the node; the direct port `127.0.0.1:7701` hands its orders to the same function.
+   [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
+   [`node.directHandler`](node/direct.go).
+9. **The device's checks, in order; the first failure refuses.** 0: the order payload, read unsigned, must be one JSON
+   object with a valid id ("bad order id"). An id handled before gets the stored answer only for a byte-identical order
+   ("order id already used by another order" otherwise). Then: the pass is signed by the owner key ("bad token
+   signature"), not expired by the corrected time, not in the newest owner record ("token revoked"); the order is signed
+   by the pass's `sender_key`; it is for this device's name; the pass names this device by name and node key; the kind
+   is in the pass and allowed on this device; `issued_at` is within 600 s back and 60 s ahead. A refusal at checks 0-4
+   is answered but not stored; at checks 0 and 1 (no valid id, no owner-signed pass) the channel answers nothing, the
+   direct port does. [`wire.PeekOrder`](wire/order_id.go), [`Node.check`](node/node.go),
+   [`Revocations.Has`](node/revocations.go), [`Node.namedIn`](node/node.go), [`Node.answerNotStored`](node/node.go);
+   CONTRACT "Node checks" 0-9.
+10. **Run.** `running.json` is written first, so a restart answers the order "interrupted" and never runs it again.
+    `exec` runs `/bin/sh -c <cmd>` as root in its own process group, in `/`, stdin `/dev/null`; at the timeout the
+    group is killed ("interrupted"); the output keeps its last 64 KiB. Wrong arguments are "bad args".
+    [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go),
+    [`node.systemInfoText`](node/info.go); CONTRACT "Kinds of command".
+11. **Commit before sending.** The answer is signed by the node key and appended to `answers.jsonl`, then the
+    journal; `running.json` goes. A failed write stops the node. [`Node.commit`](node/node.go); CONTRACT "State on
+    disk" 2-4.
+12. **The answer goes out in chunks.** A repeat is answered on the channel at most once per 5 s per order, and not for
+    an order issued more than 1230 s ago. The signed answer is sealed to the order's reply key, in pieces of 40,960
+    bytes, one event each, and queued; it is published to every relay at once and counts as delivered when one relay
+    took every piece. A relay that says `rate-limited` is skipped for 10 s, `banned` for 5 minutes. An answer no relay
+    took is tried again on a relay's connect or after 5 s, and dropped after 10 minutes: the sender's next copy gets it
+    from `answers.jsonl`. [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go),
+    [`nostr.AnswerEvents`](nostr/channel.go), [`outbound.add`](node/outbound.go),
+    [`outbound.flushLoop`](node/outbound.go), [`relayPool.publishEverywhere`](node/relays.go),
+    [`relayPool.pauseIfAsked`](node/relays.go); CONTRACT "Channel" 4, 7.2, D5.
+13. **The CLI checks the answer.** An event counts only when its signature checks, the device record's Nostr key
+    signed it, it is addressed to this user and answers one of the order events sent, and it opens with the user's
+    X25519 key; pieces are joined by index. The joined answer must be signed by the node key from the pass and name
+    this order id and device; an answer with no sender (the pass did not check) is an error, not a refusal.
+    [`Channel.take`](channel/channel.go), [`nostr.OpenContent`](nostr/channel.go), [`cli.checkedAnswer`](cli/user.go);
+    CONTRACT "Senders" 3.
+14. **The result.** `exec` prints the output and exits with the device's exit code; a refusal or a cut order prints
+    `device-access: jetson-1 refused the order: <reason>` and exits 255. [`cli.runExec`](cli/user.go).
+
+## Revoke
+
+1. **Local mode.** `revoke <jti>` must name a pass in the ledger or one revoked before. The newest owner record on
+   the board is read first; one newer than this Mac's last is another writer's (the issuer), and the revoke stops
+   before anything is stored. The jti is added, passes expired more than a day ago are dropped, `rev_seq` goes up,
+   the record must fit one packet, the state is stored, published through every gateway and read back.
+   [`owner.revoke`](cli/owner.go), [`localMode.revoke`](cli/owner_local.go),
+   [`localMode.checkNoNewerOwnerRecord`](cli/owner_local.go), [`records.ParseOwner`](records/records.go);
+   CONTRACT "Board" 5.2, "Senders" 5.
+2. **Issuer mode.** The same command sends `POST /revoke`: the owner (with a second factor) revokes any pass, a user
+   their own. The issuer reads the board, refuses with 409 when a newer owner record is there, stores the next state
+   (users fill it to 16 revoked passes, the owner to 24), publishes and reads back.
+   [`issuerMode.revoke`](cli/owner_issuer.go), [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts).
+3. **The device learns.** Every 5 minutes (`OWNER_RECORD_EVERY_S`) and at start the node reads the owner record from
+   every gateway and takes it only when the owner key signed it and it is newer than the one held; it is written to
+   `owner-record.txt` before use, and re-published unchanged every hour so that it stays on the DHT. From then on check
+   3 refuses the pass "token revoked". [`Board.fetchOwner`](node/board.go), [`Revocations.Offer`](node/revocations.go),
+   [`Board.reannounceOwner`](node/board.go); CONTRACT "Board" 5.2, "State on disk" 5.
+
+## Packages
+
+1. `cmd/device-access`: `main`, which only calls `cli.Main`.
+2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`,
+   `shortcode`, `wire`, `internal/atomicfile`.
+3. `node`: the device: join, check, run, uninstall, the checks and the work. Imports `clock`, `keys`, `nostr`,
+   `pkarr`, `records`, `shortcode`, `wire`, `internal/atomicfile`.
+4. `channel`: the sender's side of the channel. Imports `keys`, `nostr`, `records`, `wire`.
+5. `nostr`: events, relay connections, and the channel's order and answer events for both sides. Imports
+   `envelope`, `wire`.
+6. `records`: the four board records. Imports `keys`, `pkarr`, `wire`.
+7. `pkarr`: signed packets, their DNS content and the gateway client. Imports `wire`.
+8. `shortcode`: the short code's keys and seal. Imports `wire`.
+9. `wire` (signed blobs, payloads, names and ids), `envelope`, `keys`, `clock`, `internal/atomicfile`: import no
+   package of this module.
+10. Tests: `contract` (the contract suite, a node as a black box), `internal/fakes` (gateways and relays in-process),
+    `internal/issuervectors` (the Go side of the issuer's test vectors), `internal/archdoc` (this file's references).
+11. `supabase/functions/issuer`: the issuer, TypeScript on Deno; `lib.ts` rebuilds the Go formats.
+
+So the protocol packages never import `cli`, `node` or `channel`, `node` and `channel` never import each other, and
+only `cli` imports `node`. That is how the imports stand at this commit (`go list -f '{{.Imports}}' ./...`); no test
+enforces it.
+
+## Rules the code follows
+
+1. **Errors name what failed and stop.** A command's error says what failed and what to run next
+   (`no gateway took the owner record (...); ... run device-access revoke <jti> again`); the node stops when its
+   configuration is missing or an answer cannot be written ([`node.loadConfig`](node/config.go),
+   [`Node.commit`](node/node.go)). Nothing is skipped silently: a dropped event is logged with its reason.
+2. **Configuration is explicit.** Every setting is an environment variable or a flag listed in
+   [`docs/reference.md`](docs/reference.md), "Configuration, all explicit"; the node's are all required; whether the
+   owner key is local or in the issuer is decided once, in [`cli.openOwner`](cli/owner.go).
+3. **Nothing in the middle is trusted.** Gateways and relays carry bytes. The device checks the owner's signature
+   on the pass and the owner record and the user's on the order; the user checks the device's on the answer; board
+   records and channel events are checked by signature before they are used ([`wire.Open`](wire/blob.go),
+   [`records.ParseDevice`](records/records.go), [`Channel.take`](channel/channel.go)), and a board record older than
+   one seen before is refused.
+4. **One implementation of each protocol piece.** Signed blobs and payloads live in `wire`, board records in
+   `records`, the channel's events in `nostr/channel.go` for the node and the sender alike, the envelope in
+   `envelope`. The issuer's TypeScript reproduces the Go formats and `internal/issuervectors` checks it against
+   `supabase/functions/issuer/testdata/vectors.json`.

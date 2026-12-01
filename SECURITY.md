@@ -1,7 +1,8 @@
 # Security
 
 agent-device-access hands out root on Linux devices by signature, so a flaw here is serious. Section names in
-brackets point at [`CONTRACT.md`](CONTRACT.md) (the wire contract v3), [`README.md`](README.md) and
+brackets point at [`CONTRACT.md`](CONTRACT.md) (the wire contract v3), [`README.md`](README.md),
+[`docs/reference.md`](docs/reference.md) ("reference" below), [`docs/issuer.md`](docs/issuer.md) and
 [`docs/design/supabase-issuer.md`](docs/design/supabase-issuer.md) (the issuer design, "design" below), where each
 statement comes from.
 
@@ -32,12 +33,12 @@ statement comes from.
    order must be signed by the key the pass names; the owner record (the revocations) must be signed by the owner key
    and be newer than the one held [CONTRACT "Node checks" 1-8, "Board" 5.2].
 3. So whoever holds the owner key controls every device that joined it. In local mode the key is in the owner's macOS
-   login Keychain, online whenever the Mac is [README "Known limits" 1]; in issuer mode it is a secret of the
+   login Keychain, online whenever the Mac is [reference "Known limits" 1]; in issuer mode it is a secret of the
    Supabase function (see The issuer).
 4. The invite's signature does not prove who made it; that comes from the owner pasting the line from his own machine
    [CONTRACT "Payloads" 5]. The short code is a secret until the device joined: whoever learns it first can make the
    device join his own owner key; `add` watches the record and fails, and `join` and `add` print the owner key to
-   compare [README "Known limits" 8, CONTRACT D11].
+   compare [reference "Known limits" 8, CONTRACT D11].
 5. The binary: the two short lines trust the HTTPS server of the download URL; the one line checks a sha256 before
    anything runs: the owner's (`add --sha256`), or else the one the release serves beside the binary, which `add`
    reads over https and which catches a download other than the release's file, not a release that is not the
@@ -46,7 +47,7 @@ statement comes from.
 ### What gateways and relays can and cannot do
 
 The board runs on public Pkarr gateways and the channel on public Nostr relays, not run by this project; the defaults
-are in [README "Configuration, all explicit" 4]. They carry bytes: they may drop, delay, repeat, alter or forge
+are in [reference "Configuration, all explicit" 4]. They carry bytes: they may drop, delay, repeat, alter or forge
 records and events, and serve old records; the node and the sender catch all of that [CONTRACT "Parties and keys" 4].
 
 They can:
@@ -54,11 +55,11 @@ They can:
 1. Drop or delay anything, which stops orders and answers. Withholding the newest owner record delays a revocation
    (inference: a node learns of a revocation only from a record a gateway serves [CONTRACT "Board" 5.2], so every
    gateway it uses would have to withhold it).
-2. See who talks to whom: Nostr keys, times and sizes, not contents [README "Known limits" 4]. The device record is
+2. See who talks to whom: Nostr keys, times and sizes, not contents [reference "Known limits" 4]. The device record is
    public and names the device's keys and relays, not its name [CONTRACT E11].
-3. Move a device's clock when most of them lie together [README "Known limits" 3] (see The clock).
+3. Move a device's clock when most of them lie together [reference "Known limits" 3] (see The clock).
 4. Rate-limit or ban: relay.damus.io bans an IP that sends more than about 5 events in 7 s; the other relays carry
-   on [README "Known limits" 4, CONTRACT "Channel" 7.2].
+   on [reference "Known limits" 4, CONTRACT "Channel" 7.2].
 
 They cannot:
 
@@ -85,8 +86,8 @@ They cannot:
 4. A user's private key is made on the user's machine and never leaves it; the issuer sees only its public key
    [design §2, goal 1].
 5. The issuer is not on the order path. When the project is paused (free plan, a week without calls) or down, passes
-   already issued keep working; new passes and revocations wait until it is up [README "Passes from an issuer",
-   design §3.7.1]. Keep passes short.
+   already issued keep working; new passes and revocations wait until it is up [docs/issuer.md "When the project
+   is paused or down", design §3.7.1]. Keep passes short.
 6. Every grant, refusal, approval and revocation is a row of the table `audit` [design §2, goal 5].
 
 ### `exec` is root
@@ -95,18 +96,18 @@ They cannot:
    "Quick start", CONTRACT "Kinds of command" 4.1]. Give `exec` only to a user you would give a root shell, with a
    short `--days`, and revoke it when done.
 2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it can run the granted kinds on the
-   named devices until it expires [README "Cloud mode and agents"].
-3. Any local user of the device can reach the direct port on `127.0.0.1:7701` [README "What runs where" 1]: send
+   named devices until it expires [reference "Cloud mode and agents"].
+3. Any local user of the device can reach the direct port on `127.0.0.1:7701` [reference "What runs where" 1]: send
    orders (they still need a valid pass and a signed order) and read `GET /journal`, which names order ids, senders,
    kinds and decisions, not commands or outputs [CONTRACT "Direct port", "Node checks" (the journal entry), E15].
 
 ### Revocation latency
 
 1. An online device fetches the owner record every 5 minutes (`OWNER_RECORD_EVERY_S` 300) [CONTRACT "Board" 5.2,
-   README "Known limits" 2]; the issuer flow test measured 234.79 s [README "Passes from an issuer" 5].
+   reference "Known limits" 2]; the issuer flow test measured 234.79 s [docs/issuer.md 5].
 2. An offline device keeps the last list it took. A BEP44 record may leave the DHT about 2 hours after its last put;
    devices re-announce the owner record every hour, but when every device was offline longer than that, a device
-   that comes back may not find the revocation: run the same `revoke` again [README "Known limits" 2].
+   that comes back may not find the revocation: run the same `revoke` again [reference "Known limits" 2].
 3. A revoked pass stays listed until a day after it expires; about 24 fit in one record, and beyond that `revoke`
    fails loud [CONTRACT E7].
 4. In issuer mode a revocation also needs the project to be up (see The issuer, 5).
@@ -114,14 +115,14 @@ They cannot:
 ### The clock
 
 1. A device takes its time from the `Date` headers of the gateways and relays, since a 443-only firewall drops NTP.
-   The clock moves only when most sources, and at least two, agree within 5 s [CONTRACT "Clock", D6, E18; README
+   The clock moves only when most sources, and at least two, agree within 5 s [CONTRACT "Clock", D6, E18; reference
    "Known limits" 3].
 2. One lying source cannot move it; most of them together can, and the pass expiry and the order window are checked
    against that time [CONTRACT "Node checks" 2 and 8], so they could make an expired pass pass or a valid one fail
    (inference).
 3. Until the sources first agree, orders wait on the channel and the direct port answers 503 [CONTRACT E18, E28].
 4. A device whose clock is so far behind that TLS certificates are not yet valid reaches no source; a suspend leaves
-   the device behind by the time suspended, for up to an hour [README "Known limits" 3, CONTRACT "Clock"].
+   the device behind by the time suspended, for up to an hour [reference "Known limits" 3, CONTRACT "Clock"].
 
 ### Cryptography
 
@@ -133,7 +134,7 @@ They cannot:
 
 ### Other known limits
 
-From [README "Known limits"]:
+From [reference "Known limits"]:
 
 1. `answers.jsonl` on the device keeps every answer to an order its sender signed under a valid pass and is never
    pruned (5).

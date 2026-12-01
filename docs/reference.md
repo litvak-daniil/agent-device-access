@@ -1,0 +1,184 @@
+# Reference
+
+What the [README](../README.md)'s Quick start leaves out: each step in detail, the commands, the configuration, where
+everything lives, the known limits and what the code has run on. How the code does it:
+[`ARCHITECTURE.md`](../ARCHITECTURE.md); the wire: [`CONTRACT.md`](../CONTRACT.md) (v3).
+
+## Adding a device, in detail
+
+Three roles: the **owner** issues keys on his Mac; **users** (each Claude, Codex or person has its own key and pass,
+and many users can share one device) run orders; the **device** runs the node.
+
+1. Owner, per device, on the Mac: `bin/device-access add jetson-1` prints one line for the device, then waits until
+   the device has joined and says it is ready. For an amd64 device add `--arch amd64`. The line carries the sha256 of
+   the release binary, which `add` reads from the `.sha256` file beside it in the release
+   ([`release.md`](release.md)); `--sha256 <hex>` puts yours there instead, say of a binary you built yourself.
+
+   `add` signs with the owner key already in the Mac's store (by default the Keychain service `device-access`) and
+   makes one only when there is none: on a Mac that already holds an owner key, the new device joins that owner. For
+   a separate owner, run its commands with a store and config dir of their own, such as
+   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<another name> XDG_CONFIG_HOME=<new dir>` ("Configuration, all explicit").
+2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`). It
+   downloads the release binary, checks its sha256 before anything runs, and installs it as a service, the invite
+   going in on stdin, never in the process list. To type by hand instead, `add` also prints two short lines, with the
+   code it drew in place of `K7QM-3XRA-9TPW`; they do not check the download. When `add` could not read the sha256,
+   it prints only these and says why.
+
+   Then `sudo device-access check` says whether it works (the service, the node key, the board record, the relays),
+   and `systemctl is-active device-access-node` says `active`.
+
+   An agent on the owner's Mac runs step 1 the same way (in the background, since `add` waits for the join) and hands
+   the first line `add` printed on stdout to a person at the device, or, where it has ssh to the device, runs it
+   there with `ssh -t jetson-1 "$line"` (the line in `$line`; `-t` lets sudo ask for the password; over ssh the
+   line, invite included, stands in the arguments of the device's shell while it runs, readable by its local users).
+3. Owner, per user: `pass` prints the user's bundle, a secret like an API key. One pass per agent.
+4. User or agent: one command, with the bundle in its environment (an agent's secret), or kept in a Mac's Keychain
+   with `use`. `use -` reads the bundle from stdin instead, so that it stands in no process's arguments and no shell
+   history.
+
+`tests/flow/test_quick_start.py` runs the README's Quick start lines, read from the README, on a fresh VM (the build
+line rather than the release download; the device's download from a file server of its own, serving the binary built
+from this tree).
+
+## What runs where
+
+1. Device (Linux with systemd, arm64 or amd64): `device-access run`, a system unit (`device-access-node.service`,
+   root, started at boot, restarted one second after any exit). Files: `/usr/local/bin/device-access`,
+   `/etc/device-access/node.env` (0600), the unit, and the state with the node key in `/var/lib/device-access`. It
+   writes its device record to the board (two public Pkarr gateways) and keeps a subscription on three public Nostr
+   relays; it calls out on TCP 443 only. Its direct port listens on `127.0.0.1:7701` only.
+2. The owner's Mac: the owner key, the open invites, the ledger of passes and the revocations in the login Keychain
+   (service `device-access`), the enrolled devices in `~/.config/device-access/known_devices`.
+3. A user: its bundle in `DEVICE_ACCESS_BUNDLE`, or kept by `device-access use` (the Keychain on macOS, a 0600 file
+   in `$XDG_CONFIG_HOME/device-access/secrets/` elsewhere).
+
+Nothing in the middle is trusted: the device checks the owner's signature on the pass and the user's on the order,
+the user checks the device's signature on the answer, the board records are signed, the channel's contents are
+encrypted to their recipient (CONTRACT.md, "Parties and keys").
+
+## Commands
+
+Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
+[--relays ..] [--wait 10m]` (makes the owner key when there is none; the download URL defaults to
+`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/device-access-linux-<arch>`;
+without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only); `enroll <device>` (finish an `add`
+that stopped waiting);
+`pass <user> --devices a,b [--kinds info,exec] [--days 7]`; `revoke <jti>` (the jti is printed by `pass`); `devices`.
+User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
+passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. Device: `join <code>|<invite>|- [--gateways ..]` (a
+code's record is read through the gateways compiled into the binary, or `--gateways`; `add` prints the flag when the
+owner's gateways are others), `check`, `run`, `uninstall [--purge]`, `version`. The issuer's commands (`login`,
+`mfa enroll`, `logout`, `request`, `approve`, `import`) are in [`issuer.md`](issuer.md).
+
+`exec` prints the output and exits with the device's exit code; 255 means device-access itself failed, or the device
+refused or cut the order (the reason is on stderr). `status` says who you are, when your pass expires, when a pass
+from `request` renews itself, its devices and kinds, and whether each device is online (its record on the board is
+younger than 70 minutes; a node writes it at start and every hour).
+
+## Cloud mode and agents
+
+A cloud agent, or any machine without a Keychain, gets its own narrow, short pass:
+`device-access pass claude-cloud --devices jetson-1 --kinds info --days 1`, and the printed bundle goes into the
+agent's secret `DEVICE_ACCESS_BUNDLE`. **The bundle is a secret like an API key**: whoever holds it can run the
+granted kinds on the named devices until it expires; never paste it into a chat, a log or a commit; revoke it with
+`device-access revoke <jti>` when the work is done. One pass per agent (claude, codex, claude-cloud), so that one
+can be revoked alone.
+
+## Configuration, all explicit
+
+1. `DEVICE_ACCESS_BUNDLE`: a user's bundle; when set, it is the user (`--sender` must name the same user or none).
+2. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain, service `DEVICE_ACCESS_KEYCHAIN_SERVICE`, default
+   `device-access`) or `file` (0600 files in `$XDG_CONFIG_HOME/device-access/secrets/`); unset: the Keychain on macOS,
+   files elsewhere. Values reach `security` on stdin, never in a process argument.
+3. `XDG_CONFIG_HOME` (default `~/.config`): `device-access/known_devices` (the owner's enrolled devices),
+   `device-access/board-timestamps.json` (the highest timestamp verified per key: an older board record is never
+   taken) and `device-access/renewal.lock` (held while a command renews a pass, [`issuer.md`](issuer.md)).
+   `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file (as in 16b7710); `board-timestamps.json` then sits
+   next to it.
+4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
+   `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
+   An invite carries the owner's lists to the device; the device record tells users its relays.
+5. On the device: `/etc/device-access/node.env`, written by `join` (CONTRACT.md, "Install on a device").
+6. `DEVICE_ACCESS_ISSUER`: the issuer project's URL. Set, every owner signing goes through the issuer and the local
+   owner key is never read; unset, everything stays local. `DEVICE_ACCESS_ISSUER_KEY` (the project's publishable
+   key) is then required. `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to use instead of the session `login` keeps
+   (tests, CI).
+
+## Known limits
+
+1. The owner key is in the Mac's login Keychain, online whenever the Mac is: anyone who runs code as the owner on the
+   Mac can sign passes. An offline owner key is a later step.
+2. A revocation reaches a device within 5 minutes (its fetch of the owner record). A BEP44 record may expire from the
+   DHT after about 2 hours without a put: devices re-announce the owner record every hour, but when every device is
+   offline longer than that, a device that comes back may not find the revocation. Keep passes short, and run the
+   same `revoke` again after a device was offline long.
+3. Time on the device comes from the `Date` headers of the gateways and relays (no NTP under a 443-only firewall):
+   the clock moves only when most sources, and at least two, agree within 5 s, so one lying source cannot move it, but
+   most of them together can. A device whose clock is so far behind that TLS certificates are not yet valid cannot
+   reach any source. A step of the local clock (NTP after boot, `date -s`) moves nothing; a suspend leaves the device
+   behind by the time suspended for up to an hour.
+4. Gateways and relays see who talks to whom (Nostr keys, times, sizes), not what: contents are encrypted.
+   relay.damus.io bans an IP that sends more than about 5 events in 7 s; the other relays carry on.
+5. `answers.jsonl` on the device keeps every answer to an order its sender signed under a valid pass (a 64 KiB output
+   of control bytes makes about 512 KiB) and is never pruned; refusals before that check are not kept.
+6. One order runs at a time on a device; a long `exec` holds the rest (at most 600 s).
+7. The one line holds the one-time invite key until `add` (or `enroll`) has pinned the device; `join` reads it on
+   stdin, but it stays in the shell's history. `add` fails when the gateways serve two different devices under the
+   invite (someone else used it).
+8. The short code is a secret until the device joined, and a stronger one than the one line: whoever learns it
+   before the device's `join` read its record can write a record of his own under it, and a device that reads that
+   one joins his owner key. `add` reads the record back every 15 s while it waits and stops with "someone else who
+   knows the code wrote under it"; `join` prints the owner key it joined, and `add` prints the owner's to compare. So
+   type the code on the device yourself, or send it only where nobody else reads. It also stands in `join`'s
+   arguments and in sudo's log; once the device joined, `add` empties the record and the code is worth nothing. Its
+   60 bits take 2^59 tries on average to guess, each an HKDF and an Ed25519 key derivation against a record key seen
+   on the board, within the 24 hours an invite lives.
+9. The record under a code may leave the board 2 hours after its last put (BEP44): `add` writes it again every hour
+   while it waits; once `add` stopped waiting, a code older than 2 hours may not be found: run `add` again.
+10. Install supports Linux with systemd only; the binary also builds for macOS, for the owner's and users' commands
+   and the contract suite.
+
+## Compatibility with 16b7710
+
+A device installed from commit 16b7710 (v3 with the Python CLI) keeps working with this binary without a reinstall: the
+board records, the invite, the pass, the order and answer, the Nostr kinds and tags, the envelope, the key derivation
+and the device's state directory are unchanged (the contract suite passes against that node,
+`DEVICE_ACCESS_TEST_NODE=<its binary> go test ./contract`, built with `-X main.nodeVersion=test`, but for what the third
+review fixed in this node: S4 and S12, which that node journals (CONTRACT.md E23), and
+`TestOneRelayThatNeverAnswersOKSlowsNothing` (E25); run of 2026-11-28). The owner's Keychain items of that CLI
+(`owner-key`, `sender:<name>`, `passes`, `revocations`, `invite:<device>`) are read as they are (`cli/store_test.go`).
+What changed: the binary on the device is `/usr/local/bin/device-access` (a join or an uninstall of this binary removes
+the old `/usr/local/bin/device-access-node`); a cloud sender uses one `DEVICE_ACCESS_BUNDLE` instead of
+`DEVICE_ACCESS_SENDER_SEED` and `DEVICE_ACCESS_PASS`; `grant` is now `pass`, and `invite` is part of `add`.
+
+## Layout
+
+1. `cmd/device-access`: the binary. `cli/`: the owner's and the users' commands, the secret store. `node/`: the
+   device (join, check, run, uninstall). `channel/`: the user's side of the channel.
+2. `wire/` (signed blobs, the pass, orders, answers, invites, the public lists), `records/` (the board records),
+   `shortcode/` (the short code), `pkarr/`, `nostr/` (the channel's events and relays), `envelope/`, `keys/`,
+   `clock/`: the protocol, shared by both sides.
+3. `contract/`, `internal/fakes/`: the contract suite and its fakes. `tests/flow/`: the VM tests (Python).
+4. `docs/design/supabase-issuer.md`: the issuer's design. The VM tests write their transcripts to
+   `tests/flow/transcripts/<UTC date of the run>/`, which git ignores; those, the probe programs and the research notes
+   are not published: they carry local paths and network addresses.
+
+## Status
+
+Pre-1.0: version 0.3.0, released on 2026-12-01 as the GitHub release `v0.3.0` ([`release.md`](release.md),
+[`CHANGELOG.md`](../CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](../CONTRACT.md)). There has been no
+outside security audit ([`SECURITY.md`](../SECURITY.md), "Not covered"). What it has run on (the transcripts are not
+published, "Layout" 4):
+
+1. macOS: the Go suite with `-race` ([`CONTRIBUTING.md`](../CONTRIBUTING.md), "Tests", the first line). Linux: the
+   same suite in the `golang:1.27` container on 2026-11-20, at a commit before the short code.
+2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device, on 2026-11-20: the flow F1-F10 with local fakes, and
+   against the public gateways and relays under a TCP 443-only firewall, three counted runs each; the README's Quick
+   start with two users (CONTRIBUTING.md, "Tests", `-m flow`, `-m live` and `-m quickstart`).
+3. The issuer: `tests/flow/test_issuer.py` (I1-I7) on the same VM against a Supabase test project, two runs on
+   2026-11-28, both passing.
+4. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
+   CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
+5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
+   from the GitHub release's binary on a device (no recorded run: the VM tests serve the binary built from this tree
+   from a file server of their own, `DownloadServer` in `tests/flow/vm.py`).

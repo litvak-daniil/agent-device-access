@@ -54,8 +54,9 @@ after his user exists (step 7), and the Mac's state is imported before any rule 
 7. Create the owner and give him a second factor at once:
    1. Authentication, Users, Add user, Create new user, with email, password and Auto Confirm User. Copy his id (a
       uuid).
-   2. On the owner's Mac, in issuer mode (`DEVICE_ACCESS_ISSUER`, `DEVICE_ACCESS_ISSUER_KEY`, README "Passes from an
-      issuer"): `device-access login --password --email <owner email>`, then `device-access mfa enroll` (scan the
+   2. On the owner's Mac, in issuer mode (`DEVICE_ACCESS_ISSUER`, `DEVICE_ACCESS_ISSUER_KEY`,
+      [`docs/issuer.md`](../docs/issuer.md)): `device-access login --password --email <owner email>`, then
+      `device-access mfa enroll` (scan the
       otpauth URI or type the secret into an authenticator app, then give one code), then `device-access login
       --password --email <owner email>` again: it asks the code, and the stored session is `aal2`. Every owner command
       (`approve`, `add`, `enroll`, `pass`, `import`, `revoke` of another user's pass) needs that session; with an `aal1`

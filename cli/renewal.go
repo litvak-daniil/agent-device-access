@@ -1,6 +1,6 @@
 package cli
 
-// The renewal of a pass that `request` got from the issuer (README "Passes from an issuer"): before info and exec send
+// The renewal of a pass that `request` got from the issuer (docs/issuer.md, "Renewal"): before info and exec send
 // an order, a pass past half its life, or run out, is asked for again with the same request on the same key. The wire
 // is unchanged: a renewal is one more POST /pass, and the old pass stays valid until its exp. A pass the issuer says it
 // granted other than by rule (passAnswer.Via) never renews itself (grantedRenewal).

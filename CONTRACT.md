@@ -9,7 +9,8 @@ D1-D11 (the owner's) and E1-E28 (taken while implementing, E15-E21 after two fre
 third) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 that showed the transport
 works: a device in a VM limited to outbound TCP 443 and DNS wrote and read board records through public Pkarr
 gateways and exchanged test orders and answers through public Nostr relays, three runs, all passed; what v3 itself
-was tested with is in README, "Status". One binary, `device-access`, plays the owner, the users and the device (D9).
+was tested with is in docs/reference.md, "Status". One binary, `device-access`, plays the owner, the users and the
+device (D9).
 
 Everything here is bytes on the wire and files on disk, independent of language and OS. The contract suite
 (`contract/`) drives a node as a black box through in-process fakes of the board and the channel and through the
@@ -21,7 +22,7 @@ the field `relays` of `/health`. A device installed from 16b7710 works with this
 ## Parties and keys
 
 1. **Owner**: holds the owner Ed25519 key. Signs tokens, invites and the owner record. In this implementation the key
-   lives in the macOS Keychain of the owner's Mac (README, "Known limits").
+   lives in the macOS Keychain of the owner's Mac (docs/reference.md, "Known limits").
 2. **Sender** (Claude, Codex, a cloud agent, a person): holds one Ed25519 key; its public key is named in its token.
    Signs every order. **(v3, D8, D10)** Its name, seed and token travel as one **bundle** (`DEVICE_ACCESS_BUNDLE`,
    b64 of JSON `{"v":3,"typ":"bundle","sender","seed","pass"}`), a secret like an API key, or are kept by
@@ -366,10 +367,10 @@ arguments and in no sudo log (it stays in the shell's history). The download URL
 without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-linux-<arch>`
 (`<tag>` is `ReleaseTag`, `v0.3.0`; `--arch arm64`, the default, or `amd64`). A server that serves another file than
 the sha256 names fails the install before anything runs. The sha256 of `--sha256` is the owner's, of the release he
-built (README, "Release build"); the one read from the release is the release's own (E29).
+built (docs/release.md); the one read from the release is the release's own (E29).
 
 The short lines (printed by `device-access add` after the one line, or alone, with one line on stderr saying why,
-when `add` has no sha256; D11; the code is a secret until the device joined, README, "Known limits"):
+when `add` has no sha256; D11; the code is a secret until the device joined, docs/reference.md, "Known limits"):
 `curl -fLo d <download url>` and `chmod +x d && sudo ./d join <code>[ --gateways <the owner's gateways>]`, the
 `--gateways` part only when the owner's gateways are not the compiled-in ones. They have no check of the download:
 they trust the HTTPS server of the download URL.
@@ -405,7 +406,7 @@ temp file, fsynced, renamed, and the directory fsynced.
    (`<seed>:<token>`), the name being `--sender`, `DEVICE_ACCESS_SENDER`, or the default `use` kept. The token's `sub`
    must be the user's name, a name of the Encoding's alphabet, and its `sender_key` the seed's public key, and the
    token must be one signed blob, else it fails loud before anything is sent or stored. A pass that the CLI got from
-   the issuer with `request` renews itself (README, "Passes from an issuer"): the new pass replaces this item in the
+   the issuer with `request` renews itself (docs/issuer.md, "Renewal"): the new pass replaces this item in the
    same format, and the request is kept in the item `renewal:<name>`, which a CLI that does not know it never reads.
 3. A sender takes an answer only when it is signed by the node key from the token and its `order_id` and `host` are the
    ones of the order sent. An answer with `sender` null (checks 0–1) is not a refusal it can rely on: the node does not
@@ -446,13 +447,13 @@ The owner's (D1-D11), each with its reason:
 10. D10 Setup in two steps for a human and for an agent: `add` prints one line for the device and waits until it
     joined; `pass` prints one bundle per user; `use` keeps a bundle; `status` says who I am. Secrets: the macOS
     Keychain (values on stdin), else 0600 files under `$XDG_CONFIG_HOME/device-access/`. `add` takes the download URL
-    and the sha256 explicitly; releases are built reproducibly (README, "Release build").
+    and the sha256 explicitly; releases are built reproducibly (docs/release.md).
 11. D11 The device side in two short typed lines: `curl -fLo d <url>` and `chmod +x d && sudo ./d join <code>`, a
     12-character code (60 bits) instead of the long invite, the invite sealed under it on the board (Short code); the
     long line stays as the alternative that checks the download's sha256; `check` says whether the node works.
     Reason: an owner installing a Jetson by hand types two lines, not a 600-character one. Its cost: whoever learns the
     code before the device's join can make the device join his owner key; `add` watches the record and fails loud,
-    and both sides print the owner key to compare (README, "Known limits").
+    and both sides print the owner key to compare (docs/reference.md, "Known limits").
 
 Taken while implementing (E1-E29), each the smallest option that keeps the trust model:
 
@@ -532,7 +533,8 @@ Taken while implementing (E1-E29), each the smallest option that keeps the trust
     redirects (and coder/websocket maps ws to http for them), so a gateway or relay, or whoever controls its DNS or
     TLS, could answer `302 Location: http://192.168.1.1/...` or `http://169.254.169.254/...` and make the node, a root
     process, call any host and port inside the device's network, a 307 sending the signed packet again as a PUT body;
-    a redirect to `http://` also broke README's "it calls out on TCP 443 only" (third review, finding 5). The same
+    a redirect to `http://` also broke "it calls out on TCP 443 only" of docs/reference.md, "What runs where" (third
+    review, finding 5). The same
     holds for root's `join` and `check` asking the direct port for `/health`: any local user can hold
     `127.0.0.1:7701` while the node is not on it.
 27. E27 `join` removes an owner record of another owner key only after `node.env` names the new owner. Reason: it

@@ -1,4 +1,4 @@
-"""The release build, as README.md describes it: one static binary per platform, reproducible (-trimpath,
+"""The release build, as docs/release.md describes it: one static binary per platform, reproducible (-trimpath,
 -buildvcs=false, CGO_ENABLED=0, GOTOOLCHAIN=go1.27.4: go.mod's toolchain line is only a minimum), with its sha256."""
 
 import hashlib

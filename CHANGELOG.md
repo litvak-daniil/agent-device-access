@@ -57,6 +57,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
     other relays: each relay's events are checked in that relay's own connection. `node.Link` is now a relay pool,
     an inbound part and an outbound part (`node/relays.go`, `node/inbound.go`, `node/outbound.go`). For importers
     of `channel`, `Close` also frees a connection whose events no `Deliver` reads.
+14. README is now a quick start, four examples with real output and a reading list; its reference text moved
+    unchanged to `docs/reference.md`, `docs/release.md` and `docs/issuer.md` and its test commands to
+    CONTRIBUTING.md. The new ARCHITECTURE.md follows each path (add, pass, issuer, exec, revoke) step by step to
+    the function that does it, and the test `internal/archdoc` fails when a function or file it names is gone.
 
 ## 0.3.0 (2026-12-01)
 

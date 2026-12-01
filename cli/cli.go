@@ -1,4 +1,4 @@
-// Package cli is the command line of all three roles (README.md has the flow, CONTRACT.md the wire): the owner issues
+// Package cli is the command line of all three roles (ARCHITECTURE.md has the paths, CONTRACT.md the wire): the owner issues
 // keys, a user (a Claude, a Codex, a person) runs orders with its own pass, and the device runs the node.
 //
 // Exit codes: 0 done; 1 a device-access error; 2 a usage error; for `exec`, the device's exit code, or 255 when

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// ReleaseTag is the release of this repository whose binaries add names by default; README, "Release build", and
+// ReleaseTag is the release of this repository whose binaries add names by default; docs/release.md and
 // .github/workflows/release.yml build them with node.Version set to the same tag.
 const ReleaseTag = "v0.3.0"
 
