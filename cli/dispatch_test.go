@@ -121,8 +121,8 @@ func TestExecExits255WhenDeviceAccessFails(t *testing.T) {
 	})
 }
 
-// usageCommands is what the usage text names under each role's heading ("owner (on his Mac):" is the role owner): the
-// first word of every line that starts with two spaces and a lowercase letter.
+// usageCommands is what the usage text names under each role's heading ("owner (...):" is the role owner): the first
+// word of every line that starts with two spaces and a lowercase letter.
 func usageCommands() map[string][]string {
 	named := map[string][]string{}
 	role := ""

@@ -7,11 +7,11 @@ commands below on GitHub's runner, attests the build provenance of each file and
 `GOTOOLCHAIN=go1.27.4` (the `toolchain` line of `go.mod` is only a minimum: a newer local Go would build with itself),
 `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false` and the tag as the version,
 `-X github.com/litvak-daniil/agent-device-access/node.Version=v0.7.0`, so the same commit gives the same bytes on any
-machine: run the commands yourself and compare the sha256 with the release's. Eight binaries: four for Linux (the
-devices, and users on Linux; `armv7` and `armv6` are 32-bit ARM, `GOARM=7` and `GOARM=6`, the latter for a Raspberry
-Pi Zero or 1), two for macOS (Apple silicon and Intel) and two for Windows, for the owner's and the users' commands
-and the node run in the foreground (`device-access run`); each with its `.sha256` in the format of `sha256sum`
-(`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same), and the third-party notices:
+machine: run the commands yourself and compare the sha256 with the release's. Eight binaries, each of which plays
+every role (the owner, a user, a device): four for Linux (`armv7` and `armv6` are 32-bit ARM, `GOARM=7` and
+`GOARM=6`, the latter for a Raspberry Pi Zero or 1), two for macOS (Apple silicon and Intel) and two for Windows;
+each with its `.sha256` in the format of `sha256sum` (`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same),
+and the third-party notices:
 
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.7.0" -o dist/device-access-linux-amd64 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.7.0" -o dist/device-access-linux-arm64 ./cmd/device-access
@@ -29,14 +29,16 @@ On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerSh
 `gh attestation verify` works there as below.
 
 The release serves the seventeen files and the provenance bundle `device-access-v0.7.0.intoto.jsonl` as its assets, at
-`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/<file>`; GitHub answers that
-URL with a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-linux-<arch>` there and
-reads its `.sha256` for the one line, which checks that sha256 on the device before anything runs. That sha256 is the
-one the release serves: it catches a download other than the file `add` was told about, not a release that is not
-your build; to pin your own build, give `add --sha256` of the binary you built. The two short lines trust the HTTPS
-server alone. To check that a downloaded file was built by this repository's workflow from the tagged commit:
-`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access` (online), or with the
-bundle from the release, `--bundle device-access-v0.7.0.intoto.jsonl`.
+`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/<file>`, and the newest release's at
+`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>` (the README's Download); GitHub
+answers these URLs with a 302 to its asset host, which `curl -L` and `add` follow. `add` names
+`device-access-<os>-<arch>` of its own release there and reads each `.sha256` for the one line, which checks that
+sha256 on the device before anything runs. That sha256 is the one the release serves: it catches a download other
+than the file `add` was told about, not a release that is not your build; to pin your own build, give
+`add --sha256` of the binary you built. The two short lines trust the HTTPS server alone. To check that a downloaded
+file was built by this repository's workflow from the tagged commit:
+`gh attestation verify device-access-linux-arm64 -R litvak-daniil/agent-device-access` (online), or with the bundle
+from the release, `--bundle device-access-v0.7.0.intoto.jsonl`.
 
 ## Without a binary from the release
 

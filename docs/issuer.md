@@ -1,11 +1,11 @@
 # A lab with an issuer: members sign in, passes come by rule
 
-In the [README](../README.md)'s Quick start the owner makes each user's key, so the bundle is a secret to hand over.
-With an issuer, one Supabase project (free plan, nothing to run, [`supabase/README.md`](../supabase/README.md)), the
-owner adds people instead: a member signs in with Google, the key is made on the member's machine and only its public
-key leaves it, and the issuer grants passes by the member's rule ([`design/supabase-issuer.md`](design/supabase-issuer.md)).
-Devices do not change: they check the same pass. The code of each step: [`ARCHITECTURE.md`](../ARCHITECTURE.md), "Get
-a pass from the issuer".
+Without an issuer the owner makes each user's key ([README](../README.md#owner), "Owner" 3), so the bundle is a
+secret to hand over. With an issuer, one Supabase project (free plan, nothing to run,
+[`supabase/README.md`](../supabase/README.md)), the owner adds people instead: a member signs in with Google, the key
+is made on the member's machine and only its public key leaves it, and the issuer grants passes by the member's rule
+([`design/supabase-issuer.md`](design/supabase-issuer.md)). Devices do not change: they check the same pass. The code
+of each step: [`ARCHITECTURE.md`](../ARCHITECTURE.md), "Get a pass from the issuer".
 
 ## Member
 
@@ -25,7 +25,7 @@ a pass from the issuer".
    (`DEVICE_ACCESS_BUNDLE`, or one kept with `use`) is used as it is and never replaced. A device whose board record is
    older than 70 minutes is said on stderr (`looks offline`) before the order goes and the wait starts.
 3. `device-access add <device>`, for a member who may add devices (`member add`'s default): the same as the owner's
-   `add` (README, Quick start 2): it prints the line to paste on the device and waits until the device joined, then the
+   `add` (README, "Owner" 1): it prints the line to paste on the device and waits until the device joined, then the
    issuer registers it. A member adds new names only; a name the issuer holds keeps its node key (only the owner
    re-pins a device). `device-access remove <device>` takes a device the member added off the issuer's list.
 4. `device-access status`: the issuer and where it came from (`DEVICE_ACCESS_ISSUER` or the kept link), your rule, your
@@ -71,9 +71,10 @@ project.
    function `issuer`, its three secrets. If the owner key came from a Mac that granted passes before, run
    `device-access import` there once, before the first member: it sends the Mac's revocations and its ledger of granted
    passes (never the owner key).
-2. On the owner's Mac: `device-access login <lab link>` (the link is `https://<ref>.supabase.co#<publishable key>`),
-   then `device-access link` prints it for the members. `add`, `remove`, `pass` and `revoke` work as in the Quick
-   start, signed by the issuer; `init` refuses, the owner key is not on the Mac.
+2. On the owner's computer: `device-access login <lab link>` (the link is
+   `https://<ref>.supabase.co#<publishable key>`), then `device-access link` prints it for the members. `add`,
+   `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer; `init` refuses, the owner key is not
+   on this computer.
 3. Optional, the second factor: `device-access mfa enroll` prints an otpauth URI and its secret for an authenticator
    app and asks one code; the session it stores on this machine is then `aal2`. From then on the issuer answers the
    owner's commands only from a session that used the factor: on another machine, or after a new `login`, `login`

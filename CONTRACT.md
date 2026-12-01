@@ -331,8 +331,8 @@ a device runs any of them. The steps below are Linux's (systemd); on macOS `join
 Windows a service, in the same order, at the paths of docs/reference.md, "What runs where". Its device commands:
 
 1. `device-access join '<invite>'`, `device-access join <code> [--gateways <urls>]` (D11), or `device-access join -`
-   to read either from stdin (E20): needs Linux with systemd running and root; otherwise exits 1 saying which. Then,
-   in this order:
+   to read either from stdin (E20): needs root (Administrator on Windows) and, on Linux, systemd running; otherwise
+   exits 1 saying which. Then, in this order:
    1. for a code, reads and opens the invite under it (Short code 3); checks the invite (Payloads 5) but its expiry;
       pings the gateways for the clock; checks the expiry;
    2. **(v3)** loads or creates the node key in `/var/lib/device-access`, checks that the device record fits one packet
@@ -361,20 +361,24 @@ Windows a service, in the same order, at the paths of docs/reference.md, "What r
 2. `device-access uninstall [--purge]`: `systemctl disable --now`, removes the unit, `/etc/device-access`,
    `/usr/local/bin/device-access` and `/usr/local/bin/device-access-node`, and the `.tmp` files a cut join leaves;
    `--purge` also removes `/var/lib/device-access` with the node key.
-3. **(D11)** `device-access check`, as root: one `PASS` or `FAIL` line each for the service (`systemctl is-active`), the
-   node key, the direct port answering with the name and the key, the device record on the board (at least one
-   gateway serves one the node key signed; each gateway's answer and the record's age), and the relays holding the
-   subscription (at least one; each relay's state from `/health`); exits 1 when one failed.
+3. **(D11)** `device-access check`, as root (Administrator on Windows): one `PASS` or `FAIL` line each for the
+   service (`systemctl is-active`), the node key, the direct port answering with the name and the key, the device
+   record on the board (at least one gateway serves one the node key signed; each gateway's answer and the record's
+   age), and the relays holding the subscription (at least one; each relay's state from `/health`); exits 1 when one
+   failed.
 4. `device-access run`; `device-access version`.
 
 The one line (printed by `device-access add` first, **(v3, D7, E29)** given a sha256: the owner's `--sha256`, or else
 the one `add` reads from `<download url>.sha256`):
-`f=$(mktemp) && curl -fsSLo "$f" '<download url>' && echo "<sha256>  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"`.
+`f=$(mktemp) && curl -fsSLo "$f" '<download url>' && echo "<sha256>  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"`
+(Linux; macOS's checks with `shasum -a 256`; Windows' is a PowerShell line, run as Administrator, that downloads to a
+new file in `%TEMP%`, checks it with .NET's SHA-256 and gives join the invite on stdin, `cli/lines.go`).
 `mktemp` makes a new 0600 file of the user's own, so no other local user can plant or swap the download between the
 check and `sudo`; `printf` is a shell builtin, so the invite reaches join on stdin and stands in no process's
 arguments and in no sudo log (it stays in the shell's history). The download URL is `http(s)://<host>[:<port>][/<path>]`
-without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-linux-<arch>`
-(`<tag>` is `ReleaseTag`, `v0.7.0`): `device-access-<os>-<arch>`, `.exe` on Windows, for `--os` and `--arch`; without
+without a query, and defaults to `https://github.com/litvak-daniil/agent-device-access/releases/download/<tag>/device-access-<os>-<arch>`
+(`<tag>` is `ReleaseTag`, `v0.7.0`; `<os>` is `linux`, `darwin` or `windows` for `--os linux`, `macos` or `windows`,
+with `.exe` on Windows); without
 `--arch` the line first picks among the release's binaries of `--os` by `uname -m` (`%PROCESSOR_ARCHITECTURE%` in the
 PowerShell line for Windows), each with its own sha256. A server that serves another file than
 the sha256 names fails the install before anything runs. The sha256 of `--sha256` is the owner's, of the release he
@@ -382,9 +386,10 @@ built (docs/release.md); the one read from the release is the release's own (E29
 
 The short lines (printed by `device-access add` after the one line, or alone, with one line on stderr saying why,
 when `add` has no sha256; D11; the code is a secret until the device joined, docs/reference.md, "Known limits"):
-`curl -fLo d <download url>` and `chmod +x d && sudo ./d join <code>[ --gateways <the owner's gateways>]`, the
-`--gateways` part only when the owner's gateways are not the compiled-in ones. They have no check of the download:
-they trust the HTTPS server of the download URL.
+`curl -fLo d <download url>` and `chmod +x d && sudo ./d join <code>[ --gateways <the owner's gateways>]` (on
+Windows, in PowerShell run as Administrator: `cd $env:TEMP; curl.exe -fLo d.exe <download url>` and
+`.\d.exe join <code>[ --gateways '<the owner's gateways>']`), the `--gateways` part only when the owner's gateways are
+not the compiled-in ones. They have no check of the download: they trust the HTTPS server of the download URL.
 
 ## State on disk
 

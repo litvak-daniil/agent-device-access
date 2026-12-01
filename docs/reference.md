@@ -1,24 +1,78 @@
 # Reference
 
-What the [README](../README.md)'s Quick start leaves out: each step in detail, the commands, the configuration, where
-everything lives, the known limits and what the code has run on. How the code does it:
-[`ARCHITECTURE.md`](../ARCHITECTURE.md); the wire: [`CONTRACT.md`](../CONTRACT.md) (v3).
+What the [README](../README.md) leaves out: the quick start the tests run, each step in detail, the commands, examples
+with their output, the configuration, where everything lives, the known limits and what the code has run on. How the
+code does it: [`ARCHITECTURE.md`](../ARCHITECTURE.md); the wire: [`CONTRACT.md`](../CONTRACT.md) (v3).
+
+## Quick start: one device, two users
+
+The owner's computer, here a Mac, adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`, and gives two users
+a pass each. `tests/flow/test_quick_start.py` reads the command lines of this section and runs them as written on a
+fresh VM ("Adding a device, in detail" says what it substitutes).
+
+1. Put the binary at `bin/device-access`: move the README's Download there, or build it in a clone of this
+   repository with Go 1.27:
+
+       go build -o bin/device-access ./cmd/device-access
+
+2. Add the device. `add` makes the owner key in the Mac's login Keychain when there is none, prints the lines for the
+   device and waits until it has joined:
+
+       bin/device-access add jetson-1
+
+   On jetson-1, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
+   device's arch, checks its sha256 (`add` read each from the release) before anything runs and installs the node as
+   a systemd service:
+
+       case $(uname -m) in aarch64) u='<arm64 binary url>' s=<its sha256>;; x86_64) u=...;; esac && f=$(mktemp) && curl -fsSLo "$f" "$u" && echo "$s  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"
+
+   Or type the two short lines `add` printed after it, with its code in place of `K7QM-3XRA-9TPW` (they download the
+   arm64 binary, `add --arch amd64` (or `armv7`, `armv6`) prints them for another, and they check nothing):
+
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/device-access-linux-arm64
+       chmod +x d && sudo ./d join K7QM-3XRA-9TPW
+
+   A Mac or a Windows PC is added the same way: `add lab-mac --os macos` prints the line for Terminal (it checks with
+   `shasum` and installs a launchd daemon), `add lab-pc --os windows` the line for PowerShell run as Administrator (it
+   checks with .NET's SHA-256 and installs a Windows service).
+
+   `add` ends with `jetson-1 is ready: node key <node key>, node v0.7.0, relays ...`. On the device, this prints one
+   `PASS` line each for the service, the node key, the direct port, the board record and the relays (on Windows, as
+   Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`):
+
+       sudo device-access check
+
+3. Give a pass, one per user or agent. Each prints a bundle, a secret like an API key, and the command that revokes
+   it. Here for one day (without `--kinds` and `--days`, a pass grants `info,exec` for 7 days):
+
+       bin/device-access pass claude --devices jetson-1 --days 1
+       bin/device-access pass codex --devices jetson-1 --days 1
+
+4. Run a command, with the bundle in the environment, or kept in the Mac's Keychain with `use -`, which reads the
+   bundle you paste (then Ctrl-D), so it stands in no process list and no shell history. Each prints the device's
+   `uname -a` line and exits with the command's exit code:
+
+       DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec jetson-1 -- uname -a
+       bin/device-access use - && bin/device-access exec jetson-1 -- uname -a
+
+To hand jetson-1 to an agent: the README's [Agent](../README.md#agent).
 
 ## Adding a device, in detail
 
-Three roles: the **owner** issues keys on his Mac; **users** (each Claude, Codex or person has its own key and pass,
-and many users can share one device) run orders; the **device** runs the node.
+Three roles: the **owner** issues keys on his computer; **users** (each Claude, Codex or person has its own key and
+pass, and many users can share one device) run orders; the **device** runs the node.
 
-1. Owner, per device, on the Mac: `bin/device-access add jetson-1` prints one line for the device, then waits until
-   the device has joined and says it is ready. A Mac is `--os macos`, a Windows PC `--os windows` (Linux is the
+1. Owner, per device, on his computer: `bin/device-access add jetson-1` prints one line for the device, then waits
+   until the device has joined and says it is ready. A Mac is `--os macos`, a Windows PC `--os windows` (Linux is the
    default). The line picks the release binary for the device's arch itself (`uname -m`, or
    `%PROCESSOR_ARCHITECTURE%` on Windows) and carries the sha256 of each of the OS's binaries, which `add` reads from
    the `.sha256` files beside them in the release ([`release.md`](release.md)); a release that lacks one gives no
    line. `--arch <arch>` or `--download-url <URL>` names one binary instead, and `--sha256 <hex>` puts its sha256
    there, say of a binary you built yourself.
 
-   `add` signs with the owner key already in the Mac's store (by default the Keychain service `device-access`) and
-   makes one only when there is none: on a Mac that already holds an owner key, the new device joins that owner. For
+   `add` signs with the owner key already in this computer's store (on macOS by default the Keychain service
+   `device-access`) and makes one only when there is none: on a computer that already holds an owner key, the new
+   device joins that owner. For
    a separate owner, run its commands with a store and config dir of their own, such as
    `DEVICE_ACCESS_KEYCHAIN_SERVICE=<another name> XDG_CONFIG_HOME=<new dir>` ("Configuration, all explicit").
 2. Device: paste that one line on jetson-1 as a user with `sudo` (it needs `curl`, `sha256sum` and `sudo`; a Mac has
@@ -33,18 +87,18 @@ and many users can share one device) run orders; the **device** runs the node.
    Then `check`, as root or Administrator, says whether it works (the service, the node key, the direct port, the
    board record, the relays), and the service manager shows the service (next section).
 
-   An agent on the owner's Mac runs step 1 the same way (in the background, since `add` waits for the join) and hands
-   the first line `add` printed on stdout to a person at the device, or, where it has ssh to the device, runs it
+   An agent on the owner's computer runs step 1 the same way (in the background, since `add` waits for the join) and
+   hands the first line `add` printed on stdout to a person at the device, or, where it has ssh to the device, runs it
    there with `ssh -t jetson-1 "$line"` (the line in `$line`; `-t` lets sudo ask for the password; over ssh the
    line, invite included, stands in the arguments of the device's shell while it runs, readable by its local users).
 3. Owner, per user: `pass` prints the user's bundle, a secret like an API key. One pass per agent.
-4. User or agent: one command, with the bundle in its environment (an agent's secret), or kept in a Mac's Keychain
-   with `use`. `use -` reads the bundle from stdin instead, so that it stands in no process's arguments and no shell
-   history.
+4. User or agent: one command, with the bundle in its environment (an agent's secret), or kept with `use` (in the
+   Keychain on macOS). `use -` reads the bundle from stdin instead, so that it stands in no process's arguments and no
+   shell history.
 
-`tests/flow/test_quick_start.py` runs the README's Quick start lines, read from the README, on a fresh VM (the build
-line rather than the release download; the device's download from a file server of its own, serving the binary built
-from this tree).
+`tests/flow/test_quick_start.py` runs the lines of "Quick start" above, read from this file, on a fresh VM, as written
+but for: the build line rather than a download; the device's download from a file server of its own, serving the
+binary built from this tree; the board and the channel of local fakes.
 
 ## What runs where
 
@@ -72,8 +126,9 @@ from this tree).
    open. `Get-Service device-access-node`, `Get-Content -Wait $env:ProgramData\device-access\node.log`; in
    PowerShell as Administrator, `& "$env:ProgramFiles\device-access\device-access.exe" uninstall` (run from there,
    it moves itself to `%TEMP%`, and Windows deletes it at the next restart).
-5. The owner's Mac: the owner key, the open invites, the ledger of passes and the revocations in the login Keychain
-   (service `device-access`), the enrolled devices in `~/.config/device-access/known_devices`.
+5. The owner's computer: the owner key, the open invites, the ledger of passes and the revocations in its store (on
+   macOS the login Keychain, service `device-access`; elsewhere files in the config dir's `secrets/`, as in 6), the
+   enrolled devices in the config dir's `known_devices`. With an issuer the issuer holds the owner key instead.
 6. A user: its bundle in `DEVICE_ACCESS_BUNDLE`, or kept by `device-access use` (the Keychain on macOS, a 0600 file
    in the config dir's `secrets/` elsewhere; on Windows 0600 is no access list, and the file is as private as
    `%AppData%\device-access`). A member of a lab: the session `login` kept and the passes by rule in the same store,
@@ -195,6 +250,79 @@ agent's secret `DEVICE_ACCESS_BUNDLE`. **The bundle is a secret like an API key*
 granted kinds on the named devices until it expires; never paste it into a chat, a log or a commit; revoke it with
 `device-access revoke <jti>` when the work is done. One pass per agent (claude, codex, claude-cloud), so that one
 can be revoked alone.
+
+## Examples
+
+**An agent works on a device.** One narrow pass per agent, so that each can be revoked alone; the bundle goes into the
+agent's environment as `DEVICE_ACCESS_BUNDLE` (a cloud agent's secret, or `export` before starting Claude Code):
+
+```console
+$ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
+$ device-access info jetson-1
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.7.0"}
+$ device-access exec jetson-1 -- df -h /
+device-access: jetson-1 refused the order: kind not in token
+```
+
+`exec` exits with the device's exit code, or 255 when device-access failed or the device refused (here the pass grants
+`info` only); the reason is on stderr.
+
+**A lab member works on a device.** With an issuer (a Supabase project that holds the owner key,
+[`supabase/README.md`](../supabase/README.md)), the member's key is made on their machine and no secret changes hands.
+The owner adds the person once and gives them the lab link:
+
+```console
+$ device-access member add anna@example.com
+anna  anna@example.com  devices all  kinds info,exec  up to 7 days  adds devices
+$ device-access link
+https://<ref>.supabase.co#<publishable key>
+```
+
+Anna, on her machine (stderr lines start with `device-access:` or say what happened):
+
+```console
+$ device-access login https://<ref>.supabase.co#<publishable key>
+kept the lab link in ~/.config/device-access/lab-link: the later commands use https://<ref>.supabase.co without any variable
+logged in as anna@example.com (aal1); the session is in Keychain service device-access
+$ device-access exec jetson-1 -- uname -a
+device-access: got a pass of anna by your rule through the issuer: devices jetson-1, kinds info,exec, valid until 2026-12-02 13:10 UTC; it renews itself
+Linux <the machine's own hostname> 5.15.148-tegra ... aarch64 GNU/Linux
+```
+
+The pass renews itself at half its life; a device the rule covers but the pass does not name (added later) gets a new
+pass by the same rule on the first `exec` there. Outside the rule, `device-access request <device> --kinds exec` asks
+the owner, who runs `device-access approve <id>` ([`issuer.md`](issuer.md)).
+
+**Taking access away.** `pass` printed the jti; `status` shows it too. A device takes the revocation within 5 minutes.
+In the local mode (no issuer: the owner key on the owner's computer):
+
+```console
+$ bin/device-access revoke <jti>
+revoked <jti>; owner record rev_seq 1 with 1 unexpired revoked passes published; devices take it within 5 min. ...
+$ device-access exec jetson-1 -- true
+device-access: jetson-1 refused the order: token revoked
+```
+
+With an issuer, `revoke <jti>` prints one line per gateway (`https://relay.pkarr.org  204`) and then
+`revoked <jti>; the issuer published owner record rev_seq <n>; ...`; `member remove anna@example.com` deletes her rule
+and revokes every live pass of hers in one record.
+
+**Checking what I have.** A device is online while its board record is younger than 70 minutes. With an issuer,
+`status` starts with the issuer and the membership, and `devices` lists the issuer's devices your rule covers:
+
+```console
+$ device-access status
+issuer https://<ref>.supabase.co (from the lab link in ~/.config/device-access/lab-link)
+member anna (anna@example.com): devices all; kinds info,exec; passes of up to 7 days; may add devices
+user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
+renews itself from 2026-12-02 01:10 UTC (half its life) with the same request to the issuer
+jetson-1  online (record published 12m0s ago, node v0.7.0)
+$ device-access devices
+jetson-1  node key <node key>  online (record published 12m0s ago, node v0.7.0)
+```
+
+Without an issuer (the local mode, a bundle), `status` has only the user and device lines, and `devices` lists the
+devices enrolled from this computer.
 
 ## Configuration, all explicit
 

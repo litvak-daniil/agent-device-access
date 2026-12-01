@@ -109,7 +109,7 @@ They cannot:
 ### `exec` is root
 
 1. A pass that grants `exec` is root on the device: `exec` runs `/bin/sh -c <cmd>` (`cmd.exe /S /C "<cmd>"` on
-   Windows) as the node's user: root, or SYSTEM on Windows [README "Quick start", CONTRACT "Kinds of command" 4.1].
+   Windows) as the node's user: root, or SYSTEM on Windows [README "Owner", CONTRACT "Kinds of command" 4.1].
    Give `exec` only to a user you would give a root shell, with a short `--days`, and revoke it when done.
 2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it can run the granted kinds on the
    named devices until it expires [reference "Cloud mode and agents"].

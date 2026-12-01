@@ -17,7 +17,11 @@ const execFailed = 255
 
 const usage = `usage: device-access <command> ...
 
-owner (on his Mac):
+A lab member starts with: login <lab link>, then exec <device> -- <command>.
+The owner starts with: add <device>, then member add <email> (a lab) or pass <user> --devices <device>.
+More: https://github.com/litvak-daniil/agent-device-access
+
+owner (on the owner's computer: macOS, Linux or Windows):
   init                                  make the owner key (add makes it when there is none)
   add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]]
       [--kinds info,exec] [--relays wss://..,..] [--wait 10m]
@@ -36,7 +40,7 @@ owner (on his Mac):
   devices                               the devices and their board records: the enrolled ones, or in issuer
                                         mode the ones your rule covers as the issuer holds them
   approve [<id>]                        issuer mode: list the requests that wait for approval, or approve one
-  import                                issuer mode, once, on the Mac that held the owner key: send its passes
+  import                                issuer mode, once, on the machine that held the owner key: send its passes
                                         and revocations (never the owner key) to the issuer, so that the issuer
                                         publishes above its owner record and can revoke its passes
   member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]
@@ -46,7 +50,7 @@ owner (on his Mac):
   member list                           issuer mode: the members and their rules
   member remove <email>                 issuer mode: delete the member's rule and revoke their live passes
   link                                  issuer mode: print the lab link to give the members
-user (a Claude, a Codex, a person):
+user (a person or an agent, on macOS, Linux or Windows):
   use <bundle>|-                        keep a bundle in this machine's store as the default user; - reads stdin
   status [--sender NAME]                the issuer and my membership, who I am, what my pass allows, which
                                         devices are online
@@ -84,7 +88,7 @@ user (a Claude, a Codex, a person):
                                         comes back and becomes the default user, or the request waits for the
                                         owner's approval: its id on stdout, exit 1; then run it again. info
                                         and exec send the same request again once half the pass's life is gone
-issuer mode (neither of these nor a kept lab link is the local mode, the owner key on this machine):
+issuer mode, a lab (without these and without a kept lab link: the local mode, the owner key on this machine):
   DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co, which wins over a kept lab
                                         link; the issuer holds the owner key: init refuses, and add, enroll,
                                         remove, pass and revoke go through it

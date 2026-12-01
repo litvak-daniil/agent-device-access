@@ -1,6 +1,6 @@
 ---
 name: agent-to-device
-description: Run commands on the owner's remote Linux devices (a Jetson, a Raspberry Pi, a lab box) through agent-device-access - install the device-access binary, use the bundle in DEVICE_ACCESS_BUNDLE, check which devices are online, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or a bundle, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
+description: Run commands on the owner's remote devices, Linux, macOS or Windows (a Jetson, a Raspberry Pi, a lab box, a Mac, a Windows PC), through agent-device-access - install the device-access binary, use the bundle in DEVICE_ACCESS_BUNDLE, check which devices are online, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or a bundle, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
 ---
 
 # agent-to-device: an agent's hand on the owner's devices
@@ -11,22 +11,23 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 ## Install
 
-1. No Go needed: the release `v0.7.0` of `github.com/litvak-daniil/agent-device-access` has
+1. No Go needed: the newest release of `github.com/litvak-daniil/agent-device-access` has
    `device-access-darwin-arm64` and `-darwin-amd64` (macOS), `device-access-linux-amd64`, `-linux-arm64`,
    `-linux-armv7` and `-linux-armv6`, and `device-access-windows-amd64.exe` and `-windows-arm64.exe`, each with its
-   `.sha256` beside it. These lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS,
-   `sha256sum -c` on Linux) and keep it as `device-access` only when it matches:
+   `.sha256` beside it, under `https://github.com/litvak-daniil/agent-device-access/releases/latest/download/`. These
+   lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and
+   keep it as `device-access` only when it matches:
 
        f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/')
-       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f
+       u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f
        curl -fsSLO "$u" -O "$u.sha256" &&
          if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
          chmod +x "$f" && mv "$f" device-access && ./device-access version
 
    On Windows, in PowerShell, the same with `Get-FileHash`, kept as `device-access.exe`:
 
-       $f = "device-access-windows-$(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }).exe"
-       $u = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.7.0/$f"
+       $f = "device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"
+       $u = "https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"
        curl.exe -fsSLO $u -O "$u.sha256"
        if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
@@ -38,7 +39,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
    `bin/device-access`.
 3. Elsewhere, with Go:
-   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.7.0`
+   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@latest`
    (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
    PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
 
@@ -56,21 +57,25 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 ## Rules
 
-1. Read-only commands first: `journalctl -u <unit> -n 100 --no-pager`, `systemctl status <unit> --no-pager`,
+1. Read-only commands first. Linux: `journalctl -u <unit> -n 100 --no-pager`, `systemctl status <unit> --no-pager`,
    `systemctl --failed`, `dmesg | tail -n 50`, `df -h`, `free -m`, `ps aux --sort=-%mem | head`, `cat` of a config.
-   Change something (restart a unit, edit a file, install a package, reboot) only when the owner asked for that
-   change on that device.
+   macOS: `log show --last 10m`, `launchctl list`, `df -h`, `vm_stat`, `ps aux`. Windows (`cmd.exe`): `systeminfo`,
+   `tasklist`, `sc query`, `wevtutil qe System /c:50 /rd:true /f:text`, `type` of a config. Change something
+   (restart a unit, edit a file, install a package, reboot) only when the owner asked for that change on that device.
 2. Every `exec` is root: never run a command whose effect you cannot state in one sentence, and never `rm -rf`,
    `mkfs`, `dd`, a firewall change or a reboot without the owner asking for it in this conversation.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
-   and never read `/etc/device-access/node.env` or `/var/lib/device-access/node-key.txt` into the chat. `add`,
-   `pass`, `revoke`, `init`, `enroll`, `remove` and `member` are the owner's commands: run one only when the owner asks you to
-   (`docs/reference.md`, "Adding a device, in detail", has an agent run `add`). On a Mac whose store holds an owner
-   key they sign with that key: `add` attaches the new device to that owner, it does not make a new one.
+   and never read the device's `node.env` or `node-key.txt` into the chat (Linux `/etc/device-access/` and
+   `/var/lib/device-access/`, macOS `/etc/device-access/` and `/var/db/device-access/`, Windows
+   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `init`, `enroll`, `remove` and `member` are the owner's
+   commands: run one only when the owner asks you to (`docs/reference.md`, "Adding a device, in detail", has an agent
+   run `add`). On a machine whose store holds an owner key they sign with that key: `add` attaches the new device to
+   that owner, it does not make a new one.
 4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
    command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
-5. Something longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with
-   `journalctl -u <name>`. One order runs at a time on a device; a long command holds everything else sent to it.
+5. On Linux, something longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with
+   `journalctl -u <name>`; on macOS and Windows, split it into commands under 600 s, or tell the owner. One order runs
+   at a time on a device; a long command holds everything else sent to it.
 
 ## How an answer reads
 

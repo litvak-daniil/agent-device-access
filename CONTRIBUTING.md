@@ -25,7 +25,7 @@ issue. Everyone here follows the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 
 ## Build
 
-With Go 1.27 (README "Quick start"):
+With Go 1.27 ([`docs/reference.md`](docs/reference.md), "Quick start"):
 
     go build -o bin/device-access ./cmd/device-access
 
@@ -37,7 +37,7 @@ A release build is described in [`docs/release.md`](docs/release.md).
     uv run ruff check tests && uv run ruff format --check tests && uv run mypy
     uv run pytest -m flow tests/flow/test_flow.py --flow-run 1            # F1-F10 on the Lima VM, local fakes
     uv run pytest -m live tests/flow/test_flow.py --flow-run 1            # the same against the public infrastructure
-    uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1   # README's Quick start, two users
+    uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1   # docs/reference.md's Quick start, two users
     uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node <binary>   # U1-U6: update, rollback
 
 The Go tests need no Keychain and no VM (they run on Linux too): the contract suite runs the node built from this tree

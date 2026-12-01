@@ -25,6 +25,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    `device-smoke.yml` updates and rolls back on each runner (S6, S7), and updates to a broken candidate on Linux and
    macOS (S8).
 
+3. Docs: the README starts with direct downloads for every OS from the latest release and three short paths (lab
+   member, owner, agent) and a short "Update a device"; the tested quick start and the examples moved to
+   docs/reference.md; CONTRACT.md, SKILL.md and docs/release.md no longer say Linux only.
+
 ## 0.7.0 (2026-12-01)
 
 1. A device can now be a Mac or a Windows PC as well as Linux: `device-access add <name> --os macos|windows` prints
