@@ -30,8 +30,10 @@ func readable(said string) string {
 // TestTheOneLineRunsInWindowsPowerShellAndPwsh runs the Windows one line, as add prints it, in Windows PowerShell 5.1
 // and, where it is installed, PowerShell 7, with the environment `go test` has: in CI that is pwsh's, whose
 // PSModulePath keeps 5.1 from loading the script functions of its own modules (Get-FileHash among them). The binary
-// it downloads over HTTP is this test binary, which plays join (fakeJoin): it must get `join -` and the invite on
-// stdin. A wrong sha256 runs nothing and says so; a release without a binary for this arch says that.
+// it downloads over HTTP is this test binary, which plays join (fakeJoin): it must get `join -` and on stdin exactly
+// the invite and a line end, no byte order mark before it (5.1 put one there until the line set $OutputEncoding);
+// what join exits with must stop the line. A wrong sha256 runs nothing and says so; a release without a binary for
+// this arch says that.
 func TestTheOneLineRunsInWindowsPowerShellAndPwsh(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -76,6 +78,9 @@ func TestTheOneLineRunsInWindowsPowerShellAndPwsh(t *testing.T) {
 		got, said, err := run(shell, oneLine("windows", []download{{url: url, sha256: strings.Repeat("0", 64)}}, goldenBlob))
 		if err == nil || got != "" || !strings.Contains(said, "does not match its sha256") {
 			t.Errorf("%s: with a wrong sha256 the line exited %v, ran %q, said %s", shell, err, got, said)
+		}
+		if got, said, err := run(shell, oneLine("windows", []download{{url: url, sha256: right}}, goldenBlob+"x")); err == nil || got == "" || !strings.Contains(said, "join exited 5") {
+			t.Errorf("%s: a join that exits 5 left the line exited %v, its binary got %q, it said %s", shell, err, got, said)
 		}
 		other := []download{{url: url, sha256: right, machines: []string{"PDP11"}}}
 		if got, said, err := run(shell, oneLine("windows", other, goldenBlob)); err == nil || got != "" || !strings.Contains(said, "the release has no binary for") {

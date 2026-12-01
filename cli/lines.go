@@ -54,7 +54,8 @@ func shellLine(checker string, downloads []download, blob string) string {
 
 // powershellLine is the one line for PowerShell, Windows PowerShell 5.1 as well as 7, run as Administrator. It runs in
 // a script block of its own, so that its settings and variables end with it: errors stop it; no progress bar (it slows
-// Invoke-WebRequest of 5.1 down many times); TLS 1.2 added to what 5.1 offers by default. With the release's binaries
+// Invoke-WebRequest of 5.1 down many times); what it pipes into join in UTF-8 without the byte order mark 5.1 can put
+// first (join drops one anyway); TLS 1.2 added to what 5.1 offers by default. With the release's binaries
 // it picks the one for %PROCESSOR_ARCHITECTURE%. The download goes to the user's own %TEMP% under a random name, and
 // runs only when its SHA-256 matches; the invite reaches join on stdin. The SHA-256 is .NET's, not Get-FileHash: that
 // is a script function of 5.1, which 5.1 cannot load when started from PowerShell 7 (it inherits 7's PSModulePath).
@@ -70,7 +71,7 @@ func powershellLine(downloads []download, blob string) string {
 		}
 		pick = `$u,$s=(@{` + strings.Join(entries, ";") + `})[$env:PROCESSOR_ARCHITECTURE]; if(-not $u){throw "device-access: the release has no binary for $env:PROCESSOR_ARCHITECTURE"}`
 	}
-	return `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; ` +
+	return `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $OutputEncoding=[Text.UTF8Encoding]::new($false); [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; ` +
 		pick + `; $f=Join-Path $env:TEMP "device-access-$([guid]::NewGuid()).exe"; Invoke-WebRequest -UseBasicParsing $u -OutFile $f; ` +
 		`if(([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($f))) -replace '-') -ne $s){Remove-Item $f; throw "device-access: the download of $u does not match its sha256"}; '` +
 		blob + `' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`

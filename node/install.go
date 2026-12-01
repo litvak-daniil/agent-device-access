@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/litvak-daniil/agent-device-access/clock"
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
@@ -83,7 +84,7 @@ func Join(inviteArg string, codeGateways []string) error {
 	if err := requireAdmin(); err != nil {
 		return err
 	}
-	text, err := inviteText(inviteArg)
+	text, err := inviteText(inviteArg, os.Stdin)
 	if err != nil {
 		return err
 	}
@@ -237,15 +238,21 @@ const maxInviteBytes = 64 << 10
 // inviteText is the invite given as the argument, or read from stdin when the argument is "-": the install line pipes
 // it in with the shell's printf, so that the invite key never stands in a process's arguments (readable by every
 // local user in /proc/<pid>/cmdline) or in sudo's log.
-func inviteText(arg string) (string, error) {
+func inviteText(arg string, stdin io.Reader) (string, error) {
 	if arg != "-" {
-		return strings.TrimSpace(arg), nil
+		return trimPasted(arg), nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, maxInviteBytes))
+	raw, err := io.ReadAll(io.LimitReader(stdin, maxInviteBytes))
 	if err != nil {
 		return "", fmt.Errorf("read the invite from stdin: %w", err)
 	}
-	return strings.TrimSpace(string(raw)), nil
+	return trimPasted(string(raw)), nil
+}
+
+// trimPasted drops the whitespace and line ends around a pasted or piped invite or code, and a byte order mark
+// (U+FEFF): Windows PowerShell 5.1 can put one before what it pipes into a program, and CRLF after it.
+func trimPasted(text string) string {
+	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
 }
 
 // publishEnrollment writes the enrollment record under the invite key through every gateway; one 2xx is enough.

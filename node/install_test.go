@@ -184,3 +184,21 @@ func TestInstallPathsKeepTheStateUnlessPurged(t *testing.T) {
 func testInvite() wire.Invite {
 	return wire.Invite{Name: "box", OwnerKey: "key", Kinds: []string{"info"}}
 }
+
+// TestJoinReadsTheInviteAsAShellPipesIt: join - takes the invite whatever the shell put around it: the line end of
+// printf or echo, CRLF, and the byte order mark Windows PowerShell 5.1 can put before what it pipes into a program;
+// the argument too. What is inside stays as it is.
+func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
+	const blob = "eyJ2IjozfQ.c2ln"
+	for _, piped := range []string{blob, blob + "\n", blob + "\r\n", "\uFEFF" + blob + "\r\n", " \uFEFF" + blob + " \r\n\r\n", "\t" + blob + "\uFEFF\n"} {
+		if got, err := inviteText("-", strings.NewReader(piped)); err != nil || got != blob {
+			t.Errorf("stdin %q: %q %v", piped, got, err)
+		}
+	}
+	if got, err := inviteText("\uFEFFK7QM-3XRA-9TPW\r\n", strings.NewReader("")); err != nil || got != "K7QM-3XRA-9TPW" {
+		t.Errorf("the argument: %q %v", got, err)
+	}
+	if got, _ := inviteText("-", strings.NewReader("a\uFEFFb")); got != "a\uFEFFb" {
+		t.Errorf("a mark inside the invite went: %q", got)
+	}
+}
