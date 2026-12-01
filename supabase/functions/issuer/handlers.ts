@@ -414,7 +414,10 @@ function approves(approved: ApprovedRequest, input: PassInput): boolean {
     sameSet(approved.kinds, input.kinds) && approved.agent === input.agent && input.days <= approved.days;
 }
 
-/** Sign the pass, record it with its audit row (and use the approval up), and only then return it. */
+/**
+ * Sign the pass, record it with its audit row (and use the approval up), and only then return it. The answer's `via`
+ * is the word the audit row keeps: the CLI renews only a pass granted by "rule" (design §3.10).
+ */
 async function grant(
   call: Call,
   deps: Deps,
@@ -445,7 +448,7 @@ async function grant(
   if (outcome === "too_many_passes") throw new Refusal(409, TOO_MANY_PASSES_TEXT);
   if (outcome !== "granted") throw new Error(`issuer_grant answered the outcome ${JSON.stringify(outcome)}`);
   call.note.push(`jti=${jti} via=${via}`);
-  return json(200, { pass: blob, jti, exp, sub });
+  return json(200, { pass: blob, jti, exp, sub, via });
 }
 
 // ---- GET /requests and POST /approve (the owner)

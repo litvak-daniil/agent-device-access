@@ -330,12 +330,15 @@ type passRequest struct {
 	Sub       string   `json:"sub,omitempty"`
 }
 
-// passAnswer is 200 {"pass","jti","exp","sub"} or 202 {"request_id","status":"pending"}. The expiry is read from the
-// signed pass itself. A request id is the uuid of the requests row (supabase/migrations), a JSON string.
+// passAnswer is 200 {"pass","jti","exp","sub","via"} or 202 {"request_id","status":"pending"}. The expiry is read
+// from the signed pass itself. A request id is the uuid of the requests row (supabase/migrations), a JSON string. Via
+// says how the issuer granted the pass, in the audit's words ("rule", "approval", "owner"); an issuer deployed before
+// the field leaves it "".
 type passAnswer struct {
 	Pass      string `json:"pass"`
 	Jti       string `json:"jti"`
 	Sub       string `json:"sub"`
+	Via       string `json:"via"`
 	RequestID string `json:"request_id"`
 	Status    string `json:"status"`
 }

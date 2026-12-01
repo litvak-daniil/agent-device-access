@@ -38,6 +38,7 @@ type renewalItem struct {
 	Days      int      `json:"days"`
 	Agent     string   `json:"agent,omitempty"`
 	Granted   int64    `json:"granted"`
+	Via       string   `json:"via,omitempty"`
 	FailedAt  int64    `json:"failed_at,omitempty"`
 	Failure   string   `json:"failure,omitempty"`
 	Off       string   `json:"off,omitempty"`
@@ -93,6 +94,39 @@ func requestGranted(t *testing.T, f *fakeIssuer, store fileStore, ago time.Durat
 	}
 	if item.Jti != id.token.Jti || item.SenderKey != id.token.SenderKey || item.Granted < time.Now().Add(-time.Minute).Unix() || item.FailedAt != 0 || item.Failure != "" || item.Off != "" {
 		t.Fatalf("the item request wrote: %+v for the pass %s", item, id.token.Jti)
+	}
+	item.Granted -= int64(ago / time.Second)
+	writeRenewalItem(t, store, id.name, item)
+	return id
+}
+
+// requestApproved runs `request` against the fake outside the rule (202), has the owner approve it, and runs the same
+// request again, which gets the pass from that approval, signed as if granted ago; the stored grant time moves back as
+// much. It returns the user the pass was kept for.
+func requestApproved(t *testing.T, f *fakeIssuer, store fileStore, ago time.Duration, args ...string) identity {
+	t.Helper()
+	f.with(func() { f.grantAtOnce = false })
+	request := append([]string{"request"}, args...)
+	code, requestID, stderr := runMain(request...)
+	if code != 0 || !strings.HasPrefix(requestID, "req-") {
+		t.Fatalf("request %v exit %d: %q %s", args, code, requestID, stderr)
+	}
+	if code, _, stderr := runMain("approve", strings.TrimSpace(requestID)); code != 0 {
+		t.Fatalf("approve %s exit %d: %s", requestID, code, stderr)
+	}
+	f.with(func() { f.issuedAgo = ago })
+	code, stdout, stderr := runMain(request...)
+	f.with(func() { f.issuedAgo = 0 })
+	if code != 0 || !strings.HasPrefix(stdout, "pass of ") {
+		t.Fatalf("request %v after the approval exit %d: %q %s", args, code, stdout, stderr)
+	}
+	id, err := loadIdentity(store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, found := readRenewalItem(t, store, id.name)
+	if !found {
+		t.Fatalf("request kept the pass of %s without the item renewal:%s", id.name, id.name)
 	}
 	item.Granted -= int64(ago / time.Second)
 	writeRenewalItem(t, store, id.name, item)
@@ -784,5 +818,113 @@ func TestARenewalUnderAnotherNameTurnsRenewalOff(t *testing.T) {
 	}
 	if _, found, _ := store.Read(senderAccount("ann")); found {
 		t.Fatal("the pass of ann was kept")
+	}
+}
+
+// (10) An issuer that says how it granted the pass: "rule" renews at half its life, as an answer without "via" does,
+// and the item keeps the word.
+func TestAPassTheIssuerGrantedByRuleRenewsAtHalfLife(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.sendVia = true })
+	newFakeDevice(t, f, "jetson-1")
+	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
+	if item, _ := readRenewalItem(t, store, "anna"); item.Via != "rule" {
+		t.Fatalf("the item request wrote: %+v", item)
+	}
+	code, stdout, stderr := runMain("info", "jetson-1")
+	renewed, _ := loadIdentity(store, "anna")
+	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, "renewed the pass of anna") {
+		t.Fatalf("info at half-life: exit %d %q %q", code, stdout, stderr)
+	}
+	if passes := passRequests(f); len(passes) != 2 || passes[1].SenderKey != passes[0].SenderKey {
+		t.Fatalf("POST /pass %d times: %+v", len(passes), passes)
+	}
+	if item, _ := readRenewalItem(t, store, "anna"); item.Jti != renewed.token.Jti || item.Via != "rule" || item.Off != "" || item.FailedAt != 0 {
+		t.Fatalf("the item after the renewal: %+v", item)
+	}
+}
+
+// (11) A pass the issuer says it granted from the owner's approval is kept and used, and never renews itself: no
+// command asks the issuer for it, so no request is queued for the owner. info and exec say nothing about it while it
+// is valid, status says why, and once it has run out the command stops and names the request to run.
+func TestAPassGrantedFromAnApprovalIsUsedAndNeverAsksTheIssuer(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.sendVia = true })
+	device := newFakeDevice(t, f, "jetson-1")
+	// A two-day pass granted 25 h ago: past half its life, valid for 23 h more.
+	old := requestApproved(t, f, store, 25*time.Hour, "jetson-1", "--days", "2")
+	off := "it came from the owner's approval, so the issuer will not grant it again by rule: when it runs out, run " +
+		"device-access request jetson-1 --kinds info --days 2 again, or ask the owner for a rule that covers it"
+	if item, _ := readRenewalItem(t, store, "anna"); item.Jti != old.token.Jti || item.Via != "approval" || item.Off != off || item.FailedAt != 0 {
+		t.Fatalf("the item request wrote: %+v", item)
+	}
+	calls, itemBefore := issuerCalls(f), itemFile(t, store, "renewal:anna")
+	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}, {"info", "jetson-1"}} {
+		if code, stdout, stderr := runMain(args...); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != "" {
+			t.Fatalf("%v with a valid pass from an approval: exit %d %q %q", args, code, stdout, stderr)
+		}
+	}
+	var pending int
+	f.with(func() { pending = len(f.pendingReqs) })
+	if got := issuerCalls(f); !slices.Equal(got, calls) || pending != 0 {
+		t.Fatalf("the issuer was asked %v, %d requests queued", got[len(calls):], pending)
+	}
+	if itemFile(t, store, "renewal:anna") != itemBefore {
+		t.Fatal("a command wrote the item of a pass that does not renew itself")
+	}
+	if got := device.received(t); len(got) != 3 || slices.ContainsFunc(got, func(pass string) bool { return pass != old.pass }) {
+		t.Fatalf("the device got %d orders, not all with the pass from the approval", len(got))
+	}
+	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "\ndoes not renew itself: "+off+"\n") {
+		t.Fatalf("status of a pass from an approval: exit %d %q", code, stdout)
+	}
+
+	// The same request approved again and granted as if 49 h ago: the two-day pass ran out an hour ago.
+	ranOut := requestApproved(t, f, store, 49*time.Hour, "jetson-1", "--days", "2")
+	calls = issuerCalls(f)
+	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}} {
+		code, stdout, stderr := runMain(args...)
+		wantCode := map[string]int{"info": 1, "exec": 255}[args[0]]
+		want := "device-access: the pass of anna ran out at " + passExpiry(ranOut.token.Exp) + " and does not renew itself: " + off + "\n"
+		if code != wantCode || stdout != "" || stderr != want {
+			t.Fatalf("%v with a run-out pass from an approval: exit %d %q %q", args, code, stdout, stderr)
+		}
+	}
+	f.with(func() { pending = len(f.pendingReqs) })
+	if got := issuerCalls(f); !slices.Equal(got, calls) || pending != 0 {
+		t.Fatalf("the issuer was asked %v, %d requests queued", got[len(calls):], pending)
+	}
+	if got := device.received(t); len(got) != 3 {
+		t.Fatalf("an order went out with a run-out pass: %d orders", len(got))
+	}
+}
+
+// (12) A via this CLI does not know (an issuer newer than the CLI) is not taken for a rule: renewal is off from the
+// start, and every info and exec says so, with the issuer's word quoted.
+func TestAViaThisCLIDoesNotKnowTurnsRenewalOffFromTheStart(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.sendVia, f.otherVia, f.grantAtOnce, f.issuedAgo = true, "later\x1b[2J", true, 13*time.Hour })
+	newFakeDevice(t, f, "jetson-1")
+	if code, stdout, stderr := runMain("request", "jetson-1"); code != 0 || !strings.HasPrefix(stdout, "pass of anna") {
+		t.Fatalf("request exit %d: %q %s", code, stdout, stderr)
+	}
+	f.with(func() { f.issuedAgo = 0 })
+	old, err := loadIdentity(store, "anna")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := issuerCalls(f)
+	want := `device-access: the pass of anna does not renew itself: the issuer granted it via "later\x1b[2J", which this ` +
+		"device-access does not know: when it runs out, run device-access request jetson-1 --kinds info --days 1 again\n"
+	for range 2 {
+		if code, stdout, stderr := runMain("info", "jetson-1"); code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || stderr != want {
+			t.Fatalf("info: exit %d %q %q", code, stdout, stderr)
+		}
+	}
+	if got := issuerCalls(f); !slices.Equal(got, calls) {
+		t.Fatalf("the issuer was asked: %v", got[len(calls):])
 	}
 }

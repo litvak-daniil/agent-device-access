@@ -162,6 +162,10 @@ type fakeIssuer struct {
 	renamedSub string        // when set, the rule's sub in a user's pass instead of "anna" (the owner renamed the rule)
 	passStatus int           // when not 0, what POST /pass answers, with the platform's {"message"}
 	duringPass func()        // when set, runs as a user's pass is granted, before the answer: another command meanwhile
+	// sendVia: a 200 of POST /pass says how the pass was granted ("via": rule, approval, owner), as an issuer deployed
+	// after that field does; false, the default, answers as one deployed before it.
+	sendVia  bool
+	otherVia string // when set with sendVia, the via of a user's granted pass instead: a value this CLI does not know
 }
 
 // newIssuerTest makes a machine of the test's own (a file store and the config in a temp dir, a fake gateway) in
@@ -447,18 +451,14 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		reply(w, f.passStatus, map[string]any{"message": "the function is not available"})
 		return
 	}
-	var sub string
+	var sub, via string
 	switch {
 	case body.Sub != nil && f.tamper != "escapes":
-		sub = *body.Sub
-	case body.Sub == nil && (f.grantAtOnce || f.useApproval(body)):
-		sub = "anna"
-		if f.renamedSub != "" {
-			sub = f.renamedSub
-		}
-		if body.Agent != nil {
-			sub += "_" + *body.Agent
-		}
+		sub, via = *body.Sub, "owner"
+	case body.Sub == nil && f.grantAtOnce:
+		sub, via = f.userSub(body), "rule"
+	case body.Sub == nil && f.useApproval(body):
+		sub, via = f.userSub(body), "approval"
 	default:
 		f.nextID++
 		id := fmt.Sprintf("req-%d", f.nextID)
@@ -498,7 +498,26 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	if f.duringPass != nil && body.Sub == nil {
 		f.duringPass()
 	}
-	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub})
+	answer := map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub}
+	if f.sendVia {
+		answer["via"] = via
+		if f.otherVia != "" && body.Sub == nil {
+			answer["via"] = f.otherVia
+		}
+	}
+	reply(w, http.StatusOK, answer)
+}
+
+// userSub is the name in a user's pass: the rule's sub, "anna" unless renamedSub, and "_<agent>" when one is named.
+func (f *fakeIssuer) userSub(body contractPass) string {
+	sub := "anna"
+	if f.renamedSub != "" {
+		sub = f.renamedSub
+	}
+	if body.Agent != nil {
+		sub += "_" + *body.Agent
+	}
+	return sub
 }
 
 // useApproval uses up an approval of the same sender key, devices and kinds, for at most its days.

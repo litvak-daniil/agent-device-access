@@ -70,8 +70,10 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 1. `GET /owner-key` (any user) → `{"owner_key": "<b64>"}`.
 2. `POST /pass` → body `{"sender_key", "devices": [..], "kinds": [..], "days": n, "agent"?: name, "sub"?: name}`.
    `sub` only from an admin (the owner's `pass`; rules are not applied). A user's `sub` is the rule's `sub`, or
-   `<rule.sub>_<agent>`. 200 `{"pass", "jti", "exp", "sub"}`; 202 `{"request_id", "status": "pending"}`; 400 bad
-   input; 404 unknown device.
+   `<rule.sub>_<agent>`. 200 `{"pass", "jti", "exp", "sub", "via"}`, `via` being how the pass was granted, the word
+   the grant's audit row keeps (`issuer_grant`, `detail.via`): `rule`, `approval` or `owner` (added 2026-12-01, §3.10;
+   a CLI that does not know the field ignores it); 202 `{"request_id", "status": "pending"}`; 400 bad input; 404
+   unknown device.
 3. `GET /requests` (admin) → `{"requests": [{"id", "email", "devices", "kinds", "days", "agent", "created_at"}]}`.
 4. `POST /approve` (admin) `{"request_id"}` → `{"status": "approved"}`. The next `/pass` of that user with the same
    sender key, the same devices and kinds and at most those days uses the approval up.
@@ -171,21 +173,27 @@ users), so the owner can always revoke every pass of one user whose session was 
 (`pass <sub>`, via `owner`) are not counted. Migration `20261130120000_issuer_live_pass_cap.sql`; the function is
 deployed before it (the old function would take the new outcome for a grant).
 
-### 3.10 Renewal of a requested pass, in the CLI only (decided 2026-12-01)
+### 3.10 Renewal of a requested pass, in the CLI (decided 2026-12-01)
 
-The issuer, the database, the wire and the devices are unchanged. When `request` gets a pass (200), the CLI keeps the
-request beside it in the store item `renewal:<name>` (`cli/renewal.go`). Before `info` and `exec` send an order with
-that pass, once less than half of its life is left (from the time the CLI got it to its `exp`: a pass has no
-issued-at) or it has run out, the CLI sends the same `POST /pass` again on the same sender key with the stored
-session, and keeps the new pass; the old one is not revoked and counts toward the cap of §3.9 until its `exp`. A
-failure leaves a valid pass in use and is not retried for an hour; with a run-out pass the command fails, naming the
-failure, `login` and `request`. A 202 turns renewal off for that pass, because `issuer_request` would keep the pending
-row and replace any other pending request of the user; the answer of 200 does not say `via`, so a pass granted after
-an approval is renewed like one granted by rule and ends here at its first renewal. `info` and `exec` take an flock
-on `<config dir>/renewal.lock` around look, renew and store, and look again under it; `request` takes it before it
-asks. The item applies to the pass of its `sender_key`, so a pair left half-written by a crash still renews, and a
-bundle kept with `use` (another key) never does. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the
-new item; a pass its `request` stores later under the same name has the same key and renews with the item's request.
+The database, the wire and the devices are unchanged; the function's 200 to `POST /pass` says `via` (§3.3.2). When
+`request` gets a pass (200), the CLI keeps the request and that `via` beside it in the store item `renewal:<name>`
+(`cli/renewal.go`). Before `info` and `exec` send an order with that pass, once less than half of its life is left
+(from the time the CLI got it to its `exp`: a pass has no issued-at) or it has run out, the CLI sends the same
+`POST /pass` again on the same sender key with the stored session, and keeps the new pass; the old one is not revoked
+and counts toward the cap of §3.9 until its `exp`. A failure leaves a valid pass in use and is not retried for an hour;
+with a run-out pass the command fails, naming the failure, `login` and `request`. Only a pass granted by `rule`
+renews: one granted from an `approval` (or with a `via` the CLI does not know) has its renewal off from the moment it
+is stored, because the same request would be a new pending row, and `issuer_request` keeps one pending request per
+user and replaces any other. Such a pass is used as it is; `status` says why it does not renew, `info` and `exec` say
+nothing while it is valid (for an unknown `via` they say it on every command), and a run-out one fails naming the same
+`request`. A 202 at a renewal turns renewal off for the same reason. An answer without `via` (a function deployed
+before it) renews as one by rule, so with such a function a pass from an approval ends at its first renewal with that
+202. The function and the CLI deploy in either order: a CLI of v0.3.0 decodes the 200 with `json.Unmarshal` into a
+struct, which ignores a field it does not know. `info` and `exec` take an flock on `<config dir>/renewal.lock` around
+look, renew and store, and look again under it; `request` takes it before it asks. The item applies to the pass of
+its `sender_key`, so a pair left half-written by a crash still follows the item (it renews, unless the item is one of
+a pass from an approval), and a bundle kept with `use` (another key) never renews. A CLI of v0.3.0 reads `sender:<name>` as before and never reads the new item; a pass its `request` stores later
+under the same name has the same key and renews with the item's request.
 
 ## 4. Alternatives considered
 

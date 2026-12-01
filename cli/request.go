@@ -56,9 +56,9 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 	if err != nil {
 		return err
 	}
-	// The item first: a pass is never stored without the request that renews it. A pass granted after the owner's
-	// approval gets it too: the answer does not say how the issuer granted it.
-	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked)); err != nil {
+	// The item first: a pass is never stored without the request that renews it. A pass the issuer says it granted
+	// from the owner's approval gets it too, with its renewal off (grantedRenewal).
+	if err := writeJSON(store, renewalAccount(id.name), grantedRenewal(id.token.Jti, asked, answer.Via)); err != nil {
 		return err
 	}
 	if err := keep(store, id, out); err != nil {

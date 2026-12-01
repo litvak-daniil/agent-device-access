@@ -37,15 +37,20 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 10. A user's `info` and `exec` subscribe again on a relay that ended their answer subscription (CLOSED) instead of
     waiting out their patience there. For importers of the Go packages, `OrderKind`, `AnswerKind` and `ChunkBytes`
     moved from `wire` to `nostr`, which now builds and reads both channel events (`nostr/channel.go`).
-11. A pass that `request` got from the issuer renews itself: before `info` and `exec` send an order, a pass with less
-    than half its life left, or none, is asked for again with the same request on the same key through the stored
-    session; the new pass is kept and used, and the old one stays valid until it runs out. A failed renewal leaves a
-    valid pass in use, says so in one stderr line and is retried an hour later; a run-out pass stops the command with
-    the failure and the commands that fix it (`login`, `request`). A renewal that comes back waiting for the owner's
-    approval turns renewal off for that pass until a `request` is granted at once. `status` says when the pass renews
+11. A pass that `request` got from the issuer by rule renews itself: before `info` and `exec` send an order, a pass
+    with less than half its life left, or none, is asked for again with the same request on the same key through the
+    stored session; the new pass is kept and used, and the old one stays valid until it runs out. A failed renewal
+    leaves a valid pass in use, says so in one stderr line and is retried an hour later; a run-out pass stops the
+    command with the failure and the commands that fix it (`login`, `request`). The issuer's answer to a granted `POST
+    /pass` now says how it granted the pass, `"via"`: `rule`, `approval` or `owner`, the words of its audit; a client
+    that does not know the field ignores it, and a v0.3.0 CLI keeps working. Only a pass granted by rule renews
+    itself: one from the owner's approval is used as it is and never asks the issuer again, so no request is queued
+    for the owner; `status` says why, and once it has run out the command names the same `request` to run. A renewal
+    that comes back waiting for the owner's approval turns renewal off for that pass until a `request` is granted by
+    rule. Against an issuer deployed before `via`, every pass renews as before. `status` says when the pass renews
     itself, or why it does not. The CLI keeps the request in a new store item, `renewal:<name>`, and takes
-    `renewal.lock` in its config dir, so commands run at once renew once; the issuer, the wire and the devices are
-    unchanged, and a v0.3.0 CLI reads the store as before.
+    `renewal.lock` in its config dir, so commands run at once renew once. The function is redeployed; the database,
+    the wire and the devices are unchanged, and a v0.3.0 CLI reads the store as before.
 
 ## 0.3.0 (2026-12-01)
 

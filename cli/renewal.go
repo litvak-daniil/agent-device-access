@@ -1,8 +1,9 @@
 package cli
 
 // The renewal of a pass that `request` got from the issuer (README "Passes from an issuer"): before info and exec send
-// an order, a pass past half its life, or run out, is asked for again with the same request on the same key. The
-// issuer and the wire are unchanged: a renewal is one more POST /pass, and the old pass stays valid until its exp.
+// an order, a pass past half its life, or run out, is asked for again with the same request on the same key. The wire
+// is unchanged: a renewal is one more POST /pass, and the old pass stays valid until its exp. A pass the issuer says it
+// granted other than by rule (passAnswer.Via) never renews itself (grantedRenewal).
 
 import (
 	"errors"
@@ -45,17 +46,32 @@ type renewal struct {
 	Days      int      `json:"days"`
 	Agent     string   `json:"agent,omitempty"`
 	// Granted is when the pass came, in unix seconds of this machine's clock: a pass carries no issued-at.
-	Granted  int64  `json:"granted"`
+	Granted int64 `json:"granted"`
+	// Via is how the issuer said it granted the pass (passAnswer.Via); "" when its answer did not say.
+	Via      string `json:"via,omitempty"`
 	FailedAt int64  `json:"failed_at,omitempty"` // unix seconds of the last renewal that failed
 	Failure  string `json:"failure,omitempty"`   // what failed then
 	// Off says why the pass does not renew itself and what to do; while it is set, nothing asks the issuer again.
 	Off string `json:"off,omitempty"`
 }
 
-// grantedRenewal is the item of a pass the issuer just granted to this request.
-func grantedRenewal(jti string, asked passRequest) renewal {
-	return renewal{Jti: jti, SenderKey: asked.SenderKey, Devices: asked.Devices, Kinds: asked.Kinds, Days: asked.Days, Agent: asked.Agent,
-		Granted: time.Now().Unix()}
+// grantedRenewal is the item of a pass the issuer just granted to this request, via how it said it granted it. Only
+// a pass granted by rule renews itself, or one whose answer did not say (an issuer deployed before "via"): the issuer
+// grants the same request by rule again. Any other pass has its renewal off from the start, so no command asks the
+// issuer for it: asked again, a pass from an approval would wait as a new request on the owner's list.
+func grantedRenewal(jti string, asked passRequest, via string) renewal {
+	r := renewal{Jti: jti, SenderKey: asked.SenderKey, Devices: asked.Devices, Kinds: asked.Kinds, Days: asked.Days, Agent: asked.Agent,
+		Granted: time.Now().Unix(), Via: via}
+	switch via {
+	case "rule", "":
+	case "approval":
+		r.Off = fmt.Sprintf("it came from the owner's approval, so the issuer will not grant it again by rule: when it runs out, run device-access request %s again, or ask the owner for a rule that covers it",
+			r.requestText())
+	default:
+		r.Off = fmt.Sprintf("the issuer granted it via %q, which this device-access does not know: when it runs out, run device-access request %s again",
+			via, r.requestText())
+	}
+	return r
 }
 
 // request is the POST /pass body that got the pass: the same key, devices, kinds, days and agent.
@@ -196,7 +212,7 @@ func renew(store Store, iss *issuer, id identity, r renewal, out *output) (ident
 		return stored, err
 	}
 	// The item first, as request writes it: a pass is never stored without the request that renews it.
-	if err := writeJSON(store, renewalAccount(renewed.name), grantedRenewal(renewed.token.Jti, asked)); err != nil {
+	if err := writeJSON(store, renewalAccount(renewed.name), grantedRenewal(renewed.token.Jti, asked, answer.Via)); err != nil {
 		return id, err
 	}
 	if err := storePass(store, renewed); err != nil {
@@ -239,13 +255,16 @@ func turnedOff(store Store, id identity, r renewal, out *output) (identity, erro
 	return renewalOff(id, r, out)
 }
 
-// renewalOff says, on every command, why the pass does not renew itself and what to do: one line on stderr while it
-// is valid; the command's error once it has run out.
+// renewalOff says why the pass does not renew itself and what to do: the command's error once it has run out; while
+// it is valid, one line on stderr on every command, except for a pass from the owner's approval, which is not a
+// failure: only status says it.
 func renewalOff(id identity, r renewal, out *output) (identity, error) {
 	if ranOut(id.token.Exp, time.Now()) {
 		return id, fmt.Errorf("the pass of %s ran out at %s and does not renew itself: %s", id.name, passExpiry(id.token.Exp), r.Off)
 	}
-	out.say("device-access: the pass of %s does not renew itself: %s", id.name, r.Off)
+	if r.Via != "approval" {
+		out.say("device-access: the pass of %s does not renew itself: %s", id.name, r.Off)
+	}
 	return id, nil
 }
 

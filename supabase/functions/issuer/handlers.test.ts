@@ -393,6 +393,31 @@ test("approve then grant: the owner approves, the same request gets the pass, an
   assert.equal(w.state.passes.size, 1);
 });
 
+test("the 200 answer says via, as the grant's audit row does: rule, approval, owner; the 202 answer is unchanged", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  const grantVia = (jti: string) => w.state.audit.find((row) => row.action === "grant" && row.detail.jti === jti)?.detail.via;
+
+  const byRule = await w.call("POST", "/pass", passBody());
+  assert.equal(byRule.status, 200);
+  assert.deepEqual(Object.keys(byRule.body).sort(), ["exp", "jti", "pass", "sub", "via"]);
+  assert.equal(byRule.body.via, "rule");
+  assert.equal(grantVia(byRule.body.jti), "rule");
+
+  const pending = await w.call("POST", "/pass", passBody({ days: 5 }));
+  assert.deepEqual(pending, { status: 202, body: { request_id: pending.body.request_id, status: "pending" } });
+  await w.call("POST", "/approve", { request_id: pending.body.request_id }, "t-owner");
+  const byApproval = await w.call("POST", "/pass", passBody({ days: 5 }));
+  assert.equal(byApproval.status, 200);
+  assert.equal(byApproval.body.via, "approval");
+  assert.equal(grantVia(byApproval.body.jti), "approval");
+
+  const byOwner = await w.call("POST", "/pass", passBody({ sub: "ci-agent" }), "t-owner");
+  assert.equal(byOwner.status, 200);
+  assert.equal(byOwner.body.via, "owner");
+  assert.equal(grantVia(byOwner.body.jti), "owner");
+});
+
 test("an approval does not cover more days, and a user without a rule cannot be approved", async () => {
   const w = world();
   w.state.rules.set(ANNA.id, ANNA_RULE);
