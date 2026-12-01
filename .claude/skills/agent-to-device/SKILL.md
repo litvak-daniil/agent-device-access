@@ -11,14 +11,14 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 ## Install
 
-1. No Go needed: the release `v0.4.0` of `github.com/litvak-daniil/agent-device-access` has
+1. No Go needed: the release `v0.5.0` of `github.com/litvak-daniil/agent-device-access` has
    `device-access-darwin-arm64` (a Mac with Apple silicon), `device-access-linux-arm64` and
    `device-access-linux-amd64`, each with its `.sha256` beside it. These lines pick the file for this machine, check
    its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and keep it as `device-access` only when it
    matches:
 
        f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/$f
+       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/$f
        curl -fsSLO "$u" -O "$u.sha256" &&
          if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
          chmod +x "$f" && mv "$f" device-access && ./device-access version
@@ -30,7 +30,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
    `bin/device-access`.
 3. Elsewhere, with Go:
-   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.4.0`
+   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.5.0`
    (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
    PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
 

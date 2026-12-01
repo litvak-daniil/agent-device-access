@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.5.0 (2026-12-01)
 
 The lab flow (docs/issuer.md, design §3.11). The wire, the devices and the node are unchanged. Deploy order: the
 migration `20261201120000_issuer_lab_members.sql`, then the function, then `supabase config push` with Google's client

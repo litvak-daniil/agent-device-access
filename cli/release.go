@@ -14,7 +14,7 @@ import (
 
 // ReleaseTag is the release of this repository whose binaries add names by default; docs/release.md and
 // .github/workflows/release.yml build them with node.Version set to the same tag.
-const ReleaseTag = "v0.4.0"
+const ReleaseTag = "v0.5.0"
 
 // ReleaseURL is where that release's files are served: device-access-linux-<arch> for arch arm64 or amd64, each with
 // <file>.sha256 beside it in the format of sha256sum. GitHub answers a release download with a 302 to its asset host.

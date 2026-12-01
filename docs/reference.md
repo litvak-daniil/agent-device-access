@@ -64,7 +64,7 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
 
 1. Owner: `init`; `add <device> [--arch arm64|amd64 | --download-url URL] [--sha256 HEX] [--kinds info,exec]
    [--relays ..] [--wait 10m]` (makes the owner key when there is none, local mode; the download URL defaults to
-   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.4.0/device-access-linux-<arch>`;
+   `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.5.0/device-access-linux-<arch>`;
    without `--sha256` it reads the sha256 from `<URL>.sha256`, over https only; with an issuer a member who may add
    devices runs it too); `enroll <device>` (finish an `add` that stopped waiting); `remove <device>` (off the issuer's
    list and this machine's `known_devices`; the device keeps running until `sudo device-access uninstall` on it, and a
@@ -182,7 +182,7 @@ the old `/usr/local/bin/device-access-node`); a cloud sender uses one `DEVICE_AC
 
 ## Status
 
-Pre-1.0: version 0.4.0, released on 2026-12-01 as the GitHub release `v0.4.0` ([`release.md`](release.md),
+Pre-1.0: version 0.5.0, released on 2026-12-01 as the GitHub release `v0.5.0` ([`release.md`](release.md),
 [`CHANGELOG.md`](../CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](../CONTRACT.md)). There has been no
 outside security audit ([`SECURITY.md`](../SECURITY.md), "Not covered"). What it has run on (the transcripts are not
 published, "Layout" 4):
