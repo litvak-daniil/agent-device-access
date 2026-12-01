@@ -6,9 +6,10 @@ events through public Nostr relays over wss). A device needs only outbound TCP 4
 it: an owner-signed token (the pass), a sender-signed order and a device-signed answer, all checked on the device and
 by the sender; gateways and relays are trusted for nothing. Everything v3 changes is marked **(v3)**; the decisions
 D1-D11 (the owner's) and E1-E28 (taken while implementing, E15-E21 after two fresh-context reviews, E22-E28 after a
-third) are listed at the end with their reasons. The probe that showed the transport works is
-[`docs/probes/public-transport.md`](docs/probes/public-transport.md); what v3 itself was tested with is
-[`docs/probes/v3.md`](docs/probes/v3.md). One binary, `device-access`, plays the owner, the users and the device (D9).
+third) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 that showed the transport
+works: a device in a VM limited to outbound TCP 443 and DNS wrote and read board records through public Pkarr
+gateways and exchanged test orders and answers through public Nostr relays, three runs, all passed; what v3 itself
+was tested with is in README, "Status". One binary, `device-access`, plays the owner, the users and the device (D9).
 
 Everything here is bytes on the wire and files on disk, independent of language and OS. The contract suite
 (`contract/`) drives a node as a black box through in-process fakes of the board and the channel and through the

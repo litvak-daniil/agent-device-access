@@ -262,27 +262,29 @@ the binary on the device is `/usr/local/bin/device-access` (a join or an uninsta
    `shortcode/` (the short code), `pkarr/`, `nostr/`, `envelope/`, `keys/`, `clock/`: the protocol, shared by both
    sides.
 3. `contract/`, `internal/fakes/`: the contract suite and its fakes. `tests/flow/`: the VM tests (Python).
-4. `docs/probes/`: what was run and what held. The raw transcripts, the probe programs and the research notes are
-   not published: they carry local paths and network addresses.
+4. `docs/design/supabase-issuer.md`: the issuer's design. The VM tests write their transcripts to
+   `docs/probes/evidence-*/`, which git ignores; those, the probe programs and the research notes are not published:
+   they carry local paths and network addresses.
 
 ## Status
 
-Pre-1.0: version 0.3.0, not released yet ([`CHANGELOG.md`](CHANGELOG.md)); the wire contract is v3
-([`CONTRACT.md`](CONTRACT.md)). There has been no outside security audit ([`SECURITY.md`](SECURITY.md), "Not
-covered"). What it has run on, by the probe pages:
+Pre-1.0: version 0.3.0, released on 2026-12-01 as the GitHub release `v0.3.0` ("Release build" above,
+[`CHANGELOG.md`](CHANGELOG.md)); the wire contract is v3 ([`CONTRACT.md`](CONTRACT.md)). There has been no outside
+security audit ([`SECURITY.md`](SECURITY.md), "Not covered"). What it has run on (the transcripts are not published,
+"Layout" 4):
 
-1. macOS: the Go suite with `-race`. Linux: the same suite in the `golang:1.27` container, at a commit before the
-   short code ([`docs/probes/v3.md`](docs/probes/v3.md), "What ran" 1).
-2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device: the flow F1-F10 with local fakes, and against the
-   public gateways and relays under a TCP 443-only firewall, three counted runs each; this README's Quick start with
-   two users ([`docs/probes/v3.md`](docs/probes/v3.md)).
+1. macOS: the Go suite with `-race` ("Tests", the first line). Linux: the same suite in the `golang:1.27` container
+   on 2026-11-20, at a commit before the short code.
+2. A Lima VM, aarch64 Ubuntu 26.04 with systemd, as the device, on 2026-11-20: the flow F1-F10 with local fakes, and
+   against the public gateways and relays under a TCP 443-only firewall, three counted runs each; this README's
+   Quick start with two users ("Tests", `-m flow`, `-m live` and `-m quickstart`).
 3. The issuer: `tests/flow/test_issuer.py` (I1-I7) on the same VM against a Supabase test project, two runs on
    2026-11-28, both passing.
 4. A real NVIDIA Jetson (Ubuntu 22.04, aarch64) has run the node of commit 16b7710 (the first v3, with the Python
    CLI) since 2026-11-20; the one binary of this tree has not run on a real device yet.
-5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and the
-   download from the GitHub release (v0.3.0 is not published yet; [`docs/probes/v3.md`](docs/probes/v3.md), "Not
-   checked").
+5. Not run: linux/amd64 on a device (no recorded run), a device behind a captive portal or a proxy, and an install
+   from the GitHub release's binary on a device (no recorded run: the VM tests serve the binary built from this tree
+   from a file server of their own, `DownloadServer` in `tests/flow/vm.py`).
 
 ## License
 

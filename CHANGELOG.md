@@ -2,6 +2,12 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. The public repository no longer carries the design notes (`design/`) or the probe pages (`docs/probes/`); README,
+   "Status" says that 0.3.0 is released and records what was run with its dates, and CONTRACT.md names the probe
+   without a link.
+
 ## 0.3.0 (2026-12-01)
 
 1. Wire contract v3: no server of ours. The board is signed records in the Mainline DHT through public Pkarr
