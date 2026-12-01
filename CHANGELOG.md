@@ -27,6 +27,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 7. The VM tests write their transcripts to `tests/flow/transcripts/<UTC date of the run>/`, which git ignores, and
    create that directory themselves, so the quick start test no longer ends in FileNotFoundError on a fresh clone;
    before, they wrote to `docs/probes/evidence-2026-11-20/` and `-11-28/` under fixed past dates.
+8. The agent skill installs from the release `v0.3.0` first: it downloads the binary for its machine (darwin-arm64,
+   linux-arm64 or linux-amd64), checks it against the `.sha256` beside it and needs no Go; it runs the owner's
+   commands only when the owner asks, as README's Quick start has an agent run `add`, and README says the Linux
+   release binaries serve users on Linux too.
 
 ## 0.3.0 (2026-12-01)
 

@@ -187,9 +187,9 @@ commands below on GitHub's runner, attests the build provenance of each file and
 `GOTOOLCHAIN=go1.27.4` (the `toolchain` line of `go.mod` is only a minimum: a newer local Go would build with itself),
 `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false` and the tag as the version,
 `-X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0`, so the same commit gives the same bytes on any
-machine: run the commands yourself and compare the sha256 with the release's. Two binaries for devices, one for Macs
-(the owner's and the users' commands), each with its `.sha256` in the format of `sha256sum` (`<64 hex>  <file>`;
-`shasum -a 256` on macOS writes the same), and the third-party notices:
+machine: run the commands yourself and compare the sha256 with the release's. Two binaries for Linux (the devices, and
+users on Linux), one for Macs (the owner's and the users' commands), each with its `.sha256` in the format of
+`sha256sum` (`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same), and the third-party notices:
 
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-linux-arm64 ./cmd/device-access
     GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.3.0" -o dist/device-access-linux-amd64 ./cmd/device-access

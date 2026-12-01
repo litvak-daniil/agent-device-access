@@ -11,12 +11,28 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
 ## Install
 
-1. In a checkout of this repository: `go build -o bin/device-access ./cmd/device-access`, then run `bin/device-access`.
-2. Elsewhere:
+1. No Go needed: the release `v0.3.0` of `github.com/litvak-daniil/agent-device-access` has
+   `device-access-darwin-arm64` (a Mac with Apple silicon), `device-access-linux-arm64` and
+   `device-access-linux-amd64`, each with its `.sha256` beside it. These lines pick the file for this machine, check
+   its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and keep it as `device-access` only when it
+   matches:
+
+       f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+       u=https://github.com/litvak-daniil/agent-device-access/releases/download/v0.3.0/$f
+       curl -fsSLO "$u" -O "$u.sha256" &&
+         if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi &&
+         chmod +x "$f" && mv "$f" device-access && ./device-access version
+
+   Run it by its path (`./device-access status`) or move it into a directory on `$PATH`. The check proves that the
+   file is the one the release serves, not who built the release (README, "Release build"); optional and stronger:
+   `gh attestation verify device-access -R litvak-daniil/agent-device-access`. `curl` saying `returned error: 404`
+   means the release has no binary for this machine (an Intel Mac, say): build it with Go (2 or 3), or tell the owner.
+2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
+   `bin/device-access`.
+3. Elsewhere, with Go:
    `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.3.0`
    (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
    PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
-3. No Go: tell the owner; do not download a binary from anywhere else.
 
 ## Order of work
 
@@ -39,8 +55,9 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    `mkfs`, `dd`, a firewall change or a reboot without the owner asking for it in this conversation.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
    and never read `/etc/device-access/node.env` or `/var/lib/device-access/node-key.txt` into the chat. `add`,
-   `pass`, `revoke`, `init` and `enroll` are the owner's commands: do not run them. On a Mac whose store holds an
-   owner key they sign with that key: `add` attaches the new device to that owner, it does not make a new one.
+   `pass`, `revoke`, `init` and `enroll` are the owner's commands: run one only when the owner asks you to (README,
+   "Quick start", has an agent run `add`). On a Mac whose store holds an owner key they sign with that key: `add`
+   attaches the new device to that owner, it does not make a new one.
 4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
    command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
 5. Something longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with
