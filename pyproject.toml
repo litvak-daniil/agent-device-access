@@ -1,0 +1,38 @@
+# Python here only drives the Lima VM for the flow, live and quick-start tests (tests/flow) and plays the fakes and
+# the impostor there; the product is the Go binary (cmd/device-access).
+[project]
+name = "agent-device-access-flow-tests"
+version = "0.3.0"
+requires-python = ">=3.12"
+dependencies = ["cryptography>=44", "websockets>=17.4"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Every test here drives the Lima VM `device-access-test` (minutes, reboots it): `-m flow` (local fakes), `-m live`
+# (the public gateways and relays, under a TCP 443 firewall in the VM), `-m quickstart` (README's Quick start),
+# `-m issuer` (the live Supabase issuer test project; its variables are in tests/flow/test_issuer.py).
+addopts = "-m 'not flow and not live and not quickstart and not issuer'"
+markers = [
+    "flow: the flow on the Lima VM device-access-test with local fakes; uv run pytest -m flow tests/flow --flow-run N",
+    "live: the flow on the VM against the public gateways and relays; uv run pytest -m live tests/flow --flow-run N",
+    "quickstart: README's Quick start on a fresh VM, two users; uv run pytest -m quickstart tests/flow --flow-run N",
+    "issuer: the flow on the VM with the live Supabase issuer test project and the public gateways and relays; uv run pytest -m issuer tests/flow --flow-run N",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "BLE", "TRY", "G", "T20", "DTZ", "PGH", "S105", "S106", "PLC0415"]
+ignore = ["TRY003"]  # an error message is the explanation the owner reads; a class per message would hide it
+
+[tool.mypy]
+strict = true
+files = ["tests"]

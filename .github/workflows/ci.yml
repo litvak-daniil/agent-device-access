@@ -1,0 +1,67 @@
+# The checks every pull request must pass (CONTRIBUTING.md, "Tests"). The VM tests (tests/flow) need a Lima VM and
+# run by hand. Every action is pinned by its full commit SHA; the comment names the release it is.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4" # the release toolchain, README "Release build"
+      - name: gofmt -l prints nothing
+        run: out="$(gofmt -l .)"; if [ -n "$out" ]; then echo "not formatted with gofmt:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: go vet for linux/arm64
+        run: GOOS=linux GOARCH=arm64 go vet ./...
+      - name: go test -race
+        run: go test -race -count=1 ./...
+      - name: issuer vectors match the Go packages
+        run: go test -count=1 ./internal/issuervectors
+
+  typescript:
+    name: TypeScript (issuer function)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26" # supabase/README.md: the tests run on Node 26
+      - name: node --test
+        run: node --test supabase/functions/issuer/*.test.ts
+
+  python:
+    name: Python (test harness, transcripts)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4" # tests/flow/test_issuer_refresh.py builds the CLI
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: ruff
+        run: uv run --frozen ruff check . && uv run --frozen ruff format --check .
+      - name: mypy
+        run: uv run --frozen mypy
+      - name: pytest (no VM; the VM tests are deselected by default)
+        run: uv run --frozen pytest -q

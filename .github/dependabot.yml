@@ -1,0 +1,11 @@
+# Weekly update pull requests for the Go modules (go.mod) and the pinned GitHub Actions (.github/workflows).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

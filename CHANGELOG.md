@@ -1,0 +1,34 @@
+# Changelog
+
+The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
+
+## 0.3.0 (2026-12-01)
+
+1. Wire contract v3: no server of ours. The board is signed records in the Mainline DHT through public Pkarr
+   gateways, the channel is encrypted ephemeral events through public Nostr relays; a device needs only outbound
+   TCP 443 and DNS. The HTTP relay of v2 is gone. The time comes from the gateways' and relays' `Date` headers.
+2. Passes list each device by name and node key; a device enrolls through a one-time invite key, and `join` takes a
+   12-character short code instead of the long invite.
+3. One Go binary, `device-access`, for the owner (`init`, `add`, `enroll`, `pass`, `revoke`, `devices`), the users
+   (`use`, `status`, `info`, `exec`) and the device (`join`, `check`, `run`, `uninstall`); the Python command line is
+   gone. A user's name, key and pass travel as one bundle, `DEVICE_ACCESS_BUNDLE`.
+4. The issuer: an optional Supabase project holds the owner key and grants passes by the owner's rules; a user makes
+   their own key and runs `login` and `request`, the owner `approve`; `revoke` publishes the owner record from the
+   issuer.
+5. Fixes after three reviews (CONTRACT.md E15-E28), among them: a repeat gets the stored answer only for the
+   byte-identical order, the clock moves only on a majority of its sources and runs on the monotonic clock, fields
+   read before the signature checks are bounded, a repeat is answered at most once per 5 s, one relay that took an
+   answer is enough, no HTTP redirect is followed, and the direct port waits for the clock.
+6. Adding a device is two steps: `add` on the Mac prints one line to paste on the device, with the sha256 it reads
+   from the release's `.sha256` (or `--sha256`), then the two short lines to type by hand. The download URL defaults
+   to the release `v0.3.0` of this repository, with `.sha256` files beside its binaries (CONTRACT.md E29).
+7. The first public release. GitHub Actions builds the release from the tag with the reproducible flags of README,
+   "Release build", and attests each file's build provenance; CodeQL and OpenSSF Scorecard run on `main`.
+
+## 0.2.0 (2026-11-20)
+
+Wire contract v2: a one-line install on a device, an HTTP relay in the middle, and the owner's command line in Python.
+
+## 0.1 (2026-11-20)
+
+Wire contract v1: the signed entrance contract, a Go node and a Python reference node, and their probes.

@@ -1,0 +1,791 @@
+// The issuer's HTTP contract (docs/design/supabase-issuer.md §3.3): one router, `handle(request, deps)`, over handlers
+// that reach the world only through `deps` (env, db, auth, fetch, clock, random bytes, log), so the tests run them
+// without a network. index.ts gives the real deps (deps.ts) on the Supabase Edge Runtime.
+import {
+  AGENT_PATTERN,
+  buildRecord,
+  DAY_S,
+  hex,
+  ID_PATTERN,
+  IMPORT_EXP_AHEAD_S,
+  importSeed,
+  INVITE_MAX_S,
+  isObject,
+  jwtClaims,
+  key32,
+  keyURL,
+  kindsProblem,
+  makeInvite,
+  makeToken,
+  MAX_DAYS,
+  MAX_DEVICES,
+  MAX_LIVE_PASSES_PER_USER,
+  Misconfigured,
+  NAME_PATTERN,
+  ownerEntries,
+  readConfig,
+  signBlob,
+  signedPacket,
+  subFor,
+  urlsProblem,
+  UUID_PATTERN,
+  verifiedTimestamp,
+  VERSION,
+} from "./lib.ts";
+import type { Config, Env, HostEntry, OwnerKey } from "./lib.ts";
+
+// ---- what the handlers need from the world
+
+export type User = { id: string; email: string | null };
+export type Rule = { sub: string; devices: string[]; kinds: string[]; maxDays: number };
+export type Device = { name: string; nodeKey: string };
+export type ApprovedRequest = {
+  id: string;
+  senderKey: string;
+  devices: string[];
+  kinds: string[];
+  days: number;
+  agent: string | null;
+};
+export type PendingRequest = {
+  id: string;
+  email: string | null;
+  devices: string[];
+  kinds: string[];
+  days: number;
+  agent: string | null;
+  created_at: string;
+};
+export type NewPass = {
+  userId: string;
+  requestId: string | null;
+  jti: string;
+  sub: string;
+  senderKey: string;
+  hosts: HostEntry[];
+  kinds: string[];
+  exp: number;
+  via: "owner" | "rule" | "approval";
+};
+export type NewRequest = {
+  userId: string;
+  senderKey: string;
+  devices: string[]; // sorted
+  kinds: string[]; // sorted
+  days: number;
+  agent: string | null;
+};
+export type RevokeOutcome =
+  | { outcome: "revoked"; revSeq: number; timestampUs: number; jtis: string[] }
+  // limitOf: "users" when a caller who is not the owner would list more than 16, "record" over 24 (design §3.8.1)
+  | { outcome: "too_many"; count: number; limit: number; limitOf: "users" | "record" }
+  | { outcome: "unknown" }
+  | { outcome: "not_yours" };
+export type ImportOutcome =
+  | {
+    outcome: "imported";
+    applied: boolean;
+    revSeq: number;
+    timestampUs: number;
+    revokedStored: number;
+    passesStored: number;
+  }
+  | { outcome: "too_many"; count: number; limit: number };
+export type OwnerRecordState = { revSeq: number; timestampUs: number };
+
+/**
+ * The database, through the SQL functions of supabase/migrations/ (one transaction each); revoke_and_next and
+ * issuer_import are the ones of *_issuer_review_fixes.sql.
+ */
+export type Db = {
+  rule(userId: string): Promise<Rule | null>;
+  devices(names: string[]): Promise<Device[]>;
+  approvedRequests(userId: string): Promise<ApprovedRequest[]>;
+  pendingRequests(): Promise<PendingRequest[]>;
+  /** null: no such pass; userId null: a pass or a revocation imported from the owner's Mac (the owner's). */
+  passOwner(jti: string): Promise<{ userId: string | null } | null>;
+  /** The owner record state last stored (owner_record). */
+  ownerRecord(): Promise<OwnerRecordState>;
+  /** too_many_passes: the user holds MAX_LIVE_PASSES_PER_USER live passes (not checked for via "owner"). */
+  grant(pass: NewPass): Promise<"granted" | "approval_used" | "too_many_passes">;
+  request(request: NewRequest): Promise<{ requestId: string; outcome: "created" | "repeated" | "replaced" }>;
+  approve(requestId: string, by: string): Promise<"approved" | "not_pending" | "no_rule">;
+  /** byOwner: an ISSUER_ADMINS user with a second factor; anyone else revokes only his own pass, up to 16 listed. */
+  revokeAndNext(jti: string, by: string, byOwner: boolean): Promise<RevokeOutcome>;
+  upsertDevice(by: string, name: string, nodeKey: string): Promise<void>;
+  importOwnerRecord(
+    by: string,
+    revSeq: number,
+    timestampUs: number,
+    revoked: Record<string, number>,
+    passes: Record<string, number>,
+  ): Promise<ImportOutcome>;
+  audit(userId: string, action: "refuse" | "publish" | "sign_invite", detail: Record<string, unknown>): Promise<void>;
+};
+
+/** Supabase Auth: the user an access token belongs to, or null when the token is not (or no longer) valid. */
+export type Auth = { user(accessToken: string): Promise<User | null> };
+
+export type Deps = {
+  env: Env;
+  db: Db;
+  auth: Auth;
+  fetch: (url: string, init: RequestInit) => Promise<Response>; // the gateways
+  nowMs: () => number;
+  randomBytes: (length: number) => Uint8Array;
+  log: (line: string) => void;
+};
+
+/** A refusal the caller gets as {"error": message} with this status. */
+export class Refusal extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const MAX_BODY_CHARS = 64 * 1024;
+const GATEWAY_TIMEOUT_MS = 10_000; // each PUT and GET to a gateway
+
+// The refusals whose text the design fixes (§3.8.1, §3.8.2, §3.8.4).
+const SECOND_FACTOR_TEXT =
+  "the owner's commands need a second factor: run device-access mfa enroll, then log in again";
+const USERS_FULL_TEXT = "the revocation list has no room left for users; ask the owner to revoke";
+const TOO_MANY_PASSES_TEXT =
+  `you hold ${MAX_LIVE_PASSES_PER_USER} live passes, the most one user may hold: revoke one you no longer need ` +
+  "(device-access revoke <jti>) and request again";
+const boardNewerText = (timestampUs: number) =>
+  `the board holds an owner record newer than the issuer's (timestamp ${timestampUs}): import the state of the Mac ` +
+  "that published it with device-access import";
+const unknownPassText = (jti: string) =>
+  `${jti} is not a pass this issuer granted or imported; a pass granted on the Mac after device-access import is ` +
+  "unknown to the issuer until device-access import runs again";
+
+type Call = {
+  user: User;
+  admin: boolean; // in ISSUER_ADMINS
+  secondFactor: boolean; // the access token's aal claim is "aal2" (design §3.8.4)
+  byOwner: boolean; // admin and secondFactor: the owner, whose commands need both (§3.8.4); requireOwner says which lacks
+  config: Config;
+  owner: OwnerKey;
+  body: Record<string, unknown>;
+  note: string[]; // what the log line says about the call: jti, request id, refusal; never a secret or a pass
+};
+
+type Route = { method: "GET" | "POST"; admin: boolean; run: (call: Call, deps: Deps) => Promise<Response> };
+
+const ROUTES: Record<string, Route> = {
+  "/owner-key": { method: "GET", admin: false, run: ownerKeyRoute },
+  "/pass": { method: "POST", admin: false, run: passRoute },
+  "/requests": { method: "GET", admin: true, run: requestsRoute },
+  "/approve": { method: "POST", admin: true, run: approveRoute },
+  "/revoke": { method: "POST", admin: false, run: revokeRoute },
+  "/sign-invite": { method: "POST", admin: true, run: signInviteRoute },
+  "/devices": { method: "POST", admin: true, run: devicesRoute },
+  "/import": { method: "POST", admin: true, run: importRoute },
+};
+
+// ---- the router
+
+/** One request in, one response out, one log line without secrets, tokens or pass blobs. */
+export async function handle(request: Request, deps: Deps): Promise<Response> {
+  const started = deps.nowMs();
+  const line = { route: "?", user: "-", note: [] as string[] };
+  let response: Response;
+  try {
+    response = await dispatch(request, deps, line);
+  } catch (error) {
+    response = failure(error, line.note);
+  }
+  const note = line.note.length > 0 ? " " + shortText(line.note.join(" ")) : ""; // a refusal may quote the input
+  deps.log(
+    `issuer ${request.method} ${line.route} user=${line.user} -> ${response.status} in ${deps.nowMs() - started} ms${note}`,
+  );
+  return response;
+}
+
+async function dispatch(request: Request, deps: Deps, line: { route: string; user: string; note: string[] }) {
+  const config = readConfig(deps.env);
+  const path = routePath(request.url);
+  line.route = path;
+  const route = Object.hasOwn(ROUTES, path) ? ROUTES[path] : undefined;
+  if (route === undefined) throw new Refusal(404, `no route ${path}; the routes are ${Object.keys(ROUTES).join(" ")}`);
+  if (request.method !== route.method) throw new Refusal(405, `${path} takes ${route.method}`);
+  const { user, aal } = await authenticate(request, deps);
+  line.user = `${user.id} aal=${aal ?? "-"}`;
+  const owner = await importSeed(config.ownerSeed);
+  const admin = config.admins.has(user.id);
+  const secondFactor = aal === "aal2";
+  const call: Call = {
+    user,
+    admin,
+    secondFactor,
+    byOwner: admin && secondFactor,
+    config,
+    owner,
+    body: {},
+    note: line.note,
+  };
+  try {
+    if (route.admin) requireOwner(call, `${path} is for the owner (ISSUER_ADMINS) only`);
+    if (route.method === "POST") call.body = await readBody(request);
+    return await route.run(call, deps);
+  } catch (error) {
+    if (error instanceof Refusal) await auditRefusal(call, deps, path, error);
+    throw error;
+  }
+}
+
+/** The owner's rule (§3.8.4), in this order: an ISSUER_ADMINS user (else 403 notAdminText), with a second factor. */
+function requireOwner(call: Call, notAdminText: string): void {
+  if (!call.admin) throw new Refusal(403, notAdminText);
+  if (!call.secondFactor) throw new Refusal(403, SECOND_FACTOR_TEXT);
+}
+
+/** The path after the function's name: /issuer/pass, or /functions/v1/issuer/pass as the gateway URL has it. */
+function routePath(url: string): string {
+  const path = new URL(url).pathname.replace(/^\/functions\/v1(?=\/)/, "");
+  return path.startsWith("/issuer/") ? path.slice("/issuer".length) : path;
+}
+
+/**
+ * The caller and the assurance level of his session. Auth checks the token (GET /auth/v1/user); only then is its
+ * payload decoded for the claim `aal` ("aal1", or "aal2" after a second factor), which /auth/v1/user does not answer.
+ */
+async function authenticate(request: Request, deps: Deps): Promise<{ user: User; aal: string | null }> {
+  const match = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "");
+  if (match === null) throw new Refusal(401, "no access token: log in with device-access login");
+  const user = await deps.auth.user(match[1]);
+  if (user === null) throw new Refusal(401, "the access token is not valid or has expired: log in again");
+  const id = user.id.toLowerCase();
+  const claims = jwtClaims(match[1]);
+  if (claims === null || typeof claims.sub !== "string" || claims.sub.toLowerCase() !== id) {
+    throw new Refusal(401, "the access token Auth took is not a JWT of that user: log in again");
+  }
+  return { user: { id, email: user.email }, aal: typeof claims.aal === "string" ? claims.aal : null };
+}
+
+async function readBody(request: Request): Promise<Record<string, unknown>> {
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+    throw new Refusal(415, "send the body as Content-Type: application/json");
+  }
+  const text = await request.text();
+  if (text.length > MAX_BODY_CHARS) throw new Refusal(413, `the body is over ${MAX_BODY_CHARS} characters`);
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Refusal(400, "the body is not JSON");
+  }
+  if (!isObject(body)) throw new Refusal(400, "the body is not a JSON object");
+  return body;
+}
+
+/** Refusals are audited best-effort: a failed audit write is logged, and the caller still gets the refusal. */
+async function auditRefusal(call: Call, deps: Deps, path: string, refusal: Refusal): Promise<void> {
+  try {
+    const reason = shortText(refusal.message);
+    await deps.db.audit(call.user.id, "refuse", { route: path, status: refusal.status, reason });
+  } catch (error) {
+    call.note.push(`audit-write-failed: ${errorText(error)}`);
+  }
+}
+
+function failure(error: unknown, note: string[]): Response {
+  if (error instanceof Refusal) {
+    note.push(`refused: ${error.message}`);
+    return json(error.status, { error: error.message });
+  }
+  if (error instanceof Misconfigured) {
+    note.push(`misconfigured: ${error.message}`);
+    return json(500, { error: `issuer misconfigured: ${error.message}` });
+  }
+  note.push(`error: ${errorText(error)}`);
+  return json(500, { error: "issuer internal error; the function log has the cause" });
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+// ---- GET /owner-key (any user)
+
+function ownerKeyRoute(call: Call): Promise<Response> {
+  return Promise.resolve(json(200, { owner_key: call.owner.publicKeyB64 }));
+}
+
+// ---- POST /pass
+
+type PassInput = {
+  senderKey: string;
+  devices: string[];
+  kinds: string[];
+  days: number;
+  agent: string | null;
+  sub: string | null;
+};
+
+async function passRoute(call: Call, deps: Deps): Promise<Response> {
+  const input = passInput(call.body);
+  if (input.sub !== null) requireOwner(call, "only the owner names sub; a user's sub comes from the user's rule");
+  const hosts = await hostsFor(input.devices, deps);
+  if (input.sub !== null) return await grant(call, deps, input, hosts, input.sub, null, "owner");
+  const rule = await deps.db.rule(call.user.id);
+  if (rule !== null && insideRule(rule, input)) {
+    return await grant(call, deps, input, hosts, subFor(rule.sub, input.agent), null, "rule");
+  }
+  const approval = (await deps.db.approvedRequests(call.user.id)).find((approved) => approves(approved, input));
+  if (approval !== undefined) {
+    if (rule === null) {
+      throw new Refusal(403, "the request was approved, but there is no rule for you, so no sub to name you by");
+    }
+    return await grant(call, deps, input, hosts, subFor(rule.sub, input.agent), approval.id, "approval");
+  }
+  const pending = await deps.db.request({
+    userId: call.user.id,
+    senderKey: input.senderKey,
+    devices: sorted(input.devices),
+    kinds: sorted(input.kinds),
+    days: input.days,
+    agent: input.agent,
+  });
+  call.note.push(`request=${pending.requestId} ${pending.outcome}`);
+  return json(202, { request_id: pending.requestId, status: "pending" });
+}
+
+function passInput(body: Record<string, unknown>): PassInput {
+  onlyFields(body, ["sender_key", "devices", "kinds", "days"], ["agent", "sub"]);
+  if (key32(body.sender_key) === null) throw new Refusal(400, "sender_key is not b64 of a 32-byte public key");
+  const devices = body.devices;
+  if (!Array.isArray(devices) || devices.length === 0 || devices.length > MAX_DEVICES) {
+    throw new Refusal(400, `devices is not a list of 1 to ${MAX_DEVICES} names`);
+  }
+  for (const device of devices) {
+    if (typeof device !== "string" || !NAME_PATTERN.test(device)) {
+      throw new Refusal(400, `the device ${JSON.stringify(device)} is not a name: 1-64 letters, digits, - or _`);
+    }
+  }
+  if (new Set(devices).size !== devices.length) throw new Refusal(400, "a device is named twice");
+  const kindsError = kindsProblem(body.kinds);
+  if (kindsError !== null) throw new Refusal(400, kindsError);
+  const days = body.days;
+  if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > MAX_DAYS) {
+    throw new Refusal(400, `days is a whole number from 1 to ${MAX_DAYS}`);
+  }
+  const agent = body.agent ?? null;
+  if (agent !== null && (typeof agent !== "string" || !AGENT_PATTERN.test(agent))) {
+    throw new Refusal(400, "agent is 1-23 letters, digits or -");
+  }
+  const sub = body.sub ?? null;
+  if (sub !== null && (typeof sub !== "string" || !NAME_PATTERN.test(sub))) {
+    throw new Refusal(400, "sub is not a name: 1-64 letters, digits, - or _");
+  }
+  if (sub !== null && agent !== null) throw new Refusal(400, "give sub or agent, not both: sub is the whole name");
+  return {
+    senderKey: body.sender_key as string,
+    devices: devices as string[],
+    kinds: body.kinds as string[],
+    days,
+    agent: agent as string | null,
+    sub: sub as string | null,
+  };
+}
+
+/** Every device named, with the node key pinned for it; an unknown one is a 404 before any rule is read. */
+async function hostsFor(names: string[], deps: Deps): Promise<HostEntry[]> {
+  const known = new Map((await deps.db.devices(names)).map((device) => [device.name, device.nodeKey]));
+  const unknown = names.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    throw new Refusal(404, `unknown device ${unknown.join(", ")}: the owner registers a device with device-access add`);
+  }
+  return names.map((name) => ({ name, key: known.get(name) as string }));
+}
+
+/** Inside the rule: every device and kind is in it, and the days are at most its max_days. */
+function insideRule(rule: Rule, input: PassInput): boolean {
+  return input.devices.every((device) => rule.devices.includes(device)) &&
+    input.kinds.every((kind) => rule.kinds.includes(kind)) && input.days <= rule.maxDays;
+}
+
+/** An approval covers the same sender key, devices, kinds and agent, and at least these days. */
+function approves(approved: ApprovedRequest, input: PassInput): boolean {
+  return approved.senderKey === input.senderKey && sameSet(approved.devices, input.devices) &&
+    sameSet(approved.kinds, input.kinds) && approved.agent === input.agent && input.days <= approved.days;
+}
+
+/** Sign the pass, record it with its audit row (and use the approval up), and only then return it. */
+async function grant(
+  call: Call,
+  deps: Deps,
+  input: PassInput,
+  hosts: HostEntry[],
+  sub: string,
+  requestId: string | null,
+  via: NewPass["via"],
+): Promise<Response> {
+  const exp = Math.floor(deps.nowMs() / 1000) + input.days * DAY_S;
+  const jti = hex(deps.randomBytes(16));
+  const token = makeToken({ sub, senderKey: input.senderKey, hosts, kinds: input.kinds, exp, jti });
+  const blob = await signBlob(call.owner.privateKey, token);
+  const outcome = await deps.db.grant({
+    userId: call.user.id,
+    requestId,
+    jti,
+    sub,
+    senderKey: input.senderKey,
+    hosts,
+    kinds: input.kinds,
+    exp,
+    via,
+  });
+  if (outcome === "approval_used") {
+    throw new Refusal(409, "the approval was used up by another call at the same moment; request again");
+  }
+  if (outcome === "too_many_passes") throw new Refusal(409, TOO_MANY_PASSES_TEXT);
+  if (outcome !== "granted") throw new Error(`issuer_grant answered the outcome ${JSON.stringify(outcome)}`);
+  call.note.push(`jti=${jti} via=${via}`);
+  return json(200, { pass: blob, jti, exp, sub });
+}
+
+// ---- GET /requests and POST /approve (the owner)
+
+async function requestsRoute(_call: Call, deps: Deps): Promise<Response> {
+  return json(200, { requests: await deps.db.pendingRequests() });
+}
+
+async function approveRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["request_id"]);
+  const requestId = call.body.request_id;
+  if (typeof requestId !== "string" || !UUID_PATTERN.test(requestId)) {
+    throw new Refusal(400, "request_id is not a request id (a uuid from GET /requests)");
+  }
+  const outcome = await deps.db.approve(requestId, call.user.id);
+  if (outcome === "not_pending") throw new Refusal(404, `no pending request ${requestId}`);
+  if (outcome === "no_rule") {
+    throw new Refusal(409, "the requester has no rule, so a pass would have no sub: add a rules row for the user first");
+  }
+  call.note.push(`request=${requestId}`);
+  return json(200, { status: "approved" });
+}
+
+// ---- POST /revoke
+
+type GatewayResult = { gateway: string; status: number; detail: string };
+/** One gateway's answer to GET <gateway>/<owner key>: status 0 is no answer; timestampUs only for a verified record. */
+type BoardRead = { gateway: string; status: number; timestampUs: number | null; detail: string };
+
+/**
+ * The owner revokes any pass, a user his own (design §3.3.5), in this order:
+ * 1. Who: a pass that is not the caller's needs the owner with a second factor (§3.8.4).
+ * 2. One writer (§3.8.2): read the board; a verified owner record newer than the stored state is another writer's
+ *    (the Mac): 409, nothing stored or published. The board is read before the stored state, so a record this issuer
+ *    published meanwhile is already in the state read after it and is never taken for another writer's.
+ * 3. revoke_and_next stores the next state (§3.8.1: a user may fill the list to 16, the owner to 24).
+ * 4. Publish through every gateway, then read back (§3.8.3). The newest verified record served decides, and a gateway
+ *    that answered the PUT 409 counts through the record it serves: one newer than the new state is this issuer's own
+ *    later revoke when the stored state reached it, 200 (revoke_and_next built that record under the row lock after
+ *    this state was stored, so it lists this jti); else another writer's, 409, the state stays stored and nothing more
+ *    is published. With nothing newer: 502 when no gateway took it or none serves it.
+ */
+async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["jti"]);
+  const jti = call.body.jti;
+  if (typeof jti !== "string" || !ID_PATTERN.test(jti)) {
+    throw new Refusal(400, "jti is not a pass id (32 lowercase hex characters)");
+  }
+  call.note.push(`jti=${jti}`);
+  const holder = await deps.db.passOwner(jti);
+  const own = holder !== null && holder.userId === call.user.id;
+  // A user gets the same answer for another user's pass, an imported one and a missing one.
+  if (holder === null || (!own && !call.admin)) {
+    throw new Refusal(404, call.admin ? unknownPassText(jti) : `${jti} is not a pass of yours`);
+  }
+  // Another's pass, so the caller is an admin here: the owner's rule asks only the second factor.
+  if (!own && !call.byOwner) throw new Refusal(403, SECOND_FACTOR_TEXT);
+
+  const board = await readBoard(call, deps);
+  call.note.push(`board=${board.map(boardText).join(",")}`);
+  if (!board.some(answered)) {
+    throw new Refusal(
+      502,
+      `no gateway answered the read of the owner record (${board.map(boardDetail).join("; ")}); nothing was stored ` +
+        `or published: revoke ${jti} again`,
+    );
+  }
+  const newest = newestOf(board);
+  const stored = await deps.db.ownerRecord();
+  if (newest !== null && newest > stored.timestampUs) throw new Refusal(409, boardNewerText(newest));
+
+  const state = await deps.db.revokeAndNext(jti, call.user.id, call.byOwner);
+  if (state.outcome === "unknown") throw new Refusal(404, `${jti} is not a pass this issuer granted or imported`);
+  if (state.outcome === "not_yours") throw new Refusal(404, `${jti} is not a pass of yours`);
+  if (state.outcome === "too_many") {
+    if (state.limitOf === "users") throw new Refusal(409, USERS_FULL_TEXT);
+    throw new Refusal(
+      409,
+      `${state.count} unexpired revoked passes do not fit one owner record (at most ${state.limit}); nothing was stored`,
+    );
+  }
+  // The new state is stored; from here a failure leaves it unpublished, and the same revoke publishes it again.
+  const jtis = [...state.jtis].sort();
+  const record = buildRecord(call.owner.publicKey, ownerEntries(state.revSeq, jtis));
+  const payload = await signedPacket(call.owner.privateKey, state.timestampUs, record);
+  const results = await Promise.all(
+    call.config.gateways.map((gateway) => putRecord(deps, gateway, keyURL(gateway, call.owner.publicKey), payload)),
+  );
+  const readBack = await readBoard(call, deps);
+  const answer = {
+    rev_seq: state.revSeq,
+    timestamp_us: state.timestampUs,
+    results,
+    read_back: readBack.map((read) => ({ gateway: read.gateway, timestamp_us: read.timestampUs })),
+  };
+  try {
+    // The audit keeps each gateway's whole answer, before (board) and after (read_back) the PUT.
+    await deps.db.audit(call.user.id, "publish", {
+      jti,
+      by_owner: call.byOwner,
+      rev_seq: state.revSeq,
+      timestamp_us: state.timestampUs,
+      results,
+      board,
+      read_back: readBack,
+    });
+  } catch (error) {
+    call.note.push(`audit-write-failed: ${errorText(error)}`);
+  }
+  const taken = results.filter((result) => result.status >= 200 && result.status < 300).length;
+  const served = readBack.filter((read) => read.timestampUs === state.timestampUs).length;
+  call.note.push(`rev_seq=${state.revSeq} gateways=${taken}/${results.length} read_back=${served}/${readBack.length}`);
+  const newer = newestOf(readBack);
+  if (newer !== null && newer > state.timestampUs) {
+    const stored = await deps.db.ownerRecord();
+    call.note.push(`read_back_newer=${newer} stored=${stored.timestampUs}`);
+    if (stored.timestampUs < newer) return json(409, { error: boardNewerText(newer), ...answer });
+    return json(200, answer);
+  }
+  let unpublished: string | null = null; // why the stored state is not on the board yet (§3.8.3)
+  if (taken === 0) unpublished = "no gateway took the owner record";
+  else if (served === 0) {
+    unpublished = `published but not read back: no gateway serves timestamp ${state.timestampUs} ` +
+      `(${readBack.map(boardDetail).join("; ")})`;
+  }
+  if (unpublished !== null) {
+    return json(502, {
+      error: `${unpublished}; rev_seq ${state.revSeq} is stored: revoke ${jti} again to publish it`,
+      ...answer,
+    });
+  }
+  return json(200, answer);
+}
+
+/**
+ * One call to a gateway: its status and body, or status 0 with why no answer came (the error, short). A 3xx is an
+ * answer like a refusal (CONTRACT.md Board 2, E26); each call waits at most GATEWAY_TIMEOUT_MS.
+ */
+async function gatewayFetch(
+  deps: Deps,
+  url: string,
+  init: { method: "GET" | "PUT"; body?: Uint8Array },
+): Promise<{ status: number; body: Uint8Array; failure: string }> {
+  try {
+    const response = await deps.fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(GATEWAY_TIMEOUT_MS) });
+    return { status: response.status, body: new Uint8Array(await response.arrayBuffer()), failure: "" };
+  } catch (error) {
+    return { status: 0, body: new Uint8Array(), failure: shortText(errorText(error)) };
+  }
+}
+
+async function putRecord(deps: Deps, gateway: string, url: string, payload: Uint8Array): Promise<GatewayResult> {
+  const answer = await gatewayFetch(deps, url, { method: "PUT", body: payload });
+  if (answer.status === 0) return { gateway, status: 0, detail: answer.failure };
+  const ok = answer.status >= 200 && answer.status < 300; // Response.ok
+  return { gateway, status: answer.status, detail: ok ? "" : shortText(new TextDecoder().decode(answer.body)) };
+}
+
+/** The owner record each gateway serves (CONTRACT.md Board 3: every reader reads every gateway, checks the signature). */
+function readBoard(call: Call, deps: Deps): Promise<BoardRead[]> {
+  return Promise.all(
+    call.config.gateways.map((gateway) => getRecord(deps, gateway, keyURL(gateway, call.owner.publicKey), call.owner)),
+  );
+}
+
+async function getRecord(deps: Deps, gateway: string, url: string, owner: OwnerKey): Promise<BoardRead> {
+  const answer = await gatewayFetch(deps, url, { method: "GET" });
+  if (answer.status === 0) return { gateway, status: 0, timestampUs: null, detail: answer.failure };
+  if (answer.status === 404) return { gateway, status: 404, timestampUs: null, detail: "no record" };
+  if (answer.status !== 200) {
+    return { gateway, status: answer.status, timestampUs: null, detail: shortText(new TextDecoder().decode(answer.body)) };
+  }
+  try {
+    return { gateway, status: 200, timestampUs: await verifiedTimestamp(owner.publicKey, answer.body), detail: "" };
+  } catch (error) {
+    return { gateway, status: 200, timestampUs: null, detail: `not taken: ${errorText(error)}` };
+  }
+}
+
+/** A gateway answered the read: it served a verified record, or said it holds none (404). */
+function answered(read: BoardRead): boolean {
+  return read.timestampUs !== null || read.status === 404;
+}
+
+function newestOf(reads: BoardRead[]): number | null {
+  const timestamps = reads.flatMap((read) => read.timestampUs === null ? [] : [read.timestampUs]);
+  return timestamps.length === 0 ? null : Math.max(...timestamps);
+}
+
+function boardText(read: BoardRead): string {
+  return read.timestampUs !== null ? String(read.timestampUs) : read.status === 404 ? "none" : `fail(${read.status})`;
+}
+
+function boardDetail(read: BoardRead): string {
+  const what = read.timestampUs !== null ? `timestamp ${read.timestampUs}` : read.detail;
+  return `${read.gateway}: ${read.status} ${what}`.trim();
+}
+
+// ---- POST /sign-invite (the owner): the one payload the CLI builds, signed after the checks of §3.3.6
+
+const INVITE_FIELDS = ["v", "typ", "name", "owner_key", "invite_seed", "gateways", "relays", "kinds", "exp"];
+
+async function signInviteRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["invite"]);
+  const invite = call.body.invite;
+  if (!isObject(invite)) throw new Refusal(400, "invite is not a JSON object");
+  onlyFields(invite, INVITE_FIELDS, [], "invite.");
+  if (invite.v !== VERSION || invite.typ !== "invite") throw new Refusal(400, "this is not an invite of contract v3");
+  if (invite.owner_key !== call.owner.publicKeyB64) {
+    throw new Refusal(400, "the invite's owner_key is not the issuer's owner key (GET /owner-key)");
+  }
+  if (typeof invite.name !== "string" || !NAME_PATTERN.test(invite.name)) {
+    throw new Refusal(400, "the invite's name is not 1-64 letters, digits, - or _");
+  }
+  if (key32(invite.invite_seed) === null) throw new Refusal(400, "the invite's invite_seed is not b64 of 32 bytes");
+  const urlsError = urlsProblem("the invite's gateways", invite.gateways, ["http://", "https://"]) ??
+    urlsProblem("the invite's relays", invite.relays, ["ws://", "wss://"]);
+  if (urlsError !== null) throw new Refusal(400, urlsError);
+  const kindsError = kindsProblem(invite.kinds);
+  if (kindsError !== null) throw new Refusal(400, `the invite: ${kindsError}`);
+  const now = Math.floor(deps.nowMs() / 1000);
+  const exp = invite.exp;
+  if (typeof exp !== "number" || !Number.isInteger(exp) || exp <= now || exp > now + INVITE_MAX_S) {
+    throw new Refusal(400, "the invite's exp is not a time within the next 7 days");
+  }
+  const blob = await signBlob(
+    call.owner.privateKey,
+    makeInvite({
+      name: invite.name as string,
+      ownerKey: call.owner.publicKeyB64, // checked equal above
+      inviteSeed: invite.invite_seed as string,
+      gateways: invite.gateways as string[],
+      relays: invite.relays as string[],
+      kinds: invite.kinds as string[],
+      exp,
+    }),
+  );
+  // Audited before the blob leaves; the invite seed (a secret until the device enrolls) is not in the row.
+  await deps.db.audit(call.user.id, "sign_invite", { name: invite.name, kinds: invite.kinds, exp });
+  call.note.push(`invite=${invite.name}`);
+  return json(200, { blob });
+}
+
+// ---- POST /devices (the owner)
+
+async function devicesRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["name", "key"]);
+  const { name, key } = call.body;
+  if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
+    throw new Refusal(400, "name is not 1-64 letters, digits, - or _");
+  }
+  if (key32(key) === null) throw new Refusal(400, "key is not b64 of a 32-byte node key");
+  await deps.db.upsertDevice(call.user.id, name, key as string);
+  call.note.push(`device=${name}`);
+  return json(200, { ok: true });
+}
+
+// ---- POST /import (the owner, for an owner key that already signed records: before any rule, supabase/README.md)
+
+/**
+ * The Mac's state (design §3.8.5): its owner record (rev_seq, timestamp_us, revoked jti -> exp) and its ledger of
+ * granted passes (passes jti -> exp), which become imported passes that only the owner revokes. Every jti is 32
+ * lowercase hex and every exp a whole number in (0, now + 31 days]; issuer_import checks the same again and answers
+ * too_many, storing nothing, when more than 24 revocations would be listed after the import.
+ */
+async function importRoute(call: Call, deps: Deps): Promise<Response> {
+  onlyFields(call.body, ["rev_seq", "timestamp_us", "revoked", "passes"]);
+  const { rev_seq: revSeq, timestamp_us: timestampUs } = call.body;
+  if (!isCount(revSeq)) throw new Refusal(400, "rev_seq is not a whole number of at least 0");
+  if (!isCount(timestampUs)) throw new Refusal(400, "timestamp_us is not a whole number of at least 0");
+  const nowS = Math.floor(deps.nowMs() / 1000);
+  const revoked = importedExps("revoked", call.body.revoked, nowS);
+  const passes = importedExps("passes", call.body.passes, nowS);
+  const outcome = await deps.db.importOwnerRecord(call.user.id, revSeq, timestampUs, revoked, passes);
+  if (outcome.outcome === "too_many") {
+    throw new Refusal(
+      409,
+      `after the import ${outcome.count} unexpired revoked passes would be listed, over the ${outcome.limit} one ` +
+        "owner record holds; nothing was stored",
+    );
+  }
+  call.note.push(`import applied=${outcome.applied} rev_seq=${outcome.revSeq}`);
+  return json(200, {
+    applied: outcome.applied,
+    rev_seq: outcome.revSeq,
+    timestamp_us: outcome.timestampUs,
+    revoked_stored: outcome.revokedStored,
+    passes_stored: outcome.passesStored,
+  });
+}
+
+/** {jti: exp} with every jti a pass id and every exp a whole number in (0, now + 31 days]; else a 400 naming it. */
+function importedExps(field: string, value: unknown, nowS: number): Record<string, number> {
+  if (!isObject(value)) throw new Refusal(400, `${field} is not an object {jti: exp}`);
+  for (const [jti, exp] of Object.entries(value)) {
+    if (!ID_PATTERN.test(jti)) {
+      throw new Refusal(400, `${field}: ${JSON.stringify(jti)} is not a pass id (32 lowercase hex)`);
+    }
+    if (!isCount(exp) || exp === 0 || exp > nowS + IMPORT_EXP_AHEAD_S) {
+      throw new Refusal(
+        400,
+        `${field} ${jti}: the exp ${JSON.stringify(exp)} is not a time in seconds within ` +
+          `${IMPORT_EXP_AHEAD_S / DAY_S} days from now`,
+      );
+    }
+  }
+  return value as Record<string, number>;
+}
+
+// ---- small helpers
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Unknown fields and missing required ones are a 400, never ignored. */
+function onlyFields(body: Record<string, unknown>, required: string[], optional: string[] = [], prefix = ""): void {
+  for (const key of Object.keys(body)) {
+    if (!required.includes(key) && !optional.includes(key)) {
+      throw new Refusal(400, `unknown field ${JSON.stringify(prefix + key)}`);
+    }
+  }
+  for (const key of required) {
+    if (!Object.hasOwn(body, key)) throw new Refusal(400, `missing field ${JSON.stringify(prefix + key)}`);
+  }
+}
+
+function sorted(items: string[]): string[] {
+  return [...items].sort();
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && sorted(a).join(",") === sorted(b).join(",");
+}
+
+function shortText(text: string): string {
+  const trimmed = text.trim();
+  return trimmed.length > 200 ? trimmed.slice(0, 200) + "..." : trimmed;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

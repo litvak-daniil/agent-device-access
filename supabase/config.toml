@@ -1,0 +1,47 @@
+# The issuer's Supabase project as code: `supabase config push` sends [auth] to the linked project, and
+# `supabase functions deploy issuer` reads [functions.issuer]. Only the keys written here are pushed.
+# Every key name is from the Supabase CLI config reference, https://supabase.com/docs/guides/local-development/cli/config,
+# and its schema for CLI 3.4.0, https://supabase.com/schemas/config/v1.json; `supabase config validate` passes on
+# this file (CLI 3.4.0).
+
+project_id = "agent-device-access"
+
+[auth]
+enabled = true
+# The CLI's login (design §3.2.5) is the only client: Auth redirects back to its fixed local port.
+site_url = "http://127.0.0.1:53682/callback"
+additional_redirect_urls = ["http://127.0.0.1:53682/callback"]
+# No public sign-up, by email or by OAuth: the owner creates every user (dashboard: Authentication, Add user). Supabase
+# Auth has no switch for "email sign-up off, OAuth sign-up on": this one blocks new users on every path but the admin
+# API, and an existing user still signs in with GitHub or Google once their verified email matches (identity linking).
+enable_signup = false
+enable_anonymous_sign_ins = false
+enable_manual_linking = false
+
+[auth.email]
+# The email provider stays on, so a user the owner created signs in with email and password. Turning it off would also
+# turn off that sign-in ("When false, users can't sign up or sign in with email", the CLI schema).
+enabled = true
+
+[auth.external.github]
+# On: `device-access login` defaults to GitHub (design §3.8.6). The owner's GitHub OAuth app gives both values; they are
+# read from the shell at `supabase config push` (`supabase config validate` lists them as a check waiting on the env).
+enabled = true
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
+
+[auth.external.google]
+# Present and off: the same steps as GitHub with a Google OAuth client, then enabled = true and config push.
+enabled = false
+client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
+secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
+
+[auth.mfa.totp]
+# The owner's commands need a second factor (design §3.8.4): `device-access mfa enroll` adds a TOTP factor and `login`
+# asks for its code, so the session is aal2. Written out so `config push` keeps TOTP on.
+enroll_enabled = true
+verify_enabled = true
+
+[functions.issuer]
+# The platform rejects a call without a JWT; the function then checks the caller with Auth itself (GET /auth/v1/user).
+verify_jwt = true

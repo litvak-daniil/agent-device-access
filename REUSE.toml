@@ -1,0 +1,9 @@
+# REUSE 3.3 (https://reuse.software/spec-3.3/): every file of this repository is under the Apache License 2.0
+# (LICENSES/Apache-2.0.txt, the same text as LICENSE). Check with: uvx --from reuse==6.2.0 reuse lint
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 The agent-device-access authors"
+SPDX-License-Identifier = "Apache-2.0"
