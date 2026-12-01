@@ -57,6 +57,25 @@ type installPaths struct {
 	earlier string
 	// removed is what uninstall removes besides the service; purged what --purge removes too.
 	removed, purged []string
+	// owned is everything of an install, of this layout or an earlier one, that an upgrade snapshots and a restore
+	// puts back (upgrade.go): the binaries, the service's definition when it is a file, node.env, the state.
+	owned []string
+}
+
+// The directories upgrade.go keeps beside the state directory, never inside it: a restore replaces the state
+// directory, and these must outlive it. --purge removes them with the state (upgradeDirs).
+//
+//	<state dir>.prev     the snapshot of the install before the last upgrade, which rollback puts back
+//	<state dir>.swap     the snapshot of the running install that a rollback takes while it runs
+//	<state dir>.upgrade  the upgrade's status.json, its log, its lock and the copy of the binary that supervises it
+func (p installPaths) prevDir() string    { return p.stateDir + ".prev" }
+func (p installPaths) swapDir() string    { return p.stateDir + ".swap" }
+func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
+
+// upgradeDirs are those three directories of the state directory.
+func upgradeDirs(stateDir string) []string {
+	p := installPaths{stateDir: stateDir}
+	return []string{p.prevDir(), p.swapDir(), p.upgradeDir()}
 }
 
 // envText is node.env. It holds no secret: the invite seed stays out of it, since the invite is used up at join.

@@ -18,5 +18,7 @@ var installed = installPaths{
 	earlier: legacyBinary,
 	// The .tmp files are what a join cut by a crash leaves next to the binary and the unit (atomicfile.Write).
 	removed: []string{configDir, installedBinary, installedBinary + ".tmp", unitFile + ".tmp", legacyBinary, legacyBinary + ".tmp"},
-	purged:  []string{installStateDir},
+	purged:  append([]string{installStateDir}, upgradeDirs(installStateDir)...),
+	// The node of 16b7710 has the same unit, node.env and state, but its binary is legacyBinary and the unit runs that.
+	owned: []string{installedBinary, legacyBinary, unitFile, configDir, installStateDir},
 }

@@ -97,6 +97,19 @@ A member who may add devices (the default) adds one; `add` prints the line to pa
 
 The owner, once per person: `device-access member add anna@example.com`; the lab link: `device-access link`.
 
+### Update a device
+
+With a pass that grants `exec`, `update` puts this binary's release on the device: the device downloads the binary
+for its OS and arch, checks its sha256, and keeps the new node only when it comes up healthy; otherwise it puts back
+the install it ran before by itself, and `update` exits 1 with the end of the device's upgrade log. `rollback` returns
+to the install before the last update:
+
+    device-access update jetson-1
+    device-access rollback jetson-1
+
+A device installed from commit 16b7710 moves to this layout on the way. What is kept where, and what counts as
+healthy: [`docs/reference.md`](docs/reference.md), "Updating and rolling back".
+
 ## Examples
 
 **An agent works on a device.** One narrow pass per agent, so that each can be revoked alone; the bundle goes into the

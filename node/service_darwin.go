@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
@@ -77,6 +78,12 @@ func startService() error {
 	if err := atomicfile.Write(plistFile, []byte(plistText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", plistFile, err)
 	}
+	return restartService()
+}
+
+// restartService loads the plist as it is now (the one startService wrote, or the one a restore put back) and starts
+// the job.
+func restartService() error {
 	if err := unload(); err != nil {
 		return err
 	}
@@ -85,6 +92,25 @@ func startService() error {
 	}
 	return launchctl("bootstrap", "system", plistFile)
 }
+
+// stopService boots the job out. launchd then kills what is left in the job's process group (launchd.plist(5),
+// AbandonProcessGroup), which is why an upgrade started through exec runs in a session of its own (detachUpgrade).
+func stopService() error { return unload() }
+
+func serviceInstalled() bool {
+	_, err := os.Stat(plistFile)
+	return err == nil
+}
+
+// detachUpgrade starts the program in a new session (setsid), so in a process group of its own, which launchd does
+// not kill when it stops the node's job; stdin and stdout are /dev/null, stderr is appended to the upgrade's log, so
+// that a panic lands there. It returns at once; the program goes on after this process ends.
+func detachUpgrade(program string, args []string, logPath string) (string, error) {
+	return startInBackground(program, args, logPath, &syscall.SysProcAttr{Setsid: true})
+}
+
+// nodeLogTail is the end of the node's log, for the upgrade's log before a restore.
+func nodeLogTail() string { return fileTail(logFile, 40) }
 
 var (
 	launchdState = regexp.MustCompile(`(?m)^\tstate = (\S+)$`)

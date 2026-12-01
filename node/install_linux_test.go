@@ -40,3 +40,16 @@ func TestTheLinuxPaths(t *testing.T) {
 		t.Fatalf("node.env %q", envText(testInvite()))
 	}
 }
+
+// TestAnUpgradeSnapshotsBothLinuxLayouts: the node of 16b7710 has the same unit file, node.env and state, but its
+// binary is /usr/local/bin/device-access-node; a snapshot holds both binaries, so a restore puts back whichever ran.
+func TestAnUpgradeSnapshotsBothLinuxLayouts(t *testing.T) {
+	want := "/usr/local/bin/device-access|/usr/local/bin/device-access-node|/etc/systemd/system/device-access-node.service|/etc/device-access|/var/lib/device-access"
+	if owned := strings.Join(installed.owned, "|"); owned != want {
+		t.Fatalf("an upgrade snapshots %s", owned)
+	}
+	purged := "/var/lib/device-access|/var/lib/device-access.prev|/var/lib/device-access.swap|/var/lib/device-access.upgrade"
+	if got := strings.Join(installed.purged, "|"); got != purged {
+		t.Fatalf("--purge removes %s", got)
+	}
+}

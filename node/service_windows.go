@@ -131,6 +131,43 @@ func startService() error {
 	return nil
 }
 
+// restartService stops the service and starts it again with its definition as the service manager holds it: a
+// restore puts back the binary it runs, and the definition is the same for every version (startService).
+func restartService() error {
+	return withService(func(s *mgr.Service) error {
+		if err := stopAndWait(s); err != nil {
+			return err
+		}
+		if err := s.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return fmt.Errorf("start the service %s: %w", serviceName, err)
+		}
+		return nil
+	})
+}
+
+// stopService stops the node and waits until its process has ended, so that its .exe can be replaced. The service
+// manager ends only the service's own process: a process the node started goes on.
+func stopService() error {
+	return withService(stopAndWait)
+}
+
+func serviceInstalled() bool {
+	return withService(func(*mgr.Service) error { return nil }) == nil
+}
+
+// detachUpgrade starts the program as a detached process of its own process group, with no console, stdin and stdout
+// NUL and stderr appended to the upgrade's log. It outlives the node: the service manager ends only the service's
+// own process when it stops it, and the job object exec runs the order in (exec_windows.go) does not end its
+// processes when its handle is closed. It returns at once.
+func detachUpgrade(program string, args []string, logPath string) (string, error) {
+	attributes := &syscall.SysProcAttr{CreationFlags: windows.DETACHED_PROCESS | windows.CREATE_NEW_PROCESS_GROUP}
+	return startInBackground(program, args, logPath, attributes)
+}
+
+// nodeLogTail is the end of the node's log, for the upgrade's log before a restore puts back the state directory,
+// which holds the log.
+func nodeLogTail() string { return fileTail(logFile, 40) }
+
 var stateNames = map[svc.State]string{
 	svc.Stopped: "stopped", svc.StartPending: "starting", svc.StopPending: "stopping", svc.Running: "running",
 	svc.ContinuePending: "continuing", svc.PausePending: "pausing", svc.Paused: "paused",

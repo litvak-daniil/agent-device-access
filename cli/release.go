@@ -18,7 +18,10 @@ const ReleaseTag = "v0.7.0"
 
 // ReleaseURL is where that release's files are served, each with <file>.sha256 beside it in the format of sha256sum
 // (deviceOSes names the files). GitHub answers a release download with a 302 to its asset host.
-const ReleaseURL = "https://github.com/litvak-daniil/agent-device-access/releases/download/" + ReleaseTag + "/"
+const ReleaseURL = releaseDownloads + ReleaseTag + "/"
+
+// releaseDownloads is where each release of this repository serves its files, under its tag.
+const releaseDownloads = "https://github.com/litvak-daniil/agent-device-access/releases/download/"
 
 // deviceOS is an OS a device runs, as add's --os names it: the OS in the release's file names, and the archs the
 // release has a binary of, the first being the one the two short lines download when add is given no --arch.

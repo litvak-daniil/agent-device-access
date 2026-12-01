@@ -108,17 +108,84 @@ approval, `add` whose device has not joined), 2 a usage error; `exec` exits with
    them and the session here; at Supabase Auth the session stays valid until its tokens expire; a pass the issuer did
    not revoke is named with its expiry and logout exits 1); `mfa enroll`; `request <device>,..|'*'
    [--kinds info] [--days 1] [--agent NAME]` (defaults `--kinds info --days 1`; the same agent name again replaces the
-   kept pass of that name). How a lab uses them: [`issuer.md`](issuer.md).
+   kept pass of that name). How a lab uses them: [`issuer.md`](issuer.md). With a pass that grants `exec`:
+   `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m]` (by default this binary's
+   release, `v0.7.0`) and `rollback <device> [--wait 5m]` ("Updating and rolling back").
 4. Device, as root or Administrator: `join <code>|<invite>|- [--gateways ..]` (a code's record is read through the
    gateways compiled into the binary, or `--gateways`; `add` prints the flag when the owner's gateways are others),
    `check`, `run [--env-file PATH]` (what the service starts; launchd and the Windows service give node.env with
-   `--env-file`, systemd sets it itself), `uninstall [--purge]`, `version`.
+   `--env-file`, systemd sets it itself), `uninstall [--purge]` (`--purge` also removes the snapshot and the
+   upgrade's status and log), `upgrade --binary PATH [--wait 2m] [--detach]` and
+   `upgrade --rollback [--wait 2m] [--detach]` (what `update` and `rollback` send; exit 0 done, 1 rolled back, 2
+   the rollback failed too), `version`.
 
 `exec` prints the output and exits with the device's exit code; 255 means device-access itself failed, or the device
 refused or cut the order (the reason is on stderr). A device whose record is older than 70 minutes is said on stderr
 before the order goes. `status` says, with an issuer, which one and where it came from and your membership; then who
 you are, when your pass expires, when a pass from the issuer renews itself, its devices and kinds, and whether each
 device is online (its record on the board is younger than 70 minutes; a node writes it at start and every hour).
+
+## Updating and rolling back
+
+`update` and `rollback` work through `info` and `exec` alone, which every node answers, the node of 16b7710 too
+(`cli/update.go`); the device does the rest as root, outside the node's service (`node/upgrade.go`).
+
+1. `update jetson-1`: `info` gives the OS (Go's name) and the arch (`uname -m`, `%PROCESSOR_ARCHITECTURE%` or Go's
+   name: `aarch64` and `arm64` are one arch); `update` picks the release's file `device-access-<os>-<arch>[.exe]` of
+   `--version` (default: this binary's release) and reads its sha256 from `<file>.sha256`, or takes `--download-url`
+   with `--sha256`. One `exec` order downloads it to a new temp file (`mktemp`, PowerShell on Windows), checks the
+   sha256 before anything runs it, and runs its `upgrade --binary <the file> --detach`. Then `update` reads the
+   device's `status.json` through `exec` every 10 s until it says how the upgrade ended, and on `ok` waits until `info`
+   says the new version: exit 0. `rolled-back`, `rollback-failed` or `--wait` (5 min) running out: exit 1, after the
+   last 40 lines of the device's upgrade log, read with `cat` (`type` on Windows), which works whichever node runs.
+   The download stays in the temp directory.
+2. `upgrade --binary PATH --detach` changes nothing until it has checked: root (Administrator), that the binary runs
+   (`<binary> version`, the new version), an installed node (the service, a binary of this layout or of 16b7710's,
+   node.env, the node key), free space for a snapshot of the install, the binary and 32 MiB more, and that no
+   upgrade runs (a lock in `<state dir>.upgrade`). Then it copies itself to `<state dir>.upgrade/supervisor`, starts
+   that copy outside the node's service, writes the status `running` and returns, printing where the status and the
+   log are. Outside the service: on Linux a transient systemd unit `device-access-upgrade` (`systemd-run`, whose
+   fixed name refuses a second one while it runs; stopping the node's unit ends every process in it); on macOS a new
+   session (`setsid`: launchd kills the process group of a job it stops, and only that); on Windows a detached
+   process (the service manager ends only the service's own process, and the job object of `exec` ends its processes
+   only at a timeout). Without `--detach` it runs in the foreground, from a root shell, not through `exec`.
+3. The supervisor waits until the node has written its answer to the order that started it (`running.json` gone,
+   CONTRACT.md "State on disk" 4; up to a minute) and 3 s more for the answer to go out; reads the node's record on
+   the board (no record: nothing changes, `rolled-back`); stops the service; snapshots into `<state dir>.prev` (made
+   as the state directory is: 0700, or SYSTEM and the Administrators only) every path the install owns, with a
+   manifest of each path, its mode, and whether it existed (written last, so a cut snapshot is none): Linux
+   `/usr/local/bin/device-access`, `/usr/local/bin/device-access-node`, the unit file, `/etc/device-access`,
+   `/var/lib/device-access`; macOS `/usr/local/bin/device-access`, the plist, `/etc/device-access`,
+   `/var/db/device-access` (not the log, which goes on); Windows the `.exe` and `%ProgramData%\device-access` (the
+   service's definition lives in the service manager, the same for every version). It then installs the binary
+   and the service's definition of this layout, keeps node.env and the state (the node key and the owner: no new
+   join), and starts the service.
+4. Healthy, within `--wait` (2 min): the service runs, the direct port answers with the node's name and key, a relay
+   holds its subscription, and the board serves a device record newer than the one before the restart, published by
+   the new version; then 10 s more of the service running and the port answering. Healthy: `ok`, and the binary of
+   16b7710 goes. Not: the end of the node's log goes into the upgrade log, the snapshot is put back exactly (a path
+   that did not exist is removed), the service starts again and must be healthy the same way with the version
+   before: `rolled-back` (exit 1); else `rollback-failed` (exit 2), everything in the log.
+5. `rollback` runs the installed binary's `upgrade --rollback --detach` (after a rollback to the layout of 16b7710,
+   whose binary has no `upgrade`, the copy `<state dir>.upgrade/supervisor`, which no restore touches): it snapshots
+   the running install into `<state dir>.swap`, puts `.prev` back but for the state directory, which stays the
+   running node's, and checks it as above; healthy, the swap becomes `.prev`, so a second `rollback` returns to the
+   newer install; not, the running install comes back from the swap (`rolled-back`). The state stays because the
+   snapshot's is as old as the last upgrade: its answers lack every order answered since, which would run again
+   when sent again within their 10 minutes (CONTRACT.md "State on disk" 2), and the revocations taken since would
+   wait for the next fetch of the owner record. Every version so far keeps the same state.
+6. `<state dir>.upgrade/status.json`: `{"status","action","from","to","started","finished","detail"}`, `status`
+   one of `running`, `ok`, `rolled-back`, `rollback-failed`; `upgrade.log` beside it, appended to by every run. Both
+   lie outside the state directory, which a restore replaces: `/var/lib/device-access.upgrade/` on Linux,
+   `/var/db/device-access.upgrade/` on macOS, `%ProgramData%\device-access.upgrade\` on Windows. `uninstall` keeps
+   them, `.prev` (it holds a copy of the node key) and `.swap`; `--purge` removes them.
+7. From 16b7710 (`/usr/local/bin/device-access-node`, the same unit name, node.env and state, no `published.txt`):
+   the upgrade writes `/usr/local/bin/device-access` and the unit that runs it, and removes the old binary once the
+   new node is healthy; a restore puts the old binary and unit back and removes the new binary.
+8. What a restore after a failed upgrade (or a failed rollback) loses: what the failed node wrote to the state in
+   its minutes (an order it answered runs again if it is sent again within its 10 minutes), since a node that is not
+   healthy may have written a state the one before cannot read; an order of someone else that still runs after the
+   minute of item 3 is answered `interrupted`.
 
 ## Cloud mode and agents
 
@@ -248,4 +315,5 @@ published, "Layout" 4):
    as a systemd unit, a launchd daemon and a Windows service; `check`, `exec`, `info` through it, and
    `uninstall --purge` left nothing behind, on all three.
 10. Not run: linux/amd64 on a real device (only the runner above), armv7 and armv6 on a device, a device behind a
-    captive portal or a proxy, a Mac or a Windows PC as a device outside GitHub's runners.
+    captive portal or a proxy, a Mac or a Windows PC as a device outside GitHub's runners; `update` and `rollback`
+    on any device (the unit tests run; S6-S8 of `device-smoke.yml` are written, not run yet).

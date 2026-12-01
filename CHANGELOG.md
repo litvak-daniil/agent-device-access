@@ -14,6 +14,16 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    all the same, named with its expiry, and logout exits 1. The issuer's 409 at the cap now says when
    the first live pass expires and that `logout` on the other machines frees theirs (the function needs a deploy; no
    migration).
+2. `device-access update <device>` updates the node on a device through `exec` (by default to this binary's release;
+   `--version`, or `--download-url` with `--sha256`): the device checks the download's sha256 and runs its new
+   `upgrade --detach`, which snapshots the install into `<state dir>.prev`, installs and restarts, and puts the
+   snapshot back by itself when the new node is not healthy within 2 minutes (the service runs, the direct port
+   answers, a relay holds the subscription, the board serves the new version's record). `update` exits 1 then, with
+   the end of the device's upgrade log. `device-access rollback <device>` swaps the install with the snapshot and
+   keeps the running node's state. A device of 16b7710 moves to this layout on its first update. The status and the
+   log are in `<state dir>.upgrade`; `uninstall --purge` removes them and the snapshot. The wire is unchanged.
+   `device-smoke.yml` updates and rolls back on each runner (S6, S7), and updates to a broken candidate on Linux and
+   macOS (S8).
 
 ## 0.7.0 (2026-12-01)
 

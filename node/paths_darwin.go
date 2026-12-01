@@ -16,5 +16,7 @@ var installed = installPaths{
 	binary: installedBinary, configDir: configDir, envFile: envFile, stateDir: installStateDir,
 	// The .tmp files are what a join cut by a crash leaves next to the binary and the plist (atomicfile.Write).
 	removed: []string{configDir, installedBinary, installedBinary + ".tmp", plistFile + ".tmp"},
-	purged:  []string{installStateDir, logFile},
+	purged:  append([]string{installStateDir, logFile}, upgradeDirs(installStateDir)...),
+	// The log stays out: it goes on across an upgrade and a restore, so that it shows why a new node failed.
+	owned: []string{installedBinary, plistFile, configDir, installStateDir},
 }

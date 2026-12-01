@@ -54,12 +54,53 @@ func startService() error {
 	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", unitFile, err)
 	}
+	return restartService()
+}
+
+// restartService (re)starts the service from the unit file as it is now: the one startService wrote, or the one a
+// restore put back.
+func restartService() error {
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", serviceName}, {"restart", serviceName}} {
 		if err := systemctl(args...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// stopService stops the node; systemd ends every process of its unit, which is why an upgrade started through exec
+// runs in a unit of its own (detachUpgrade).
+func stopService() error { return systemctl("stop", serviceName) }
+
+func serviceInstalled() bool {
+	_, err := os.Stat(unitFile)
+	return err == nil
+}
+
+// upgradeUnit is the transient unit a detached upgrade runs in. Its fixed name makes a second detached upgrade fail
+// loud while one runs: systemd-run refuses a unit name that is loaded.
+const upgradeUnit = "device-access-upgrade"
+
+// detachUpgrade starts the program in a transient systemd unit of its own, outside the node's unit and its cgroup,
+// so that it survives the stop of the node's service; its output goes to the journal (journalctl -u
+// device-access-upgrade), and --collect unloads the unit when it ends, failed or not.
+func detachUpgrade(program string, args []string, _ string) (string, error) {
+	cmd := exec.Command("systemd-run", append([]string{"--unit=" + upgradeUnit, "--collect", "--quiet",
+		"--description=device-access upgrade", "--", program}, args...)...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("systemd-run --unit=%s (is an upgrade running? systemctl status %s): %w", upgradeUnit, upgradeUnit, err)
+	}
+	return "the systemd unit " + upgradeUnit, nil
+}
+
+// nodeLogTail is the end of the node's log, for the upgrade's log before a restore.
+func nodeLogTail() string {
+	out, err := exec.Command("journalctl", "-u", serviceName, "-n", "40", "--no-pager").CombinedOutput()
+	if err != nil {
+		return fmt.Sprintf("journalctl -u %s: %v\n%s", serviceName, err, out)
+	}
+	return string(out)
 }
 
 func serviceState() (running bool, line string) {

@@ -54,6 +54,15 @@ user (a Claude, a Codex, a person):
   exec <device> [--timeout-s 60] [--sender NAME] -- <command>
                                         run a shell command on the device as root; logged in to an issuer, a
                                         member with no pass naming the device gets one by the rule first
+  update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m] [--sender NAME]
+                                        update the device's node through exec, by default to this binary's
+                                        release: the device downloads the binary for its OS and arch, checks
+                                        its sha256 and runs its upgrade, which puts the install before back
+                                        when the new node is not healthy; exit 1 when it did so or --wait ran
+                                        out, with the end of the device's upgrade log
+  rollback <device> [--wait 5m] [--sender NAME]
+                                        put back the install the device ran before its last update (a second
+                                        rollback returns to the newer one)
   login [<lab link>] [--provider google|github]
                                         log in through the browser (OAuth PKCE, redirect to 127.0.0.1:53682);
                                         a lab link (device-access link prints it) is kept in the config dir
@@ -90,6 +99,14 @@ device (Linux with systemd, macOS, Windows; as root, or Administrator on Windows
   run [--env-file PATH]                 the node itself, what the service starts; --env-file sets node.env's
                                         lines in the environment first (launchd, Windows)
   uninstall [--purge]                   remove it; --purge also the state and the node key
+  upgrade --binary PATH [--wait 2m] [--detach]
+                                        replace the installed node with the binary (update sends this): stop
+                                        the service, snapshot the install to <state dir>.prev, install, start,
+                                        and put the snapshot back when the new node is not healthy within
+                                        --wait; exit 1 rolled back, 2 when the node before did not come back
+                                        either; --detach runs it outside the node's service and returns
+  upgrade --rollback [--wait 2m] [--detach]
+                                        swap the install with that snapshot (rollback sends this)
   version
 `
 
@@ -123,11 +140,15 @@ var commands = map[string]command{
 	"mfa":     {"user", runMFA},
 	"logout":  {"user", runLogout},
 	"request": {"user", runRequest},
+	// In update.go.
+	"update":   {"user", runUpdate},
+	"rollback": {"user", runRollback},
 	// In device.go.
 	"join":      {"device", runJoin},
 	"check":     {"device", runCheck},
 	"run":       {"device", runNode},
 	"uninstall": {"device", runUninstall},
+	"upgrade":   {"device", runUpgrade},
 	"version":   {"device", runVersion},
 }
 

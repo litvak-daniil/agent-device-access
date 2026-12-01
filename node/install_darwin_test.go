@@ -59,8 +59,13 @@ func TestTheMacOSPaths(t *testing.T) {
 	if !strings.Contains(envText(testInvite()), "\nNODE_STATE_DIR=/var/db/device-access\n") {
 		t.Fatalf("node.env %q", envText(testInvite()))
 	}
-	if !slices.Equal(installed.purged, []string{"/var/db/device-access", "/var/log/device-access.log"}) {
+	purged := []string{"/var/db/device-access", "/var/log/device-access.log", "/var/db/device-access.prev", "/var/db/device-access.swap", "/var/db/device-access.upgrade"}
+	if !slices.Equal(installed.purged, purged) {
 		t.Fatalf("--purge removes %v", installed.purged)
+	}
+	owned := []string{"/usr/local/bin/device-access", "/Library/LaunchDaemons/device-access-node.plist", "/etc/device-access", "/var/db/device-access"}
+	if !slices.Equal(installed.owned, owned) {
+		t.Fatalf("an upgrade snapshots %v", installed.owned)
 	}
 }
 

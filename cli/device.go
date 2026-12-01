@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"io"
 	"strings"
@@ -56,6 +57,32 @@ func runUninstall(_ *env, args []string) error {
 		return errUsage
 	}
 	return node.Uninstall(purge)
+}
+
+// runUpgrade reads `upgrade --binary PATH [--wait 2m] [--detach]` and `upgrade --rollback [--wait 2m] [--detach]`.
+// It exits 0 when the new install runs, 1 when it rolled back (or failed before it changed anything), and 2 when
+// the install that ran before did not come back either.
+func runUpgrade(e *env, args []string) error {
+	flags := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	binary := flags.String("binary", "", "")
+	rollback := flags.Bool("rollback", false, "")
+	wait := flags.Duration("wait", node.DefaultUpgradeWait, "")
+	detach := flags.Bool("detach", false, "")
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || (*binary != "") == *rollback || *wait <= 0 {
+		return errUsage
+	}
+	var err error
+	if *rollback {
+		err = node.Rollback(*wait, *detach)
+	} else {
+		err = node.Upgrade(*binary, *wait, *detach)
+	}
+	if errors.Is(err, node.ErrRollbackFailed) {
+		e.out.say("device-access: %v", err)
+		return exitCode(2)
+	}
+	return err
 }
 
 func runVersion(e *env, _ []string) error {

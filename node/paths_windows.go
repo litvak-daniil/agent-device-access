@@ -24,6 +24,9 @@ func windowsPaths(programData, programFiles string) installPaths {
 		binary: filepath.Join(binaryDir, "device-access.exe"), configDir: dataDir, envFile: env, stateDir: dataDir,
 		// uninstall keeps the state and the log, as journald keeps the log on Linux; --purge removes the directory.
 		removed: []string{binaryDir, env, env + ".tmp"},
-		purged:  []string{dataDir},
+		purged:  append([]string{dataDir}, upgradeDirs(dataDir)...),
+		// The service's definition lives in the service manager, not in a file: every version so far writes the same
+		// one (startService), so a snapshot holds the binary and the directory with node.env, the state and the log.
+		owned: []string{filepath.Join(binaryDir, "device-access.exe"), dataDir},
 	}
 }
