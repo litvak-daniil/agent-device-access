@@ -189,7 +189,8 @@ server alone. To check that a downloaded file was built by this repository's wor
 bundle from the release, `--bundle device-access-v0.3.0.intoto.jsonl`.
 
 Without a binary from the release: `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.3.0`
-on any machine with Go 1.27.4, or `go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
+on any machine with Go 1.27.4 (it reports its version as `dev`: the release build sets it with `-X`), or
+`go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
 point a device at a binary you serve yourself.
 
 ## Tests
