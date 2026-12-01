@@ -127,6 +127,24 @@ instance". `internal/models/linking.go` `DetermineAccountLinking` looks only at 
 (`if email.Verified || config.Mailer.Autoconfirm {`). So a Google account whose verified email is the one added links;
 any other gets "Signups not allowed for this instance".
 
+## What the issuer keeps about a member
+
+The issuer is the owner's own Supabase project; nothing goes to the authors of this repository or to anyone else.
+
+1. Supabase Auth keeps the member's email and, after a Google sign-in, what Google returns for the scopes `email` and
+   `profile`: the address, the name and the link to the picture. It never sees the Google password.
+2. The tables keep the member's rule (`rules`: name, devices, kinds, longest pass, whether they add devices), every
+   pass signed for them (`passes`: its id, the public key of the key made on the member's machine, devices, kinds,
+   expiry, when it was issued and revoked), their requests outside the rule (`requests`) and one row per step
+   (`audit`: who, when, what was granted, refused, approved, revoked or added).
+3. Not kept, because it never reaches the issuer: the member's private key, and the commands run on devices with
+   their output (they travel encrypted between the member's machine and the device).
+4. Only the owner reads these rows (the project's dashboard) and the function `issuer`; the tables have row level
+   security without policies, so no member's session reads another member's rows.
+5. `device-access member remove <email>` deletes the rule and revokes the live passes. The Auth user, the passes
+   already issued and the audit rows stay as the record of what was granted; the owner deletes the user under
+   Authentication, Users in the dashboard, which also removes the rule and the requests.
+
 ## When the project is paused or down
 
 When the project is paused (free plan, a week without calls) or down, passes already issued keep working; new passes,
