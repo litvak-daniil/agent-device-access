@@ -26,7 +26,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 
    Run it by its path (`./device-access status`, `.\device-access.exe status`) or move it into a directory on
    `PATH`. The check proves that the file is the one the release serves, not who built the release
-   (docs/release.md); optional and stronger: `gh attestation verify device-access -R litvak-daniil/agent-device-access`.
+   (docs/release.md).
    `curl` saying `returned error: 404` means the release has no binary for this machine: build it with Go (2 or 3),
    or tell the owner.
 2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run

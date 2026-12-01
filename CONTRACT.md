@@ -468,7 +468,7 @@ The owner's (D1-D11), each with its reason:
 10. D10 Setup in two steps for a human and for an agent: `add` prints one line for the device and waits until it
     joined; `pass` prints one bundle per user; `use` keeps a bundle; `status` says who I am. Secrets: the macOS
     Keychain (values on stdin), else 0600 files under `$XDG_CONFIG_HOME/device-access/`. `add` takes the download URL
-    and the sha256 explicitly; releases are built reproducibly (docs/release.md).
+    and the sha256 explicitly (docs/release.md).
 11. D11 The device side in two short typed lines: `curl -fLo d <url>` and `chmod +x d && printf %s <code> | sudo ./d join`, a
     12-character code (60 bits) instead of the long invite, the invite sealed under it on the board (Short code); the
     long line stays as the alternative that checks the download's sha256; `check` says whether the node works.

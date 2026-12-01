@@ -21,7 +21,7 @@ a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
 
    On jetson-1, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
    device's arch, checks its sha256 and installs the node as a systemd service. Or type the two short lines printed
-   after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing):
+   after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs: `add --arch amd64|armv7|armv6`):
 
        curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-linux-arm64
        chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
@@ -231,7 +231,7 @@ jetson-1  node key <node key>  online (record published 12m0s ago, node v0.9.0)
 7. The one line holds the one-time invite key and stays in the shell's history; it is worth nothing once `add` (or
    `enroll`) has pinned the device.
 8. The short code is a secret until the device joined: whoever learns it first can make the device join his owner
-   key. `add` watches the record and stops with "someone else who knows the code wrote under it", and `join` and `add`
+   key. `add` watches the record and stops if someone else wrote under it, and `join` and `add`
    print the owner key to compare. Type the code on the device yourself.
 9. The record under a code may leave the board 2 hours after its last put: `add` rewrites it hourly while it waits;
    after that, run `add` again.

@@ -85,7 +85,7 @@ Each run makes an owner of its own with a fresh owner key; the function's log is
 
 With the local stack started, `supabase test db` runs the pgTAP scenarios of
 [`supabase/tests/issuer_rules_test.sql`](supabase/tests/issuer_rules_test.sql) in one transaction and rolls it back.
-Run it when a change touches `supabase/migrations/` or the function's calls to them; it is not in CI.
+Run `supabase db reset` first. Run it when a change touches `supabase/migrations/` or the function's calls to them; it is not in CI.
 
 ## What is tested where
 

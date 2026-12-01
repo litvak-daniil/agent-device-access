@@ -22,26 +22,31 @@ The owner sent you a sign-in link.
    # Windows, in PowerShell
    $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
    ```
-   Call it as `./device-access` in this folder, `.\device-access.exe` on Windows, or put it on your PATH.
+   Then put it on your PATH: `sudo mv device-access /usr/local/bin/` (macOS, Linux). On Windows run `.\device-access.exe`
+   wherever this document says `device-access`.
 2. **Sign in.** A browser opens: use the Google account the owner added.
    ```sh
-   device-access login <link from the owner>
+   device-access login '<link from the owner>'
    ```
-3. **Run** a command on one of the owner's computers.
+3. **Run** a command on one of the owner's computers. `device-access devices` lists their names.
    ```sh
    device-access exec jetson-1 -- uname -a
    ```
 
-`device-access devices` lists the computers you can use. `device-access logout` signs you out.
+`device-access logout` signs you out and revokes this computer's passes.
 
 ## Set it up
 
-1. **Add a computer.** Paste the line `add` prints on that computer, as a user who may `sudo`.
+The owner downloads `device-access` as in "Use it" step 1.
+
+1. **Add a computer.** On your computer, `add` prints one line; paste it in a terminal on the new device, as a user who may `sudo`.
+   `jetson-1` is a name you choose.
    A Mac needs `--os macos`. A Windows PC needs `--os windows` and PowerShell run as Administrator.
    ```sh
    device-access add jetson-1
    ```
 2. **Let someone in.** `pass` prints a bundle for one person or agent: a secret like an API key.
+   **A pass with `exec` is root on that computer.** Keep `--days` short.
    ```sh
    device-access pass claude --devices jetson-1 --days 1
    # they run: DEVICE_ACCESS_BUNDLE=<bundle> device-access exec jetson-1 -- uname -a
@@ -59,19 +64,17 @@ The owner sent you a sign-in link.
    device-access member remove anna@example.com
    ```
 
-**A pass with `exec` is root on that computer.** Keep `--days` short.
-
 ## How it works
 
 ```mermaid
 flowchart LR
-    C["Your computer: checks the pass, runs the command"] -->|"1 signs its entry: my relays"| B[("Board: a public phone book")]
+    C["The device: checks the pass, runs the command"] -->|"1 signs its entry: my relays"| B[("Board: a public phone book")]
     C -->|"2 connects out, waits"| R(("Public relays"))
     Y["You or your agent, with a pass the owner signed"] -->|"3 looks up the relays"| B
     Y -->|"4 sealed command in, sealed answer back"| R
 ```
 
-Every arrow is an outgoing connection: nobody connects to your computer. [Step by step](docs/how-it-works.md).
+Every arrow is an outgoing connection: nobody connects to the device. [Step by step](docs/how-it-works.md).
 
 ## More
 

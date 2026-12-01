@@ -37,7 +37,7 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 ## 0.6.0 (2026-12-01)
 
 1. Release binaries for Linux (amd64, arm64, armv7, armv6), macOS (Apple silicon, Intel) and Windows (amd64, arm64),
-   each with its `.sha256` and build provenance. The owner's and the users' commands run on Windows, with their store
+   each with its `.sha256`. The owner's and the users' commands run on Windows, with their store
    and config in `%AppData%\device-access`.
 
 ## 0.5.0 (2026-12-01)

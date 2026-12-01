@@ -79,7 +79,7 @@ device can read it only after its checks passed.
    owner's computer also keeps the owner key and the passes granted and revoked. Plain files: `known_devices`,
    `board-timestamps.json`, `sign-in-link`. Paths: [`reference.md`](reference.md#what-runs-where).
 2. **The device**, readable by root only (Linux: `/etc/device-access`, `/var/lib/device-access`): `node.env`,
-   `node-key.txt`, `answers.jsonl` (every answer **with the command's output**, never pruned), `journal.jsonl` (who,
+   `node-key.txt`, `answers.jsonl` (answers **with the command's output**, never pruned), `journal.jsonl` (who,
    which kind, the decision; no command), `owner-record.txt` (the revocation list), `running.json` while an order runs.
 3. **The board**: the device record, the owner record with the revoked pass ids, and, while a device is being added,
    an enrollment record and a short-code record. An entry may vanish after about 2 hours without a refresh, so devices
