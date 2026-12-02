@@ -57,7 +57,9 @@ pass from the issuer".
    [supabase/README.md](https://github.com/litvak-daniil/agent-device-access/blob/main/supabase/README.md) says, with
    a fresh owner key that signs nowhere else.
 2. On the owner's computer: `device-access login <sign-in link>`, then `device-access link` prints the link for the
-   members. `add`, `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer. `add` says which
+   members. The first sign-in link is the project URL, `#` and the publishable key from Settings, API Keys in the
+   dashboard: `https://<ref>.supabase.co#sb_publishable_...`. The publishable key is public; never put a secret key
+   there. `add`, `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer. `add` says which
    issuer and owner key the device will trust before it prints the line. The issuer registers at most 64 devices, one
    node key per name.
 3. Optional, the second factor: `device-access mfa enroll` (TOTP). From then on the issuer takes the owner's commands
