@@ -39,8 +39,6 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 	t.Cleanup(rig.gateway.Stop)
 	rig.priv = ed25519.NewKeyFromSeed(goldenSeed(32))
 	rig.i.layOutOld(t)
-	write(t, rig.i.legacy, "v-old", 0o755)
-	write(t, rig.i.unit, "ExecStart="+rig.i.legacy+" run\n", 0o644)
 	write(t, filepath.Join(rig.i.state, nodeKeyFile), wire.B64(rig.priv.Seed()), 0o600)
 	write(t, rig.i.env, "NODE_NAME=box\nPKARR_GATEWAYS="+rig.gateway.URL()+"\n", 0o600)
 
@@ -50,7 +48,7 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 		installed, ops = previousInstalled, previousOps
 		upgradeSettle, upgradeStable, upgradeProbeEvery = previousSettle, previousStable, previousProbe
 	})
-	installed = installPaths{binary: rig.i.binary, configDir: rig.i.config, envFile: rig.i.env, stateDir: rig.i.state, earlier: rig.i.legacy, owned: rig.i.owned()}
+	installed = installPaths{binary: rig.i.binary, configDir: rig.i.config, envFile: rig.i.env, stateDir: rig.i.state, owned: rig.i.owned()}
 	upgradeSettle, upgradeStable, upgradeProbeEvery = 0, time.Millisecond, 10*time.Millisecond
 	ops = deviceOps{
 		stop: rig.stop, start: rig.start, restart: rig.restart, state: rig.state, health: rig.health, logTail: func() string { return "the node's log" },
@@ -66,18 +64,10 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 	return rig
 }
 
-func (r *upgradeRig) binaryContent() string {
-	for _, path := range []string{r.i.binary, r.i.legacy} {
-		if content, err := os.ReadFile(path); err == nil {
-			return string(content)
-		}
-	}
-	return ""
-}
-
 func (r *upgradeRig) startNode() {
 	r.t.Helper()
-	version, _, _ := strings.Cut(r.binaryContent(), " ")
+	content, _ := os.ReadFile(r.i.binary)
+	version, _, _ := strings.Cut(string(content), " ")
 	r.running = version != ""
 	if !r.running {
 		return
@@ -167,14 +157,8 @@ func TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried(t *testing.T) {
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("the upgrade ended with %v, want rolled back", err)
 	}
-	if got := r.file(r.i.legacy); got != "v-old" {
-		t.Errorf("the earlier layout's binary is %q", got)
-	}
-	if _, err := os.Lstat(r.i.binary); !os.IsNotExist(err) {
-		t.Errorf("the binary of this layout, which did not exist, is still there: %v", err)
-	}
-	if got := r.file(r.i.unit); got != "ExecStart="+r.i.legacy+" run\n" {
-		t.Errorf("the unit is %q", got)
+	if got := r.file(r.i.binary); got != "v-old" {
+		t.Errorf("the binary is %q", got)
 	}
 	if got, want := r.answers(), "{\"order_id\":\"1\"}\n{\"order_id\":\"ran-v-old\"}\n{\"order_id\":\"ran-sick\"}\n{\"order_id\":\"ran-v-old\"}\n"; got != want {
 		t.Errorf("the answers are\n%s\nwant (the answer of the sick node among them)\n%s", got, want)
@@ -209,18 +193,12 @@ func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	if got := r.file(r.i.binary); got != "v-new" {
 		t.Fatalf("after the upgrade the binary is %q", got)
 	}
-	if _, err := os.Lstat(r.i.legacy); !os.IsNotExist(err) {
-		t.Fatalf("after the upgrade the earlier layout's binary stays: %v", err)
-	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-old"}
 	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the rollback: %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.legacy); got != "v-old" {
-		t.Fatalf("after the rollback the earlier layout's binary is %q", got)
-	}
-	if _, err := os.Lstat(r.i.binary); !os.IsNotExist(err) {
-		t.Fatalf("after the rollback the binary of this layout stays: %v", err)
+	if got := r.file(r.i.binary); got != "v-old" {
+		t.Fatalf("after the rollback the binary is %q", got)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-new"}
 	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {

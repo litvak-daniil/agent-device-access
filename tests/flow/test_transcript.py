@@ -1,17 +1,21 @@
 """What a published transcript must never carry, and where a VM test's run writes it. Runs by default, no VM."""
 
+import http.server
 import json
 import tempfile
 import threading
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from tests.flow import transcript
+from tests.flow.test_issuer import REFRESH_PATH, IssuerSetup, ProjectRelay, Scrubber
 from tests.flow.transcript import PROJECT_ROOT, Transcript, mask
 
 ECHO = Path("/bin/echo")
+ADMIN_EMAIL = "admin@example.test"
 
 
 def test_the_mask_hides_the_temp_dir_the_home_and_a_supabase_project_host() -> None:
@@ -107,3 +111,43 @@ def test_calls_from_several_threads_are_written_whole(tmp_path: Path) -> None:
     printed = sorted(line.strip() for line in t.lines if line.startswith("    call"))
     assert len(exits) == 20
     assert printed == sorted(f"call{n}" for n in range(20))
+
+
+class RefreshGrantAnswer(http.server.BaseHTTPRequestHandler):
+    """Supabase Auth's answer to a refresh grant, in the shape of its source; every POST gets it."""
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        user = {"id": "user-1", "email": ADMIN_EMAIL, "identities": [{"identity_data": {"email": ADMIN_EMAIL}}]}
+        tokens = {"access_token": "access-2", "token_type": "bearer", "expires_in": 3600, "refresh_token": "refresh-2"}
+        raw = json.dumps({**tokens, "user": user}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def test_the_issuer_relay_writes_a_refresh_grant_without_its_tokens_or_the_admin_email(tmp_path: Path) -> None:
+    project = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RefreshGrantAnswer)
+    threading.Thread(target=project.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{project.server_port}"
+    setup = IssuerSetup(url, "sb_publishable_fake-key", "sb_secret_fake-key", ADMIN_EMAIL, "not-sent")
+    t = Transcript(tmp_path / "run", {}, ECHO)
+    scrub = Scrubber()
+    scrub.hide_personal("admin email", ADMIN_EMAIL)
+    grant = json.dumps({"refresh_token": "refresh-1"}).encode()
+    try:
+        with ProjectRelay(t, scrub, setup) as relay:
+            urllib.request.urlopen(urllib.request.Request(relay.url + REFRESH_PATH, data=grant, method="POST")).close()
+    finally:
+        project.shutdown()
+        project.server_close()
+
+    written = "\n".join(scrub(line) for line in t.lines)
+    for value in ("refresh-1", "refresh-2", "access-2", ADMIN_EMAIL):
+        assert value not in written
+    assert "<refresh token of the owner's CLI>" in written

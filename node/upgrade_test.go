@@ -19,7 +19,7 @@ func TestTheCLINamesTheUpgradeFilesOfThisOS(t *testing.T) {
 	expand := func(path string) string {
 		return variable.ReplaceAllStringFunc(path, func(name string) string { return os.Getenv(strings.Trim(name, "%")) })
 	}
-	if expand(files.Binary) != installed.binary || expand(files.Supervisor) != supervisorPath() || expand(files.Status) != statusPath() || expand(files.Log) != logPath() {
+	if expand(files.Binary) != installed.binary || expand(files.Status) != statusPath() || expand(files.Log) != logPath() {
 		t.Fatalf("the CLI reads %+v; this OS installs %s and writes %s, %s", files, installed.binary, statusPath(), logPath())
 	}
 	if _, err := DeviceFilesOf("freebsd"); err == nil {
@@ -45,9 +45,6 @@ func TestAnUpgradeKeepsItsDirectoriesBesideTheState(t *testing.T) {
 		if !slices.ContainsFunc(installed.owned, func(owned string) bool { return inside(path, owned) }) {
 			t.Errorf("a snapshot leaves out %s (it holds %v)", path, installed.owned)
 		}
-	}
-	if installed.earlier != "" && !slices.Contains(installed.owned, installed.earlier) {
-		t.Errorf("a snapshot leaves out the earlier layout's binary %s", installed.earlier)
 	}
 }
 

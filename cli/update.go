@@ -351,12 +351,11 @@ func startScript(osName, url, sum string) string {
 		`else echo "device-access: the download of %s does not match its sha256" >&2; rm -f "$f"; false; fi`, url, sum, checker, url)
 }
 
-// After a rollback to the older Linux layout no installed binary has upgrade: then it runs the last upgrade's copy.
 func rollbackScript(osName string, files node.DeviceFiles) string {
 	if osName == "windows" {
 		return `"` + files.Binary + `" upgrade --rollback --detach`
 	}
-	return fmt.Sprintf(`b='%s'; [ -x "$b" ] || b='%s'; "$b" upgrade --rollback --detach`, files.Binary, files.Supervisor)
+	return "'" + files.Binary + "' upgrade --rollback --detach"
 }
 
 // readScript uses the shell's own command, which works whichever node runs by then.

@@ -38,7 +38,6 @@ type installPaths struct {
 	configDir       string
 	envFile         string
 	stateDir        string // NODE_STATE_DIR
-	earlier         string
 	removed, purged []string
 	// owned is what an upgrade snapshots and a restore puts back.
 	owned []string
@@ -98,12 +97,6 @@ func Join(inviteArg string, codeGateways []string) error {
 	nodeKey, err := joinedNodeKey(installed.stateDir, health)
 	if err != nil {
 		return err
-	}
-	// Only now that the new service runs the new binary: a join that failed earlier leaves the old binary in place.
-	if installed.earlier != "" {
-		if err := os.Remove(installed.earlier); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove the binary of an earlier install, %s: %w", installed.earlier, err)
-		}
 	}
 	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, serviceName)
 	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, enrolls this device itself; if add stopped waiting, the owner runs: device-access enroll %s\n",

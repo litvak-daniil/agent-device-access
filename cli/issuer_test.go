@@ -184,7 +184,7 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	t.Cleanup(gateway.Stop)
 	config := t.TempDir()
 	for name, value := range map[string]string{
-		"XDG_CONFIG_HOME": config, "DEVICE_ACCESS_STORE": "file", "DEVICE_ACCESS_KNOWN_DEVICES": "",
+		"XDG_CONFIG_HOME": config, "DEVICE_ACCESS_STORE": "file",
 		"DEVICE_ACCESS_BUNDLE": "", "DEVICE_ACCESS_GATEWAYS": gateway.URL(),
 		"DEVICE_ACCESS_RELAYS": "wss://relay.test", issuerTokenEnv: "",
 	} {

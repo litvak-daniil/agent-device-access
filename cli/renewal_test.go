@@ -22,6 +22,7 @@ import (
 
 	"github.com/litvak-daniil/agent-device-access/envelope"
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
+	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 	"github.com/litvak-daniil/agent-device-access/keys"
 	"github.com/litvak-daniil/agent-device-access/nostr"
 	"github.com/litvak-daniil/agent-device-access/records"
@@ -292,11 +293,11 @@ func holdRenewalLock(t *testing.T) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lockFile(file); err != nil {
+	if err := filelock.Lock(file); err != nil {
 		t.Fatal(err)
 	}
 	var once sync.Once
-	release := func() { once.Do(func() { _ = unlockFile(file); _ = file.Close() }) }
+	release := func() { once.Do(func() { _ = filelock.Unlock(file); _ = file.Close() }) }
 	t.Cleanup(release)
 	return release
 }

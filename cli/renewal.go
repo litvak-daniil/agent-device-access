@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 )
 
 const (
@@ -239,13 +241,13 @@ func lockRenewal(patience time.Duration) (unlock func(), err error) {
 	}
 	deadline := time.Now().Add(patience)
 	for {
-		locked, err := tryLockFile(file)
+		locked, err := filelock.TryLock(file)
 		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("the renewal lock %s: %w", path, err)
 		}
 		if locked {
-			return func() { _ = unlockFile(file); _ = file.Close() }, nil
+			return func() { _ = filelock.Unlock(file); _ = file.Close() }, nil
 		}
 		if time.Now().After(deadline) {
 			_ = file.Close()

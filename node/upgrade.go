@@ -89,16 +89,15 @@ var (
 
 // DeviceFiles are the paths the CLI's exec orders name; cmd.exe expands %ProgramFiles% and %ProgramData%.
 type DeviceFiles struct {
-	Binary     string
-	Supervisor string // the copy a detached upgrade runs from
-	Status     string
-	Log        string
+	Binary string
+	Status string
+	Log    string
 }
 
 func DeviceFilesOf(goos string) (DeviceFiles, error) {
 	unixFiles := func(stateDir string) DeviceFiles {
 		dir := stateDir + ".upgrade/"
-		return DeviceFiles{Binary: "/usr/local/bin/device-access", Supervisor: dir + supervisorFile, Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}
+		return DeviceFiles{Binary: "/usr/local/bin/device-access", Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}
 	}
 	switch goos {
 	case "linux":
@@ -107,8 +106,7 @@ func DeviceFilesOf(goos string) (DeviceFiles, error) {
 		return unixFiles("/var/db/device-access"), nil
 	case "windows":
 		dir := `%ProgramData%\device-access.upgrade\`
-		return DeviceFiles{Binary: `%ProgramFiles%\device-access\device-access.exe`, Supervisor: dir + supervisorFile + ".exe",
-			Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}, nil
+		return DeviceFiles{Binary: `%ProgramFiles%\device-access\device-access.exe`, Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}, nil
 	}
 	return DeviceFiles{}, fmt.Errorf("no install of device-access is known on %q", goos)
 }
@@ -116,7 +114,7 @@ func DeviceFilesOf(goos string) (DeviceFiles, error) {
 func statusPath() string { return filepath.Join(installed.upgradeDir(), upgradeStatusFile) }
 func logPath() string    { return filepath.Join(installed.upgradeDir(), upgradeLogFile) }
 
-// Outside every path a restore replaces, so that it survives a rollback to an older layout and runs the next rollback.
+// Outside every path a restore replaces, so that a restore never replaces the binary that runs it.
 func supervisorPath() string {
 	path := filepath.Join(installed.upgradeDir(), supervisorFile)
 	if runtime.GOOS == "windows" {
@@ -358,13 +356,6 @@ func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	if !r.waitHealthy(node, r.status.To, before.Timestamp, wait) {
 		return r.putBack(prev, node, before.NodeVersion, wait)
 	}
-	if installed.earlier != "" {
-		if err := os.Remove(installed.earlier); err == nil {
-			r.say("removed %s, the binary of the earlier layout", installed.earlier)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			r.say("could not remove %s, the binary of the earlier layout: %v", installed.earlier, err)
-		}
-	}
 	return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before.NodeVersion, prev))
 }
 
@@ -568,7 +559,7 @@ func findInstall() error {
 	if !serviceInstalled() {
 		missing = append(missing, "the service "+serviceName)
 	}
-	if !exists(installed.binary) && (installed.earlier == "" || !exists(installed.earlier)) {
+	if !exists(installed.binary) {
 		missing = append(missing, installed.binary)
 	}
 	for _, path := range []string{installed.envFile, filepath.Join(installed.stateDir, nodeKeyFile)} {
@@ -577,7 +568,7 @@ func findInstall() error {
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("no installed node of a layout this binary knows is here (missing: %s); install one with join", strings.Join(missing, ", "))
+		return fmt.Errorf("no installed node is here (missing: %s); install one with join", strings.Join(missing, ", "))
 	}
 	return nil
 }

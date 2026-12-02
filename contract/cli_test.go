@@ -302,13 +302,6 @@ func TestAddAndPassPrintWhatTheyPromise(t *testing.T) {
 	if got := c.secret("owner-key"); got != c.ownerSeed {
 		t.Fatalf("add replaced the owner key in the store: %q", got)
 	}
-	elsewhere := filepath.Join(t.TempDir(), "known_devices")
-	known, _ := os.ReadFile(filepath.Join(c.home, "device-access", "known_devices"))
-	_ = os.WriteFile(elsewhere, known, 0o600)
-	moved := c.run([]string{"DEVICE_ACCESS_KNOWN_DEVICES=" + elsewhere, "XDG_CONFIG_HOME=" + t.TempDir()}, "devices")
-	if moved.code != 0 || !strings.Contains(moved.stdout, nodeName+"  node key "+c.node.nodeKey) {
-		t.Fatalf("DEVICE_ACCESS_KNOWN_DEVICES (as in 16b7710): %+v", moved)
-	}
 }
 
 func TestTheShortCode(t *testing.T) {

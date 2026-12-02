@@ -1,5 +1,5 @@
-"""The rehearsal of `update` and `rollback` on the Lima VM `device-access-test` with the local fakes, from the old
-layout of 16b7710 (`--old-node`) and from release v0.7.0; the candidate is this tree, node.Version=v0.0.0-candidate.
+"""The rehearsal of `update` and `rollback` on the Lima VM `device-access-test` with the local fakes, from release
+v0.7.0; the candidate is this tree, node.Version=v0.0.0-candidate.
   U1  the device to update from reports its node_version, and its install is as that node makes it.
   U2  `update --download-url <candidate> --sha256 <hex>` exits 0; info reports the candidate; the layout is this tree's.
   U3  `rollback` exits 0; binary, unit, node.env and the state dir are as before U2.
@@ -8,7 +8,7 @@ layout of 16b7710 (`--old-node`) and from release v0.7.0; the candidate is this 
   U6  `uninstall --purge` leaves no device-access path, snapshot or unit.
 Each step needs the one before; the device is purged at the end whatever stopped the run.
 
-Run: uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node <the node of 16b7710 for linux/arm64>
+Run: uv run pytest -m update tests/flow/test_update.py --flow-run 1
 """
 
 import hashlib
@@ -36,7 +36,6 @@ from tests.flow.vm import DownloadServer, Tunnel, start_device, until
 DEVICE = "vm"
 USER = "rehearsal"
 CANDIDATE_VERSION = "v0.0.0-candidate"
-OLD_VERSION = "16b7710"
 RELEASE_VERSION = "v0.7.0"
 RELEASE_URL = f"https://github.com/litvak-daniil/agent-device-access/releases/download/{RELEASE_VERSION}/device-access-linux-arm64"
 RELEASE_SHA256 = "c493b20a361b6aba17259a9957ef84d87fa0bc7a7c1887256f728cbe6ba35aad"
@@ -57,21 +56,19 @@ INSTALL_GLOBS = [
     "/etc/systemd/system/*/device-access*",
 ]
 
-# The unit of 16b7710, verbatim from the real device.
-OLD_UNIT = """[Unit]
+CURRENT_UNIT = f"""[Unit]
 Description=agent-device-access node: the agent's hand on this device
 StartLimitIntervalSec=0
 
 [Service]
-EnvironmentFile=/etc/device-access/node.env
-ExecStart=/usr/local/bin/device-access-node run
+EnvironmentFile={ENV_FILE}
+ExecStart={BINARY} run
 Restart=always
 RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
 """
-CURRENT_UNIT = OLD_UNIT.replace(f"ExecStart={OLD_BINARY} run", f"ExecStart={BINARY} run")
 # `ls -A` of the state dir on the real device; running.json is the exec that lists it.
 OLD_STATE_LISTING = ["answers.jsonl", "journal.jsonl", "node-key.txt", "owner-record.txt", "running.json"]
 
@@ -119,20 +116,6 @@ class Rehearsal:
 
 
 @pytest.mark.update
-def test_update_from_old_layout(request: pytest.FixtureRequest) -> None:
-    option = request.config.getoption("--old-node")
-    if option is None:
-        pytest.fail(
-            "give the node of commit 16b7710 built for linux/arm64: --old-node <binary> (CONTRIBUTING.md, Tests)"
-        )
-    old_node = Path(option)
-    if not old_node.is_file():
-        pytest.fail(f"--old-node {old_node} is not a file")
-    start = FromNode("old-layout", OLD_VERSION, OLD_BINARY, sha256_of(old_node), OLD_UNIT, OLD_STATE_LISTING)
-    rehearse(request, start, lambda r: install_old_layout(r, r.served.add(old_node, "device-access-node-16b7710")))
-
-
-@pytest.mark.update
 def test_update_from_release(request: pytest.FixtureRequest) -> None:
     listing = sorted([*OLD_STATE_LISTING, "published.txt"])
     start = FromNode("release", RELEASE_VERSION, BINARY, RELEASE_SHA256, CURRENT_UNIT, listing)
@@ -153,7 +136,7 @@ def owner_environment(config_dir: Path, fakes: Fakes) -> dict[str, str]:
 def rehearse(request: pytest.FixtureRequest, start: FromNode, install: Callable[[Rehearsal], None]) -> None:
     run = request.config.getoption("--flow-run")
     if run is None:
-        pytest.fail("give the run number: uv run pytest -m update tests/flow/test_update.py --flow-run 1 --old-node ..")
+        pytest.fail("give the run number: uv run pytest -m update tests/flow/test_update.py --flow-run 1")
     workdir = Path(tempfile.mkdtemp(prefix="device-access-update-"))
     served = workdir / "served"
     served.mkdir()
@@ -226,20 +209,6 @@ def install_downloaded(t: Transcript, binary: Download, path: str) -> None:
         f'sudo install -m 0755 -o root -g root "$f" {path} && rm -f "$f"'
     )
     assert fetched.returncode == 0, f"{binary.url} did not reach {path}"
-
-
-def install_old_layout(r: Rehearsal, old_node: Download) -> None:
-    t = r.t
-    add_by_one_line(t, r.candidate)
-    publish_owner_record(t)
-    stopped = t.device(
-        f"sudo systemctl disable --now device-access-node && sudo rm {BINARY} {UNIT_FILE} {STATE_DIR}/published.txt"
-    )
-    assert stopped.returncode == 0, "this tree's install did not stop or its files did not go"
-    install_downloaded(t, old_node, OLD_BINARY)
-    unit = t.device(f"sudo tee {UNIT_FILE} >/dev/null && sudo chmod 0644 {UNIT_FILE}", stdin=OLD_UNIT)
-    started = t.device("sudo systemctl daemon-reload && sudo systemctl enable --now device-access-node")
-    assert unit.returncode == 0 and started.returncode == 0, "the unit of 16b7710 did not start"
 
 
 def install_release(r: Rehearsal) -> None:

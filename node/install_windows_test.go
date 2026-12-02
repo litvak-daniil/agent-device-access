@@ -14,7 +14,7 @@ import (
 func TestTheWindowsPaths(t *testing.T) {
 	paths := windowsPaths(`C:\ProgramData`, `C:\Program Files`)
 	if paths.binary != `C:\Program Files\device-access\device-access.exe` || paths.configDir != `C:\ProgramData\device-access` ||
-		paths.envFile != `C:\ProgramData\device-access\node.env` || paths.stateDir != `C:\ProgramData\device-access` || paths.earlier != "" {
+		paths.envFile != `C:\ProgramData\device-access\node.env` || paths.stateDir != `C:\ProgramData\device-access` {
 		t.Fatalf("paths %+v", paths)
 	}
 	removed := strings.Join(paths.removed, "|")
