@@ -171,7 +171,9 @@ backoff 1, 2, 5, 10, 30 s.
    lost, and again on every frame about its order.
 5. Not `taken` 5 s after `POST /order` answered: the CLI calls `order_ring` and says on stderr that the device has not
    taken the order yet, with the device's `last_seen`; it rings again every 30 s until `exp`. Still `new` at `exp`:
-   `expired: <device> did not take the order in time`, exit 1.
+   `expired: <device> did not take the order in time`, exit 1. The CLI counts `exp` on its own clock, as the moment
+   `POST /order` answered plus `exp - issued_at` of the signed order (both of the hub's clock), so a local clock that is
+   off moves none of its deadlines.
 6. The device checks the order (Node checks), runs it, signs the answer and calls `node_answer`: status `answered`.
 7. On `answered` the CLI reads the answer from `hub_answers` and takes it only when the order's `host_key` signed it
    and its `order_id` and `host` are the order's; it prints the output and exits with the command's exit code (255 for
@@ -219,8 +221,9 @@ corrected time. A device has no order to check before its first take answers.
 The steps are Linux's (systemd); on macOS `join` installs a launchd daemon and on Windows a service, in the same
 order.
 
-1. `device-access join - [--dir D] [--no-service] [--health-addr A]` reads the invite from stdin. It needs root
-   (Administrator on Windows) and, unless `--no-service`, systemd. In this order: checks the invite; loads or makes
+1. `device-access join - [--dir D] [--no-service] [--health-addr A]` reads the invite from stdin. Unless
+   `--no-service`, it needs root (Administrator on Windows) and systemd; with `--no-service` it writes only into `<dir>`
+   and needs only the right to write there. In this order: checks the invite; loads or makes
    the node key in `<dir>`; calls `POST /join`; writes `node.json` and `login.json` (0600) in `<dir>` (0700); then,
    unless `--no-service`, copies its executable to `/usr/local/bin/device-access`, writes the unit
    `device-access-node.service` (`ExecStart=/usr/local/bin/device-access run --dir <dir>`, `Restart=always`,

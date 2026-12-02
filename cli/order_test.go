@@ -133,6 +133,65 @@ func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
 	}
 }
 
+// The hub's clock is an hour off the local one either way: the order still lives its exp - issued_at from the moment
+// /order answered, and the ring says when that ends on the local clock.
+func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
+	shortDelays(t)
+	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(skew.String(), func(t *testing.T) {
+			f := newFakeHub(t)
+			f.loggedIn(t)
+			f.with(func() { f.orderLife, f.skew = 500*time.Millisecond, skew })
+			start := time.Now()
+			code, _, stderr := runMain("info", testDevice)
+			took := time.Since(start)
+			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+				t.Fatalf("info exit %d, stderr %q", code, stderr)
+			}
+			if took < 450*time.Millisecond || took > 5*time.Second {
+				t.Errorf("gave up after %s; the order lives 500 ms", took)
+			}
+			until := start.Add(500 * time.Millisecond).UTC()
+			if !strings.Contains(stderr, "waiting until "+until.Format("15:04:05 UTC")) &&
+				!strings.Contains(stderr, "waiting until "+until.Add(time.Second).Format("15:04:05 UTC")) {
+				t.Errorf("the ring does not say the local end %s:\n%s", until.Format("15:04:05.000"), stderr)
+			}
+		})
+	}
+}
+
+// A taken order whose answer comes after the CLI saw it taken plus timeout_s and the grace, but before its exp plus
+// them, is still waited for: it may have waited for an order taken with it.
+func TestATakenOrderIsWaitedForUntilItsExpPlusTimeoutAndGrace(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.orderLife, f.skew = time.Second, time.Hour })
+	f.device(func(f *fakeHub, id string) {
+		f.setStatus(id, "taken")
+		f.change(id)
+		time.Sleep(time.Second + answerGrace/2) // past taken + timeout_s 0 + grace, before exp + grace
+		f.answer(id, f.node, accepted("late\n", 0))
+		f.change(id)
+	})
+	code, stdout, stderr := runMain("info", testDevice)
+	if code != 0 || stdout != "late\n\n" {
+		t.Fatalf("info exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestAnOrderWhoseLifeIsNotOneTheCLIWaitsForIsNotWaitedFor(t *testing.T) {
+	for _, life := range []time.Duration{0, -time.Second, 2 * time.Hour} {
+		f := newFakeHub(t)
+		f.loggedIn(t)
+		f.with(func() { f.orderLife = life })
+		code, _, stderr := runMain("info", testDevice)
+		if code != 1 || !strings.Contains(stderr, "from issued_at to exp, not more than 0 and at most 1 hour") {
+			t.Errorf("an order living %s: info exit %d, stderr %q", life, code, stderr)
+		}
+	}
+}
+
 func TestATakenOrderWithoutAnAnswerEnds(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)

@@ -52,6 +52,7 @@ type fakeHub struct {
 	me        string                      // GET /me's reply
 	orders    map[string]*fakeOrder       // by order id
 	orderLife time.Duration               // exp - issued_at
+	skew      time.Duration               // the hub's clock minus the local one
 	onOrder   func(f *fakeHub, id string) // the device, after the order is in its table and before /order answers
 	subscribe bool                        // Realtime says "Subscribed to PostgreSQL" after the join reply
 	sockets   []*websocket.Conn
@@ -271,7 +272,7 @@ func (f *fakeHub) function(w http.ResponseWriter, route string, body map[string]
 		args, _ := json.Marshal(body["args"])
 		var argsMap map[string]json.RawMessage
 		_ = json.Unmarshal(args, &argsMap)
-		now := float64(time.Now().UnixMilli()) / 1000
+		now := float64(time.Now().Add(f.skew).UnixMilli()) / 1000
 		sub := "alice"
 		if agent := text(body, "agent"); agent != "" {
 			sub += "/" + agent

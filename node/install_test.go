@@ -75,6 +75,22 @@ func TestJoinWithoutAServiceWritesTheConfigAndTheLoginAndKeepsTheNodeKey(t *test
 	}
 }
 
+// Join --no-service writes only into its directory: whoever runs the tests, root or not, joins.
+func TestJoinWithoutAServiceNeedsNoRoot(t *testing.T) {
+	h := newFakeHub(t)
+	h.joinReply = func(string) (int, string) {
+		return 200, `{"name":"box","email":"device-box-0123abcd@devices.invalid","password":"pw-box"}`
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	opts := JoinOptions{Dir: dir, NoService: true, HealthAddr: "127.0.0.1:7702"}
+	if err := Join(strings.NewReader(invite(t, h.url)+"\n"), func(string) {}, opts); err != nil {
+		t.Fatalf("join --no-service as uid %d: %v", os.Geteuid(), err)
+	}
+	if _, err := open(dir); err != nil {
+		t.Fatalf("run cannot open what join wrote: %v", err)
+	}
+}
+
 func TestARefusedJoinWritesNothing(t *testing.T) {
 	h := newFakeHub(t)
 	h.joinReply = func(string) (int, string) { return 401, `{"error":"the invite's token is unknown, used or expired"}` }

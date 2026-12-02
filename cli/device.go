@@ -5,15 +5,58 @@ import (
 	"flag"
 	"io"
 	"os"
+	"time"
 
 	"github.com/litvak-daniil/agent-device-access/node"
 )
 
+// The flag sets of the device's commands; the usage names exactly their flags (dispatch_test.go checks it).
+
+func deviceFlags(name string) *flag.FlagSet {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	return flags
+}
+
+func dirFlags(name string) (*flag.FlagSet, *string) {
+	flags := deviceFlags(name)
+	return flags, flags.String("dir", node.DefaultDir, "")
+}
+
+func joinFlags() (*flag.FlagSet, *node.JoinOptions) {
+	flags := deviceFlags("join")
+	opts := &node.JoinOptions{}
+	flags.StringVar(&opts.Dir, "dir", node.DefaultDir, "")
+	flags.BoolVar(&opts.NoService, "no-service", false, "")
+	flags.StringVar(&opts.HealthAddr, "health-addr", node.DefaultHealthAddr, "")
+	return flags, opts
+}
+
+func uninstallFlags() (*flag.FlagSet, *bool) {
+	flags := deviceFlags("uninstall")
+	return flags, flags.Bool("purge", false, "")
+}
+
+type upgradeOptions struct {
+	binary   string
+	rollback bool
+	wait     time.Duration
+	detach   bool
+}
+
+func upgradeFlags() (*flag.FlagSet, *upgradeOptions) {
+	flags := deviceFlags("upgrade")
+	opts := &upgradeOptions{}
+	flags.StringVar(&opts.binary, "binary", "", "")
+	flags.BoolVar(&opts.rollback, "rollback", false, "")
+	flags.DurationVar(&opts.wait, "wait", node.DefaultUpgradeWait, "")
+	flags.BoolVar(&opts.detach, "detach", false, "")
+	return flags, opts
+}
+
 // run [--dir D]: the node itself, what the service starts.
 func runNode(_ *env, args []string) error {
-	flags := flag.NewFlagSet("run", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	dir := flags.String("dir", node.DefaultDir, "")
+	flags, dir := dirFlags("run")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
@@ -27,26 +70,19 @@ func runJoin(e *env, args []string) error {
 	if len(args) == 0 || args[0] != "-" {
 		return errUsage
 	}
-	flags := flag.NewFlagSet("join", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	var opts node.JoinOptions
-	flags.StringVar(&opts.Dir, "dir", node.DefaultDir, "")
-	flags.BoolVar(&opts.NoService, "no-service", false, "")
-	flags.StringVar(&opts.HealthAddr, "health-addr", node.DefaultHealthAddr, "")
+	flags, opts := joinFlags()
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
 	if stdinIsTerminal() {
 		return errors.New("join - reads the invite from stdin: paste the line device-access add printed, which pipes it in")
 	}
-	return node.Join(os.Stdin, e.out.print, opts)
+	return node.Join(os.Stdin, e.out.print, *opts)
 }
 
 // check [--dir D]
 func runCheck(e *env, args []string) error {
-	flags := flag.NewFlagSet("check", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	dir := flags.String("dir", node.DefaultDir, "")
+	flags, dir := dirFlags("check")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
@@ -55,29 +91,24 @@ func runCheck(e *env, args []string) error {
 
 // uninstall [--purge]
 func runUninstall(e *env, args []string) error {
-	purge := len(args) == 1 && args[0] == "--purge"
-	if len(args) > 1 || (len(args) == 1 && !purge) {
+	flags, purge := uninstallFlags()
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
-	return node.Uninstall(purge, e.out.print)
+	return node.Uninstall(*purge, e.out.print)
 }
 
 // Exit 0: the new install runs; 1: it rolled back or failed before any change; 2: the old install did not come back.
 func runUpgrade(e *env, args []string) error {
-	flags := flag.NewFlagSet("upgrade", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	binary := flags.String("binary", "", "")
-	rollback := flags.Bool("rollback", false, "")
-	wait := flags.Duration("wait", node.DefaultUpgradeWait, "")
-	detach := flags.Bool("detach", false, "")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || (*binary != "") == *rollback || *wait <= 0 {
+	flags, opts := upgradeFlags()
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || (opts.binary != "") == opts.rollback || opts.wait <= 0 {
 		return errUsage
 	}
 	var err error
-	if *rollback {
-		err = node.Rollback(*wait, *detach)
+	if opts.rollback {
+		err = node.Rollback(opts.wait, opts.detach)
 	} else {
-		err = node.Upgrade(*binary, *wait, *detach)
+		err = node.Upgrade(opts.binary, opts.wait, opts.detach)
 	}
 	if errors.Is(err, node.ErrRollbackFailed) {
 		e.out.say("device-access: %v", err)

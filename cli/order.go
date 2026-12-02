@@ -27,8 +27,15 @@ type placed struct {
 	LastSeen float64 `json:"last_seen"`
 }
 
+// maxOrderLife bounds exp - issued_at of a signed order (CONTRACT.md: 300 s), so that a hub's slip cannot make the CLI
+// wait for days.
+const maxOrderLife = time.Hour
+
 // orderWait follows one order from its row in hub_orders to its answer. Its socket's frames are only doorbells: it
 // acts on the row it then reads.
+//
+// Its deadlines are on the local clock and do not depend on it agreeing with the hub's: exp is the moment /order
+// answered plus the order's life, exp - issued_at of the signed order, both of the hub's clock.
 type orderWait struct {
 	e           *env
 	c           *hub.Client
@@ -38,6 +45,8 @@ type orderWait struct {
 	device      string
 	timeout     time.Duration
 	placed      placed
+	placedAt    time.Time // when /order answered, on the local clock
+	exp         time.Time // the order's exp on the local clock; zero until the first read of its row
 	status      string
 	reconnected bool
 }
@@ -59,7 +68,7 @@ func (e *env) order(device, kind string, args map[string]any, agent string, time
 		body["agent"] = agent
 	}
 	err = c.Function(ctx, s.AccessToken, http.MethodPost, "/order", body, &w.placed)
-	placedAt := time.Now()
+	w.placedAt = time.Now()
 	if err != nil {
 		cancel()
 	}
@@ -78,12 +87,16 @@ func (e *env) order(device, kind string, args map[string]any, agent string, time
 	if _, err := wire.PublicKey(w.placed.HostKey); err != nil {
 		return wire.Answer{}, fmt.Errorf("the hub's reply to /order names the node key %q of %s: %w", w.placed.HostKey, device, err)
 	}
+	// The first read gives the order's life, so the deadlines; reconnect reads too.
 	if listenErr != nil {
-		if err := w.reconnect(listenErr); err != nil {
-			return wire.Answer{}, err
-		}
+		err = w.reconnect(listenErr)
+	} else {
+		err = w.read()
 	}
-	return w.wait(placedAt)
+	if err != nil {
+		return wire.Answer{}, err
+	}
+	return w.wait()
 }
 
 func (w *orderWait) listen() error {
@@ -94,10 +107,10 @@ func (w *orderWait) listen() error {
 }
 
 // wait reads the row after "Subscribed to PostgreSQL" and on every frame about the order, rings while the order stays
-// new, and reads it once more before it gives up.
-func (w *orderWait) wait(placedAt time.Time) (wire.Answer, error) {
-	exp := time.Unix(0, int64(w.placed.Exp*1e9))
-	ringAt, rung := placedAt.Add(ringAfter), false
+// new, and reads it once more before it gives up. A taken order may wait for the orders taken with it (one runs at a
+// time), but each starts before its exp or is refused at once: its answer is due by exp + timeout_s + answerGrace.
+func (w *orderWait) wait() (wire.Answer, error) {
+	ringAt, rung := w.placedAt.Add(ringAfter), false
 	for {
 		switch w.status {
 		case "answered":
@@ -105,9 +118,9 @@ func (w *orderWait) wait(placedAt time.Time) (wire.Answer, error) {
 		case "expired":
 			return wire.Answer{}, fmt.Errorf("expired: %s did not take the order in time", w.device)
 		}
-		end := exp
+		end := w.exp
 		if w.status == "taken" {
-			end = exp.Add(w.timeout + answerGrace)
+			end = w.exp.Add(w.timeout + answerGrace)
 		}
 		refreshAt := time.Unix(w.s.ExpiresAt, 0).Add(-refreshBefore)
 		now := time.Now()
@@ -214,7 +227,7 @@ func (w *orderWait) ring(say bool) error {
 	}
 	if say {
 		w.e.out.say("%s has not taken the order yet (last seen %s); waiting until %s", w.device, seenText(w.placed.LastSeen),
-			time.Unix(int64(w.placed.Exp), 0).UTC().Format("15:04:05 UTC"))
+			w.exp.UTC().Format("15:04:05 UTC"))
 	}
 	return nil
 }
@@ -232,8 +245,17 @@ func (w *orderWait) read() error {
 		return fmt.Errorf("the hub shows no order %s any more: the device or your login was removed meanwhile", w.placed.OrderID)
 	}
 	var order wire.Order
-	if wire.Peek(rows[0].Signed, &order) != nil || order.OrderID != w.placed.OrderID || order.Host != w.device || order.HostKey != w.placed.HostKey {
-		return fmt.Errorf("the hub's order %s does not name %s and the node key its reply to /order named", w.placed.OrderID, w.device)
+	if wire.Peek(rows[0].Signed, &order) != nil || order.OrderID != w.placed.OrderID || order.Host != w.device ||
+		order.HostKey != w.placed.HostKey || order.Exp != w.placed.Exp {
+		return fmt.Errorf("the hub's order %s does not name %s, the node key and the exp its reply to /order named", w.placed.OrderID, w.device)
+	}
+	if w.exp.IsZero() {
+		lifeS := order.Exp - order.IssuedAt
+		if !(lifeS > 0 && lifeS <= maxOrderLife.Seconds()) {
+			return fmt.Errorf("the hub's order %s lives %v s from issued_at to exp, not more than 0 and at most %s", w.placed.OrderID,
+				lifeS, durationText(maxOrderLife))
+		}
+		w.exp = w.placedAt.Add(time.Duration(lifeS * float64(time.Second)))
 	}
 	w.status = rows[0].Status
 	return nil
