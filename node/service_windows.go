@@ -35,23 +35,27 @@ const (
 	privateDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 )
 
-func serviceArgs() []string { return []string{"run", "--env-file", installed.envFile} }
+func serviceArgs(dir string) []string { return []string{"run", "--dir", dir} }
 
 // Quoted as mgr.CreateService quotes it.
-func serviceCommandLine() string {
+func serviceCommandLine(dir string) string {
 	parts := []string{syscall.EscapeArg(installed.binary)}
-	for _, arg := range serviceArgs() {
+	for _, arg := range serviceArgs(dir) {
 		parts = append(parts, syscall.EscapeArg(arg))
 	}
 	return strings.Join(parts, " ")
 }
 
 func requireAdmin() error {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return errors.New("this must run as Administrator: run it in PowerShell opened with Run as administrator")
+	}
+	return nil
+}
+
+func requireServiceManager() error {
 	if !filepath.IsAbs(installed.binary) || !filepath.IsAbs(installed.stateDir) {
 		return fmt.Errorf("%%ProgramData%% and %%ProgramFiles%% must name directories, but the install would go to %s and %s", installed.stateDir, installed.binary)
-	}
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return errors.New("install must run as Administrator: run it in PowerShell opened with Run as administrator")
 	}
 	return nil
 }
@@ -59,7 +63,7 @@ func requireAdmin() error {
 func replaceBinary(staged, target string) error { return replaceMovingAside(staged, target) }
 
 // A crash restart between our stop and start runs the new binary too, so "already running" is no failure.
-func startService() error {
+func startService(dir string) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("connect to the service manager: %w", err)
@@ -67,11 +71,11 @@ func startService() error {
 	defer m.Disconnect()
 	config := mgr.Config{
 		ServiceType: windows.SERVICE_WIN32_OWN_PROCESS, StartType: mgr.StartAutomatic, ErrorControl: mgr.ErrorNormal,
-		BinaryPathName: serviceCommandLine(), DisplayName: serviceDisplayName, Description: serviceDescription,
+		BinaryPathName: serviceCommandLine(dir), DisplayName: serviceDisplayName, Description: serviceDescription,
 	}
 	s, err := m.OpenService(serviceName)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		s, err = m.CreateService(serviceName, installed.binary, config, serviceArgs()...)
+		s, err = m.CreateService(serviceName, installed.binary, config, serviceArgs(dir)...)
 	}
 	if err != nil {
 		return fmt.Errorf("create the service %s: %w", serviceName, err)
@@ -251,8 +255,8 @@ func stopAndWait(s *mgr.Service) error {
 	return nil
 }
 
-// As a service, the log and stderr, where a panic goes, are appended to logFile: a service has no console.
-func runService(node func()) {
+// As a service, the log and stderr, where a panic goes, are appended to <dir>\node.log: a service has no console.
+func runService(dir string, node func()) {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		log.Fatalf("cannot tell whether the service manager started this process: %v", err)
@@ -261,7 +265,7 @@ func runService(node func()) {
 		node()
 		return
 	}
-	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := os.OpenFile(filepath.Join(dir, logName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		// Nowhere to say it: the service manager records the unexpected end in the System event log.
 		os.Exit(1)

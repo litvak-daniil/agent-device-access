@@ -14,7 +14,7 @@ import (
 
 func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 	path := filepath.Join(t.TempDir(), serviceName+".plist")
-	if err := os.WriteFile(path, []byte(plistText), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(plistText("/var/db/device-access")), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("plutil", "-lint", path).CombinedOutput(); err != nil {
@@ -36,7 +36,7 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 	if err := json.Unmarshal(out, &job); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"/usr/local/bin/device-access", "run", "--env-file", "/etc/device-access/node.env"}
+	args := []string{"/usr/local/bin/device-access", "run", "--dir", "/var/db/device-access"}
 	if job.Label != "device-access-node" || !slices.Equal(job.ProgramArguments, args) || !job.RunAtLoad || !job.KeepAlive || job.UserName != nil {
 		t.Fatalf("the job %+v", job)
 	}
@@ -49,18 +49,14 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 }
 
 func TestTheMacOSPaths(t *testing.T) {
-	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
-		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/db/device-access" {
+	if installed.binary != "/usr/local/bin/device-access" || installed.stateDir != "/var/db/device-access" {
 		t.Fatalf("installed %+v", installed)
-	}
-	if !strings.Contains(envText(testInvite()), "\nNODE_STATE_DIR=/var/db/device-access\n") {
-		t.Fatalf("node.env %q", envText(testInvite()))
 	}
 	purged := []string{"/var/db/device-access", "/var/log/device-access.log", "/var/db/device-access.prev", "/var/db/device-access.swap", "/var/db/device-access.upgrade"}
 	if !slices.Equal(installed.purged, purged) {
 		t.Fatalf("--purge removes %v", installed.purged)
 	}
-	owned := []string{"/usr/local/bin/device-access", "/Library/LaunchDaemons/device-access-node.plist", "/etc/device-access", "/var/db/device-access"}
+	owned := []string{"/usr/local/bin/device-access", "/Library/LaunchDaemons/device-access-node.plist", "/var/db/device-access"}
 	if !slices.Equal(installed.owned, owned) {
 		t.Fatalf("an upgrade snapshots %v", installed.owned)
 	}
@@ -74,7 +70,7 @@ func TestInstallSaysToPutSudoInFront(t *testing.T) {
 		}
 		return
 	}
-	if err == nil || err.Error() != "install must run as root: put sudo in front" {
+	if err == nil || err.Error() != "this must run as root: put sudo in front" {
 		t.Fatalf("error %v", err)
 	}
 }

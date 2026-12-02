@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const sixtyKiBCommand = "head -c 61440 /dev/zero | tr '\\000' a"
-
 func TestExecReturnsCombinedOutputAndExitCode(t *testing.T) {
 	r := newRig(t)
 	answer := r.exec("x1", map[string]any{"cmd": "echo out; echo err >&2; pwd; exit 3"})

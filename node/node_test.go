@@ -1,556 +1,307 @@
 package node
 
 import (
-	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/clock"
-
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-const testNow = 1_800_000_000.0
-
-// Answers half a second into their Date second make the corrected time testNow exactly.
-func fixedClock() *clock.Clock {
-	monotonic := 500 * time.Millisecond
-	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }, Monotonic: func() time.Duration { return monotonic }}
-	for _, source := range []string{"g1", "g2"} {
-		clk.Observe(source, time.Unix(testNow, 0).UTC().Format(http.TimeFormat))
+func seed(start byte) ed25519.PrivateKey {
+	raw := make([]byte, ed25519.SeedSize)
+	for i := range raw {
+		raw[i] = start + byte(i)
 	}
-	monotonic = 0
-	return clk
+	return ed25519.NewKeyFromSeed(raw)
 }
 
-type party struct {
-	pub  ed25519.PublicKey
-	priv ed25519.PrivateKey
-}
+var (
+	ownerPriv = seed(0)
+	nodePriv  = seed(32)
+)
 
-func newParty(t *testing.T) party {
-	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return party{pub, priv}
-}
-
-type rig struct {
-	t       *testing.T
-	owner   party
-	sender  party
-	nodeKey party
-	reply   *ecdh.PrivateKey
-	dir     string
-	node    *Node
-}
-
-func newRig(t *testing.T) *rig {
-	reply, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &rig{t: t, owner: newParty(t), sender: newParty(t), nodeKey: newParty(t), reply: reply, dir: t.TempDir()}
-	r.restart()
-	return r
-}
-
-func (r *rig) restart() {
-	cfg := Config{Name: "box", OwnerKey: r.owner.pub, AllowedKinds: map[string]bool{"echo": true, "sleep": true, "info": true, "exec": true}}
-	store, err := openStore(r.dir)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	node, err := newNode(cfg, r.nodeKey.priv, store, fixedClock())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.node = node
-}
-
-func (r *rig) sign(key ed25519.PrivateKey, payload map[string]any) string {
-	blob, err := wire.Sign(key, payload)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return blob
-}
-
-func (r *rig) token(overrides map[string]any) string {
-	payload := map[string]any{"v": 3, "typ": "token", "sub": "claude", "sender_key": wire.B64(r.sender.pub),
-		"hosts": r.hosts("box"), "kinds": []string{"echo", "sleep", "info", "exec"}, "exp": testNow + 3600, "jti": testID("j1")}
-	for key, value := range overrides {
-		payload[key] = value
-	}
-	return r.sign(r.owner.priv, payload)
-}
-
-func orderMessage(token, order string) wire.OrderMessage {
-	return wire.OrderMessage{Token: token, Order: order}
-}
-
-func testID(label string) string {
-	sum := sha256.Sum256([]byte(label))
+func testID(name string) string {
+	sum := sha256.Sum256([]byte(name))
 	return hex.EncodeToString(sum[:16])
 }
 
-func (r *rig) hosts(names ...string) []map[string]string {
-	entries := []map[string]string{}
-	for _, name := range names {
-		entries = append(entries, map[string]string{"name": name, "key": wire.B64(r.nodeKey.pub)})
-	}
-	return entries
+// rig is a node in a temporary directory; open has not run until the rig's node is used.
+type rig struct {
+	t    *testing.T
+	dir  string
+	node *Node
 }
 
-func (r *rig) order(label string, overrides map[string]any) string {
-	payload := map[string]any{"v": 3, "typ": "order", "order_id": testID(label), "host": "box", "kind": "echo",
-		"args": map[string]any{"text": "hi"}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())}
-	for key, value := range overrides {
-		payload[key] = value
+// writeNodeFiles lays out what join writes, for the hub at hubURL.
+func writeNodeFiles(t *testing.T, dir, hubURL string, session login) {
+	t.Helper()
+	mkdir(t, dir, 0o700)
+	cfg := Config{Name: "box", OwnerKey: wire.B64(ownerPriv.Public().(ed25519.PublicKey)), Hub: hubURL, HubKey: testHubKey,
+		Kinds: []string{"echo", "sleep", "info", "exec"}, HealthAddr: DefaultHealthAddr}
+	for name, value := range map[string]any{configFile: cfg, loginFile: session} {
+		if err := writeJSONFile(filepath.Join(dir, name), value); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return r.sign(r.sender.priv, payload)
+	write(t, filepath.Join(dir, nodeKeyFile), wire.B64(nodePriv.Seed()), 0o600)
 }
 
-func (r *rig) handle(msg wire.OrderMessage) wire.Answer {
-	handled, err := r.node.Handle(msg, "direct")
+var joinedLogin = login{Email: "device-box-0123abcd@devices.invalid", Password: "pw-box"}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
+	writeNodeFiles(t, r.dir, "http://127.0.0.1:9", joinedLogin)
+	r.open()
+	return r
+}
+
+// open opens the node as a start does, and gives it the time of a take.
+func (r *rig) open() {
+	r.t.Helper()
+	n, err := open(r.dir)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	var answer wire.Answer
-	if err := wire.Open(r.node.pub, handled.answer, &answer); err != nil {
-		r.t.Fatalf("answer is not signed by the node: %v", err)
+	now := time.Now()
+	n.clock.observe(now, now, unixSeconds(now))
+	r.node = n
+}
+
+// order is an order for this node, signed by the owner, changed by change.
+func order(name string, change func(o *wire.Order)) wire.Order {
+	now := unixSeconds(time.Now())
+	o := wire.Order{V: wire.Version, Typ: "order", OrderID: testID(name), Sub: "alice", Host: "box",
+		HostKey: wire.B64(nodePriv.Public().(ed25519.PublicKey)), Kind: "echo", Args: map[string]json.RawMessage{"text": json.RawMessage(`"hi"`)},
+		IssuedAt: now, Exp: now + 300}
+	if change != nil {
+		change(&o)
+	}
+	return o
+}
+
+func signed(t *testing.T, priv ed25519.PrivateKey, payload any) takenOrder {
+	t.Helper()
+	blob, err := wire.Sign(priv, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head struct {
+		OrderID string `json:"order_id"`
+	}
+	_ = wire.Peek(blob, &head)
+	return takenOrder{OrderID: head.OrderID, Signed: blob}
+}
+
+// signedRaw signs payload as it is written, for what json.Marshal would not write.
+func signedRaw(priv ed25519.PrivateKey, payload string) takenOrder {
+	p := wire.B64([]byte(payload))
+	return takenOrder{OrderID: testID("the row"), Signed: p + "." + wire.B64(ed25519.Sign(priv, []byte(p)))}
+}
+
+func openAnswer(t *testing.T, blob string) wire.Answer {
+	t.Helper()
+	answer, err := wire.OpenAnswer(nodePriv.Public().(ed25519.PublicKey), blob)
+	if err != nil {
+		t.Fatalf("the answer %q does not open with the node key: %v", blob, err)
 	}
 	return answer
 }
 
-func TestBlobRoundTrip(t *testing.T) {
-	key := newParty(t)
-	blob, err := wire.Sign(key.priv, map[string]any{"hello": "world"})
+func (r *rig) answer(row takenOrder) wire.Answer {
+	r.t.Helper()
+	blob, err := r.node.process(row)
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
-	var out map[string]string
-	if err := wire.Open(key.pub, blob, &out); err != nil || out["hello"] != "world" {
-		t.Fatalf("round trip failed: %v %v", err, out)
-	}
-	if strings.ContainsAny(blob, "=+/") {
-		t.Fatalf("blob is not base64url without padding: %s", blob)
-	}
+	return openAnswer(r.t, blob)
 }
 
-func TestBlobWithChangedPayloadFails(t *testing.T) {
-	key := newParty(t)
-	blob, _ := wire.Sign(key.priv, map[string]any{"amount": 1})
-	other, _ := wire.Sign(key.priv, map[string]any{"amount": 2})
-	forged := strings.SplitN(other, ".", 2)[0] + "." + strings.SplitN(blob, ".", 2)[1]
-	var out map[string]any
-	if wire.Open(key.pub, forged, &out) == nil {
-		t.Fatal("a blob with a swapped payload part was accepted")
+func (r *rig) exec(name string, args map[string]any) wire.Answer {
+	r.t.Helper()
+	raw := map[string]json.RawMessage{}
+	for key, value := range args {
+		raw[key], _ = json.Marshal(value)
 	}
-	if wire.Open(newParty(t).pub, blob, &out) == nil {
-		t.Fatal("a blob was accepted under another key")
-	}
+	return r.answer(signed(r.t, ownerPriv, order(name, func(o *wire.Order) { o.Kind, o.Args = "exec", raw })))
 }
 
-func TestOrderChecks(t *testing.T) {
+func TestEachCheckRefusesWithItsReason(t *testing.T) {
 	r := newRig(t)
-	stranger := newParty(t)
-	otherOwnerToken := r.sign(stranger.priv, map[string]any{"v": 3, "typ": "token", "sub": "x", "sender_key": wire.B64(r.sender.pub),
-		"hosts": r.hosts("box"), "kinds": []string{"echo"}, "exp": testNow + 60, "jti": testID("j9")})
-	anotherDevice := []map[string]string{{"name": "box", "key": wire.B64(stranger.pub)}}
-
-	cases := []struct {
-		name       string
-		msg        wire.OrderMessage
-		wantReason string
-		wantSender any
-	}{
-		{"ok", orderMessage(r.token(nil), r.order("a1", nil)), "", "claude"},
-		{"bad token signature", orderMessage(otherOwnerToken, r.order("a2", nil)), "bad token signature", nil},
-		{"token expired", orderMessage(r.token(map[string]any{"exp": testNow}), r.order("a3", nil)), "token expired", "claude"},
-		{"a token of contract v2", orderMessage(r.token(map[string]any{"v": 1}), r.order("a0", nil)), "bad token signature", nil},
-		{"bad order signature", orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("a4"), "host": "box", "kind": "echo", "args": map[string]any{"text": "x"}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})), "bad order signature", "claude"},
-		{"wrong host", orderMessage(r.token(nil), r.order("a5", map[string]any{"host": "other"})), "wrong host", "claude"},
-		{"host not in token", orderMessage(r.token(map[string]any{"hosts": r.hosts("other")}), r.order("a6", nil)), "host not in token", "claude"},
-		{"the token names this name with another device key", orderMessage(r.token(map[string]any{"hosts": anotherDevice}), r.order("a61", nil)), "host not in token", "claude"},
-		{"kind not in token", orderMessage(r.token(map[string]any{"kinds": []string{"sleep"}}), r.order("a7", nil)), "kind not in token", "claude"},
-		{"kind not allowed on this host", orderMessage(r.token(map[string]any{"kinds": []string{"rm"}}), r.order("a8", map[string]any{"kind": "rm"})), "kind not allowed on this host", "claude"},
-		{"order too old", orderMessage(r.token(nil), r.order("a9", map[string]any{"issued_at": testNow - 601})), "order too old", "claude"},
-		{"order from the future", orderMessage(r.token(nil), r.order("b1", map[string]any{"issued_at": testNow + 61})), "order from the future", "claude"},
-		{"token expired beats bad order signature", orderMessage(r.token(map[string]any{"exp": testNow - 1}), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("b2"), "host": "box", "kind": "echo", "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})), "token expired", "claude"},
-		{"wrong host beats kind not in token", orderMessage(r.token(map[string]any{"kinds": []string{}}), r.order("b3", map[string]any{"host": "other"})), "wrong host", "claude"},
+	id := testID("o")
+	raw := func(change ...string) takenOrder {
+		payload := `{"v":4,"typ":"order","order_id":"` + id + `","sub":"alice","host":"box","host_key":"k","kind":"echo",` +
+			`"args":{},"issued_at":1,"exp":2}`
+		for i := 0; i < len(change); i += 2 {
+			payload = strings.Replace(payload, change[i], change[i+1], 1)
+		}
+		return signedRaw(ownerPriv, payload)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			answer := r.handle(c.msg)
-			if answer.Reason != c.wantReason {
-				t.Fatalf("reason %q, want %q", answer.Reason, c.wantReason)
+	good := func(change func(o *wire.Order)) takenOrder { return signed(t, ownerPriv, order("o", change)) }
+	args := func(kind string, args string) func(o *wire.Order) {
+		return func(o *wire.Order) {
+			o.Kind, o.Args = kind, map[string]json.RawMessage{}
+			_ = json.Unmarshal([]byte(args), &o.Args)
+		}
+	}
+	for name, c := range map[string]struct {
+		row             takenOrder
+		reason, orderID string
+		sender          bool
+	}{
+		"0: not JSON":            {raw(`{"v"`, `not json`), "bad order", "", false},
+		"0: an array":            {signedRaw(ownerPriv, `[{"order_id":"`+id+`"}]`), "bad order", "", false},
+		"0: a key twice":         {raw(`"exp":2`, `"exp":2,"order_id":"`+testID("other")+`"`), "bad order", "", false},
+		"0: a key twice by case": {raw(`"exp":2`, `"exp":2,"Order_ID":"`+testID("other")+`"`), "bad order", "", false},
+		"0: an id not hex":       {raw(id, strings.ToUpper(id)), "bad order", "", false},
+		"0: a kind of 65 bytes":  {raw(`"echo"`, `"`+strings.Repeat("k", 65)+`"`), "bad order", id, false},
+		"1: another key":         {signed(t, seed(64), order("o", nil)), "bad order signature", id, false},
+		"1: v 3":                 {good(func(o *wire.Order) { o.V = 3 }), "bad order signature", id, false},
+		"1: an answer":           {good(func(o *wire.Order) { o.Typ = "answer" }), "bad order signature", id, false},
+		"1: issued_at a string":  {raw(`"issued_at":1`, `"issued_at":"1"`), "bad order signature", id, false},
+		"2: another host":        {good(func(o *wire.Order) { o.Host = "other" }), "wrong host", id, true},
+		"2: another node key":    {good(func(o *wire.Order) { o.HostKey = wire.B64(make([]byte, 32)) }), "wrong host", id, true},
+		"3: expired":             {good(func(o *wire.Order) { o.Exp = unixSeconds(time.Now()) - 1 }), "order expired", id, true},
+		"3: from the future":     {good(func(o *wire.Order) { o.IssuedAt += 120; o.Exp += 120 }), "order from the future", id, true},
+		"4: a kind of another":   {good(func(o *wire.Order) { o.Kind = "reboot" }), "kind not allowed on this host", id, true},
+		"6: echo without text":   {good(args("echo", `{"x":1}`)), "bad args", id, true},
+		"6: echo with text null": {good(args("echo", `{"text":null}`)), "bad args", id, true},
+		"6: sleep over an hour":  {good(args("sleep", `{"seconds":3601}`)), "bad args", id, true},
+		"6: exec without cmd":    {good(args("exec", `{}`)), "bad args", id, true},
+		"6: exec timeout 601":    {good(args("exec", `{"cmd":"true","timeout_s":601}`)), "bad args", id, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r.node.answers = map[string]answerRecord{} // each case uses the id o
+			answer := r.answer(c.row)
+			if answer.Decision != "refused" || answer.Reason != c.reason || answer.OrderID != c.orderID || answer.Host != "box" ||
+				(answer.Sender != nil) != c.sender || answer.ExitCode != nil || answer.Output != "" {
+				t.Fatalf("answer %+v, want refused %q for the order id %q, a sender: %v", answer, c.reason, c.orderID, c.sender)
 			}
-			wantDecision := "refused"
-			if c.wantReason == "" {
-				wantDecision = "accepted"
-			}
-			if answer.Decision != wantDecision {
-				t.Fatalf("decision %q, want %q", answer.Decision, wantDecision)
-			}
-			switch want := c.wantSender.(type) {
-			case nil:
-				if answer.Sender != nil {
-					t.Fatalf("sender %q, want null", *answer.Sender)
-				}
-			case string:
-				if answer.Sender == nil || *answer.Sender != want {
-					t.Fatalf("sender %v, want %q", answer.Sender, want)
-				}
+			if c.sender && *answer.Sender != "alice" {
+				t.Fatalf("the sender %q", *answer.Sender)
 			}
 		})
 	}
 }
 
-func TestRevokedTokenIsRefused(t *testing.T) {
+func TestAKindTheDeviceDoesNotAllowIsRefused(t *testing.T) {
 	r := newRig(t)
-	if taken, err := r.node.revocations.Offer(r.ownerRecord(10, 5, testID("j1"))); !taken || err != nil {
-		t.Fatalf("an owner record was not taken: %v", err)
-	}
-	if taken, _ := r.node.revocations.Offer(r.ownerRecord(9, 6)); taken {
-		t.Fatal("a record with a lower timestamp replaced the newer one")
-	}
-	if taken, _ := r.node.revocations.Offer(r.ownerRecord(10, 6)); taken {
-		t.Fatal("a record with the same timestamp replaced the one held")
-	}
-	if taken, _ := r.node.revocations.Offer(signedRecord(t, newParty(t).priv, r.owner.pub, 99, ownerEntries(7))); taken {
-		t.Fatal("a record not signed by the owner was taken")
-	}
-	answer := r.handle(orderMessage(r.token(nil), r.order("c1", nil)))
-	if answer.Reason != "token revoked" {
-		t.Fatalf("reason %q, want token revoked", answer.Reason)
+	r.node.cfg.Kinds = []string{"info"}
+	if answer := r.answer(signed(t, ownerPriv, order("o", nil))); answer.Reason != "kind not allowed on this host" {
+		t.Fatalf("an echo on a device that allows info: %+v", answer)
 	}
 }
 
-func TestDuplicateOrderIsNotExecutedTwice(t *testing.T) {
+func TestEchoSleepAndInfoRun(t *testing.T) {
 	r := newRig(t)
-	msg := orderMessage(r.token(nil), r.order("d1", map[string]any{"args": map[string]any{"text": "once"}}))
-	first := r.handle(msg)
-	second := r.handle(msg)
-	if r.node.runs != 1 {
-		t.Fatalf("order executed %d times, want 1", r.node.runs)
+	if answer := r.answer(signed(t, ownerPriv, order("echo", nil))); answer.Decision != "accepted" || answer.Output != "hi" ||
+		answer.Sender == nil || *answer.Sender != "alice" || answer.OrderID != testID("echo") || answer.ExitCode != nil {
+		t.Fatalf("echo: %+v", answer)
 	}
-	firstJSON, _ := json.Marshal(first)
-	secondJSON, _ := json.Marshal(second)
-	if string(firstJSON) != string(secondJSON) || first.Output != "once" {
-		t.Fatalf("repeat got a different answer: %+v vs %+v", first, second)
+	sleep := signed(t, ownerPriv, order("sleep", func(o *wire.Order) {
+		o.Kind, o.Args = "sleep", map[string]json.RawMessage{"seconds": json.RawMessage(`0.05`)}
+	}))
+	if answer := r.answer(sleep); answer.Decision != "accepted" || answer.Output != "slept 0.05s" {
+		t.Fatalf("sleep: %+v", answer)
 	}
-	if got := len(r.node.journalCopy()); got != 1 {
-		t.Fatalf("journal has %d entries, want 1 (repeats are not journaled)", got)
+	info := r.answer(signed(t, ownerPriv, order("info", func(o *wire.Order) { o.Kind = "info" })))
+	var facts map[string]any
+	if err := json.Unmarshal([]byte(info.Output), &facts); err != nil || info.Decision != "accepted" || len(facts) != 10 || facts["node_version"] != Version {
+		t.Fatalf("info: %+v (%v)", info, err)
 	}
 }
 
-func TestSleepPrintsNumberAsReceived(t *testing.T) {
+func TestARepeatIsAnsweredFromTheStoreAndNotRunAgain(t *testing.T) {
 	r := newRig(t)
-	answer := r.handle(orderMessage(r.token(nil), r.order("e1", map[string]any{"kind": "sleep", "args": json.RawMessage(`{"seconds":0}`)})))
-	if answer.Output != "slept 0s" {
-		t.Fatalf("output %q, want %q", answer.Output, "slept 0s")
-	}
-}
-
-func TestJournalHoldsNoSecrets(t *testing.T) {
-	r := newRig(t)
-	token := r.token(nil)
-	r.handle(orderMessage(token, r.order("f1", nil)))
-	raw, _ := json.Marshal(r.node.journalCopy())
-	if strings.Contains(string(raw), strings.SplitN(token, ".", 2)[1]) || strings.Contains(string(raw), wire.B64(r.sender.pub)) {
-		t.Fatal("journal contains token signature or key")
-	}
-}
-
-func TestRestartKeepsFirstAnswer(t *testing.T) {
-	r := newRig(t)
-	message := orderMessage(r.token(nil), r.order("g1", map[string]any{"args": map[string]any{"text": "first"}}))
-	first := r.handle(message)
-	r.restart()
-	if second := r.handle(message); second.Output != "first" || second.Decision != first.Decision {
-		t.Fatalf("after restart the repeat got %+v, want the first answer %+v", second, first)
-	}
-	changed := orderMessage(r.token(nil), r.order("g1", map[string]any{"args": map[string]any{"text": "second"}}))
-	if other := r.handle(changed); other.Reason != "order id already used by another order" || other.Output != "" {
-		t.Fatalf("a changed copy under the id got %+v", other)
-	}
-	if r.node.runs != 0 {
-		t.Fatalf("repeat after restart was executed")
-	}
-	if got := len(r.node.journalCopy()); got != 1 {
-		t.Fatalf("journal has %d entries after restart, want 1 (persisted, repeat not added)", got)
-	}
-}
-
-func TestLeftoverRunningFileGivesInterrupted(t *testing.T) {
-	r := newRig(t)
-	msg := orderMessage(r.token(nil), r.order("h1", map[string]any{"args": map[string]any{"text": "side effect"}}))
-	if err := r.node.store.saveRunning(runningOrder{OrderID: testID("h1"), Message: msg, Path: "nostr"}); err != nil {
+	ran := filepath.Join(t.TempDir(), "ran")
+	row := signed(t, ownerPriv, order("once", func(o *wire.Order) {
+		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"echo ran >> ` + strings.ReplaceAll(ran, `\`, `\\`) + `"`)}
+	}))
+	first, err := r.node.process(row)
+	if err != nil {
 		t.Fatal(err)
 	}
-	r.restart()
-	if r.node.runs != 0 {
-		t.Fatal("the cut order was executed again")
+	if answer := openAnswer(t, first); answer.Decision != "accepted" || answer.ExitCode == nil || *answer.ExitCode != 0 {
+		t.Fatalf("the first run: %+v", answer)
+	}
+	again, err := r.node.process(row)
+	if err != nil || again != first {
+		t.Fatalf("the repeat got %q (%v), not the first answer", again, err)
+	}
+	r.open() // a restart reads answers.jsonl
+	afterRestart, err := r.node.process(row)
+	if err != nil || afterRestart != first {
+		t.Fatalf("the repeat after a restart got %q (%v), not the first answer", afterRestart, err)
+	}
+	if raw, _ := os.ReadFile(ran); strings.Count(string(raw), "ran") != 1 {
+		t.Fatalf("the command ran %d times", strings.Count(string(raw), "ran"))
+	}
+	journal, _ := os.ReadFile(filepath.Join(r.dir, journalFile))
+	if lines := strings.Count(string(journal), `"decision":"accepted"`); lines != 3 {
+		t.Fatalf("the journal has %d lines for the order and its repeats:\n%s", lines, journal)
+	}
+}
+
+func TestAnOrderACrashCutIsAnsweredInterruptedAtTheStart(t *testing.T) {
+	r := newRig(t)
+	row := signed(t, ownerPriv, order("cut", func(o *wire.Order) {
+		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"exit 0"`)}
+	}))
+	if err := r.node.store.saveRunning(row); err != nil {
+		t.Fatal(err)
+	}
+	r.open()
+	if len(r.node.unsent) != 1 || r.node.unsent[0].orderID != row.OrderID {
+		t.Fatalf("unsent %+v", r.node.unsent)
+	}
+	answer := openAnswer(t, r.node.unsent[0].answer)
+	if answer.Decision != "interrupted" || answer.Reason != "node restarted while running" || answer.Sender == nil ||
+		*answer.Sender != "alice" || answer.OrderID != testID("cut") || answer.ExitCode != nil {
+		t.Fatalf("the answer %+v", answer)
 	}
 	if _, err := os.Stat(filepath.Join(r.dir, runningFile)); !os.IsNotExist(err) {
-		t.Fatalf("running.json was not removed: %v", err)
+		t.Fatalf("running.json stays: %v", err)
 	}
-	journal := r.node.journalCopy()
-	if len(journal) != 1 || journal[0].Decision != "interrupted" || journal[0].Reason != "node restarted while running" || journal[0].Sender == nil || *journal[0].Sender != "claude" || journal[0].Path != "nostr" {
-		t.Fatalf("journal %+v", journal)
-	}
-	answer := r.handle(msg)
-	if answer.Decision != "interrupted" || r.node.runs != 0 {
-		t.Fatalf("repeat got %+v, runs %d", answer, r.node.runs)
+	if again := r.answer(row); again.Decision != "interrupted" {
+		t.Fatalf("the cut order was run after the restart: %+v", again)
 	}
 }
 
-func (r *rig) exec(id string, args map[string]any) wire.Answer {
-	return r.handle(orderMessage(r.token(nil), r.order(id, map[string]any{"kind": "exec", "args": args})))
-}
-
-func TestEchoAnswerHasNullExitCode(t *testing.T) {
+func TestOldAnswersAreDroppedAtTheStart(t *testing.T) {
 	r := newRig(t)
-	answer := r.handle(orderMessage(r.token(nil), r.order("k1", nil)))
-	if answer.ExitCode != nil {
-		t.Fatalf("exit_code %d on an echo answer, want null", *answer.ExitCode)
-	}
-}
-
-func TestExecBadArgs(t *testing.T) {
-	r := newRig(t)
-	cases := map[string]map[string]any{
-		"no cmd":            {},
-		"empty cmd":         {"cmd": ""},
-		"cmd not a string":  {"cmd": 5},
-		"timeout zero":      {"cmd": "true", "timeout_s": 0},
-		"timeout above 600": {"cmd": "true", "timeout_s": 601},
-		"timeout a string":  {"cmd": "true", "timeout_s": "60"},
-		"timeout a float":   {"cmd": "true", "timeout_s": 1.5},
-		"timeout null":      {"cmd": "true", "timeout_s": nil},
-	}
-	index := 0
-	for name, args := range cases {
-		index++
-		t.Run(name, func(t *testing.T) {
-			answer := r.exec(fmt.Sprintf("y%d", index), args)
-			if answer.Decision != "refused" || answer.Reason != "bad args" {
-				t.Fatalf("answer %+v, want refused / bad args", answer)
-			}
-		})
-	}
-	if r.node.runs != len(cases) {
-		t.Fatalf("runs %d", r.node.runs)
-	}
-}
-
-func TestExecRefusedWhenTheTokenLacksIt(t *testing.T) {
-	r := newRig(t)
-	answer := r.handle(orderMessage(r.token(map[string]any{"kinds": []string{"info"}}), r.order("z1", map[string]any{"kind": "exec", "args": map[string]any{"cmd": "true"}})))
-	if answer.Reason != "kind not in token" || r.node.runs != 0 {
-		t.Fatalf("answer %+v runs %d", answer, r.node.runs)
-	}
-}
-
-func TestInfoReportsTheFields(t *testing.T) {
-	r := newRig(t)
-	answer := r.handle(orderMessage(r.token(nil), r.order("i1", map[string]any{"kind": "info", "args": map[string]any{}})))
-	var facts map[string]any
-	if err := json.Unmarshal([]byte(answer.Output), &facts); err != nil {
-		t.Fatalf("output is not JSON: %q", answer.Output)
-	}
-	for _, key := range []string{"hostname", "os", "arch", "kernel", "uptime_s", "load1", "mem_total_mb", "mem_available_mb", "root_free_mb", "node_version"} {
-		if _, ok := facts[key]; !ok {
-			t.Fatalf("field %s missing in %v", key, facts)
+	now := unixSeconds(time.Now())
+	lines := []answerRecord{{OrderID: testID("old"), Answer: "a", Exp: now - 3601}, {OrderID: testID("kept"), Answer: "b", Exp: now - 3500}}
+	for _, line := range lines {
+		if err := r.node.store.appendLine(answersFile, line); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(facts) != 10 || facts["os"] != runtime.GOOS || facts["node_version"] != Version || facts["root_free_mb"] == nil {
-		t.Fatalf("facts %v", facts)
+	r.open()
+	if _, kept := r.node.answers[testID("kept")]; !kept || len(r.node.answers) != 1 {
+		t.Fatalf("the answers kept: %+v", r.node.answers)
 	}
-	nullable := map[string]bool{}
-	switch runtime.GOOS {
-	case "darwin":
-		nullable = map[string]bool{"uptime_s": true, "load1": true, "mem_total_mb": true, "mem_available_mb": true}
-	case "windows":
-		nullable = map[string]bool{"load1": true}
-	}
-	for key, value := range facts {
-		if (value == nil) != nullable[key] {
-			t.Fatalf("field %s is %v on %s", key, value, runtime.GOOS)
-		}
+	raw, _ := os.ReadFile(filepath.Join(r.dir, answersFile))
+	if strings.Contains(string(raw), testID("old")) || !strings.Contains(string(raw), testID("kept")) {
+		t.Fatalf("answers.jsonl:\n%s", raw)
 	}
 }
 
-func (r *rig) invite(overrides map[string]any) string {
-	payload := map[string]any{"v": 3, "typ": "invite", "name": "box", "owner_key": wire.B64(r.owner.pub), "invite_seed": wire.B64(newParty(r.t).priv.Seed()),
-		"gateways": []string{"https://gateway.example"}, "relays": []string{"wss://relay.example"}, "kinds": []string{"info", "exec"}, "exp": testNow + 60}
-	for key, value := range overrides {
-		payload[key] = value
-	}
-	return r.sign(r.owner.priv, payload)
-}
-
-func TestInviteChecks(t *testing.T) {
+func TestATornLastLineIsCut(t *testing.T) {
 	r := newRig(t)
-	invite, err := wire.OpenInvite(r.invite(nil))
-	if err != nil || invite.Name != "box" || len(invite.Kinds) != 2 || checkInviteExpiry(invite, time.Unix(testNow, 0)) != nil {
-		t.Fatalf("a valid invite: %+v %v", invite, err)
-	}
-	expired, _ := wire.OpenInvite(r.invite(map[string]any{"exp": testNow}))
-	if err := checkInviteExpiry(expired, time.Unix(testNow, 0)); err == nil || !strings.Contains(err.Error(), "expired at") {
-		t.Fatalf("an expired invite: %v", err)
-	}
-	stranger := newParty(t)
-	signedByStranger := r.sign(stranger.priv, map[string]any{"v": 3, "typ": "invite", "name": "box", "owner_key": wire.B64(r.owner.pub),
-		"invite_seed": wire.B64(stranger.priv.Seed()), "gateways": []string{"https://g"}, "relays": []string{"wss://r"}, "kinds": []string{"info"}, "exp": testNow + 60})
-	cases := map[string]struct {
-		blob string
-		want string
-	}{
-		"cut short":           {r.invite(nil)[:40], "does not parse"},
-		"signed by another":   {signedByStranger, "signature does not check"},
-		"an invite of v2":     {r.invite(map[string]any{"v": 1}), "not an invite of contract v3"},
-		"a token":             {r.invite(map[string]any{"typ": "token"}), "not an invite"},
-		"bad name":            {r.invite(map[string]any{"name": "a/b"}), "is not 1-64 letters"},
-		"no invite seed":      {r.invite(map[string]any{"invite_seed": "short"}), "invite_seed is not b64 of 32 bytes"},
-		"no gateway":          {r.invite(map[string]any{"gateways": []string{}}), "names no URL"},
-		"gateway not https":   {r.invite(map[string]any{"gateways": []string{"wss://g"}}), "is not a http:// or https:// URL"},
-		"no relay":            {r.invite(map[string]any{"relays": []string{}}), "names no URL"},
-		"relay not websocket": {r.invite(map[string]any{"relays": []string{"https://r"}}), "is not a ws:// or wss:// URL"},
-		"a comma in a relay":  {r.invite(map[string]any{"relays": []string{"wss://a,wss://b"}}), "is not a ws:// or wss:// URL"},
-		"unknown kind":        {r.invite(map[string]any{"kinds": []string{"rm"}}), "unknown kind"},
-	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			if _, err := wire.OpenInvite(c.blob); err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("error %v, want it to say %q", err, c.want)
-			}
-		})
-	}
-}
-
-func TestEnvText(t *testing.T) {
-	r := newRig(t)
-	invite, err := wire.OpenInvite(r.invite(map[string]any{"gateways": []string{"https://g1", "http://g2:1"}, "relays": []string{"ws://a:1", "wss://b"}}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "NODE_NAME=box\nOWNER_KEY=" + wire.B64(r.owner.pub) + "\nPKARR_GATEWAYS=https://g1,http://g2:1\nNOSTR_RELAYS=ws://a:1,wss://b\n" +
-		"NODE_STATE_DIR=" + installed.stateDir + "\nDIRECT_ADDR=127.0.0.1:7701\nALLOWED_KINDS=info,exec\nOWNER_RECORD_EVERY_S=300\nREANNOUNCE_EVERY_S=3600\n"
-	if got := envText(invite); got != want {
-		t.Fatalf("env text:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-func TestACopyWithAnotherReplyKeyGetsNoOutput(t *testing.T) {
-	r := newRig(t)
-	real := orderMessage(r.token(nil), r.order("r1", map[string]any{"kind": "exec", "args": map[string]any{"cmd": "echo secret"}}))
-	first, err := r.node.Handle(real, "nostr")
-	if err != nil || first.reply != wire.B64(r.reply.PublicKey().Bytes()) {
-		t.Fatalf("first answer: reply %q err %v", first.reply, err)
-	}
-	thief, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	unsigned := wire.B64([]byte(fmt.Sprintf(`{"v":3,"typ":"order","order_id":%q,"host":"box","kind":"exec","args":{},"issued_at":%v,"reply_x25519":%q}`,
-		testID("r1"), testNow, wire.B64(thief.PublicKey().Bytes())))) + ".x"
-	for _, restart := range []bool{false, true} {
-		if restart {
-			r.restart()
+	whole := `{"order_id":"` + testID("a") + `","answer":"x","exp":` + "9999999999}\n"
+	write(t, filepath.Join(r.dir, answersFile), whole+`{"order_id":"`, 0o600)
+	write(t, filepath.Join(r.dir, journalFile), "{\"at\":1}\n{\"at\":", 0o600)
+	r.open()
+	for name, want := range map[string]string{answersFile: whole, journalFile: "{\"at\":1}\n"} {
+		if raw, _ := os.ReadFile(filepath.Join(r.dir, name)); string(raw) != want {
+			t.Errorf("%s is %q, want %q", name, raw, want)
 		}
-		stolen, err := r.node.Handle(orderMessage("x", unsigned), "nostr")
-		var answer wire.Answer
-		if err != nil || stolen.send || wire.Open(r.node.pub, stolen.answer, &answer) != nil || answer.Output != "" {
-			t.Fatalf("restart %v: a copy with the thief's key got %+v send %v (err %v)", restart, answer, stolen.send, err)
-		}
-		again, err := r.node.Handle(real, "nostr")
-		if err != nil || again.answer != first.answer || again.reply != first.reply || !again.send {
-			t.Fatalf("restart %v: the real copy got another answer or key (err %v)", restart, err)
-		}
-	}
-}
-
-func TestARepeatMustBeTheSameSignedOrder(t *testing.T) {
-	r := newRig(t)
-	real := orderMessage(r.token(nil), r.order("same", map[string]any{"kind": "exec", "args": map[string]any{"cmd": "echo secret"}}))
-	first := r.handle(real)
-	unsigned := wire.B64([]byte(fmt.Sprintf(`{"v":3,"typ":"order","order_id":%q,"host":"box","kind":"exec","args":{},"issued_at":%v,"reply_x25519":%q}`, testID("same"), testNow, wire.B64(r.reply.PublicKey().Bytes())))) + ".x"
-	for _, copyOf := range []wire.OrderMessage{orderMessage("x", unsigned), orderMessage(real.Token, unsigned)} {
-		other := r.handle(copyOf)
-		if other.Decision != "refused" || other.Reason != "order id already used by another order" || other.Sender != nil || other.Output != "" {
-			t.Fatalf("a copy with another payload got %+v", other)
-		}
-	}
-	r.restart()
-	if again := r.handle(real); again.Output != first.Output || again.Decision != "accepted" || r.node.runs != 0 {
-		t.Fatalf("the real copy after a restart got %+v", again)
-	}
-	if got := len(r.node.journalCopy()); got != 1 {
-		t.Fatalf("journal has %d entries", got)
-	}
-}
-
-func TestRefusalsBeforeTheOrderSignatureAreNotStored(t *testing.T) {
-	capture := captureLog(t)
-	r := newRig(t)
-	if taken, err := r.node.revocations.Offer(r.ownerRecord(10, 5, testID("revoked"))); !taken || err != nil {
-		t.Fatalf("the owner record was not taken: %v", err)
-	}
-	stranger := newParty(t)
-	cases := map[string]wire.OrderMessage{
-		"token expired":       orderMessage(r.token(map[string]any{"exp": testNow - 86400*365}), r.order("expired", nil)),
-		"token revoked":       orderMessage(r.token(map[string]any{"jti": testID("revoked")}), r.order("revoked", nil)),
-		"bad order signature": orderMessage(r.token(nil), r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID("unsigned"), "host": "box", "kind": "echo", "args": map[string]any{}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})),
-	}
-	for reason, msg := range cases {
-		for range 20 {
-			handled, err := r.node.Handle(msg, "nostr")
-			var answer wire.Answer
-			if err != nil || wire.Open(r.node.pub, handled.answer, &answer) != nil || !handled.send {
-				t.Fatalf("%s: no answer to send (err %v)", reason, err)
-			}
-			if answer.Decision != "refused" || answer.Reason != reason || answer.Sender == nil || *answer.Sender != "claude" || answer.OrderID == "" {
-				t.Fatalf("%s: answer %+v", reason, answer)
-			}
-		}
-		if !strings.Contains(capture.text(), "from claude via nostr: refused "+reason+"; not stored") {
-			t.Fatalf("%s: not logged as not stored:\n%s", reason, capture.text())
-		}
-	}
-	assertNothingStored(t, r)
-}
-
-func TestARefusalThatALaterCopyWouldNotGetIsRemembered(t *testing.T) {
-	r := newRig(t)
-	monotonic := 500 * time.Millisecond
-	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }, Monotonic: func() time.Duration { return monotonic }}
-	for _, source := range []string{"g1", "g2"} {
-		clk.Observe(source, time.Unix(testNow, 0).UTC().Format(http.TimeFormat))
-	}
-	monotonic = 0
-	r.node.clock = clk
-	early := orderMessage(r.token(nil), r.order("early", map[string]any{"issued_at": testNow + 120}))
-	if answer := r.handle(early); answer.Reason != "order from the future" {
-		t.Fatalf("answer %+v", answer)
-	}
-	monotonic = 120 * time.Second
-	if answer := r.handle(early); answer.Reason != "order from the future" || r.node.runs != 0 || len(r.node.journalCopy()) != 1 {
-		t.Fatalf("120 s later the copy got %+v, runs %d", answer, r.node.runs)
-	}
-	r.restart()
-	if answer := r.handle(early); answer.Reason != "order from the future" || r.node.runs != 0 {
-		t.Fatalf("after a restart the copy got %+v, runs %d", answer, r.node.runs)
 	}
 }

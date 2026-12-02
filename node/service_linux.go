@@ -17,33 +17,39 @@ const (
 
 // No network-online dependency: the node retries the network itself. StartLimitIntervalSec=0: by default systemd stops
 // restarting a unit after 5 starts in 10 s, and the device would stay unreachable.
-const unitText = `[Unit]
+func unitText(dir string) string {
+	return `[Unit]
 Description=agent-device-access node: the agent's hand on this device
 StartLimitIntervalSec=0
 
 [Service]
-EnvironmentFile=` + envFile + `
-ExecStart=` + installedBinary + ` run
+ExecStart=` + installedBinary + ` run --dir ` + dir + `
 Restart=always
 RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
 `
+}
 
-// Root: a system unit starts the node at boot with nobody logged in.
+// Root: the node key and the login are root's alone, and a system unit starts the node at boot with nobody logged in.
 func requireAdmin() error {
-	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
-		return errors.New("install needs Linux with systemd; systemd is not running here (/run/systemd/system is missing)")
-	}
 	if os.Geteuid() != 0 {
-		return errors.New("install must run as root: put sudo in front")
+		return errors.New("this must run as root: put sudo in front")
 	}
 	return nil
 }
 
-func startService() error {
-	if err := atomicfile.Write(unitFile, []byte(unitText), 0o644); err != nil {
+func requireServiceManager() error {
+	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
+		return errors.New("the service needs Linux with systemd; systemd is not running here (/run/systemd/system is missing); " +
+			"join --no-service installs no service")
+	}
+	return nil
+}
+
+func startService(dir string) error {
+	if err := atomicfile.Write(unitFile, []byte(unitText(dir)), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", unitFile, err)
 	}
 	return restartService()

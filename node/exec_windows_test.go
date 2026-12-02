@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var sixtyKiBCommand = "for /L %i in (1,1,60) do @echo " + strings.Repeat("a", 1022)
-
 func TestExecReturnsCombinedOutputAndExitCode(t *testing.T) {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {

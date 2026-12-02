@@ -1,0 +1,185 @@
+package node
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/litvak-daniil/agent-device-access/hub"
+	"github.com/litvak-daniil/agent-device-access/wire"
+)
+
+var reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
+
+func backoff(failures int) time.Duration {
+	return reconnectBackoff[min(failures, len(reconnectBackoff)-1)]
+}
+
+// sleep is false when ctx ended first.
+func sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// serve logs in, then listens for the doorbell while the worker takes and runs the orders, until ctx ends.
+func (n *Node) serve(ctx context.Context) {
+	var worker sync.WaitGroup
+	worker.Go(func() { n.work(ctx) })
+	n.signInUntilDone(ctx)
+	n.listen(ctx)
+	worker.Wait()
+}
+
+// ringWorker asks the worker for a take; rings while one is wanted already count as one.
+func (n *Node) ringWorker() {
+	select {
+	case n.ring <- struct{}{}:
+	default:
+	}
+}
+
+// listen keeps a Realtime channel open, reconnecting after every close.
+func (n *Node) listen(ctx context.Context) {
+	for failures := 0; ctx.Err() == nil; failures++ {
+		if n.untilRefresh() <= 0 {
+			n.signInUntilDone(ctx)
+		}
+		joined, err := n.listenOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if joined {
+			failures = 0
+		}
+		n.socketFailures.failed(err, time.Now())
+		sleep(ctx, backoff(failures))
+	}
+}
+
+// listenOnce returns when the channel closes, with the reason, and whether it was joined.
+func (n *Node) listenOnce(ctx context.Context) (joined bool, err error) {
+	session := n.currentLogin()
+	binding := hub.Binding{Event: "*", Schema: "public", Table: "hub_orders", Filter: "device=eq." + session.UserID}
+	ch, err := n.hub.Listen(ctx, session.AccessToken, binding)
+	if err != nil {
+		return false, err
+	}
+	defer ch.Close()
+	defer n.up.Store(false)
+	n.ringWorker()
+	for {
+		wait, cancel := context.WithTimeout(ctx, n.untilRefresh())
+		event, err := ch.Next(wait)
+		cancel()
+		if ctx.Err() != nil {
+			return joined, ctx.Err()
+		}
+		if err != nil { // the session is due for its refresh
+			n.signInUntilDone(ctx)
+			if err := ch.SetToken(n.currentLogin().AccessToken); err != nil {
+				return joined, err
+			}
+			continue
+		}
+		switch event.Kind {
+		case hub.Joined:
+			joined = true
+			n.up.Store(true)
+			n.socketFailures.succeeded(time.Now())
+			n.ringWorker()
+		case hub.Subscribed:
+			n.ringWorker()
+		case hub.Changed:
+			var row struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal(event.Record, &row) == nil && row.Status == "new" {
+				n.ringWorker()
+			}
+		case hub.Closed:
+			return joined, event.Err
+		}
+	}
+}
+
+// work takes the orders on each ring and runs them one at a time, in the order of their issued_at.
+func (n *Node) work(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-n.ring:
+		}
+		for _, d := range n.unsent {
+			n.deliver(ctx, d)
+		}
+		n.unsent = nil
+		orders, err := n.take(ctx)
+		if err != nil {
+			n.takeFailures.failed(err, time.Now())
+			continue
+		}
+		n.takeFailures.succeeded(time.Now())
+		for _, row := range orders {
+			answer, err := n.process(row)
+			if err != nil {
+				// Going on would let the next order overwrite running.json; a restart answers this one "interrupted".
+				log.Fatalf("order %q: cannot write the state: %v", row.OrderID, err)
+			}
+			n.deliver(ctx, delivery{row.OrderID, answer})
+		}
+	}
+}
+
+func (n *Node) take(ctx context.Context) ([]takenOrder, error) {
+	var reply struct {
+		Now    float64      `json:"now"`
+		Orders []takenOrder `json:"orders"`
+	}
+	sent := time.Now()
+	err := n.hub.RPC(ctx, n.currentLogin().AccessToken, "node_take", map[string]string{"p_version": Version}, &reply)
+	if err != nil {
+		return nil, err
+	}
+	n.clock.observe(sent, time.Now(), reply.Now)
+	slices.SortStableFunc(reply.Orders, func(a, b takenOrder) int { return cmp.Compare(issuedAt(a), issuedAt(b)) })
+	return reply.Orders, nil
+}
+
+// issuedAt is read without checking the signature, only to order a take's orders; one that does not parse goes first.
+func issuedAt(row takenOrder) float64 {
+	var order struct {
+		IssuedAt float64 `json:"issued_at"`
+	}
+	_ = wire.Peek(row.Signed, &order)
+	return order.IssuedAt
+}
+
+// deliver calls node_answer until the hub takes the answer or refuses it.
+func (n *Node) deliver(ctx context.Context, d delivery) {
+	for failures := 0; ctx.Err() == nil; failures++ {
+		args := map[string]string{"p_order_id": d.orderID, "p_signed": d.answer}
+		err := n.hub.RPC(ctx, n.currentLogin().AccessToken, "node_answer", args, nil)
+		if err == nil {
+			n.answerFailures.succeeded(time.Now())
+			return
+		}
+		if refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
+			log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
+			return
+		}
+		n.answerFailures.failed(err, time.Now())
+		sleep(ctx, backoff(failures))
+	}
+}

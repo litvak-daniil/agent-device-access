@@ -3,134 +3,133 @@ package node
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
+const (
+	configFile  = "node.json"
+	loginFile   = "login.json"
+	nodeKeyFile = "node-key.txt"
+
+	DefaultHealthAddr = "127.0.0.1:7701"
+)
+
+// DefaultDir is the state directory join and run use without --dir.
+var DefaultDir = installed.stateDir
+
+// Config is node.json, written by join.
 type Config struct {
-	Name             string
-	OwnerKey         ed25519.PublicKey
-	Gateways         []string // Pkarr HTTPS gateways: the board
-	Relays           []string // Nostr relays: the channel
-	StateDir         string
-	DirectAddr       string
-	AllowedKinds     map[string]bool
-	OwnerRecordEvery time.Duration
-	ReannounceEvery  time.Duration
+	Name       string   `json:"name"`
+	OwnerKey   string   `json:"owner_key"`
+	Hub        string   `json:"hub"`
+	HubKey     string   `json:"hub_key"`
+	Kinds      []string `json:"kinds"`
+	HealthAddr string   `json:"health_addr"`
 }
 
-func loadConfig() (Config, error) {
-	var missing []string
-	get := func(name string) string {
-		value := strings.TrimSpace(os.Getenv(name))
-		if value == "" {
-			missing = append(missing, name)
-		}
-		return value
-	}
-	cfg := Config{
-		Name:       get("NODE_NAME"),
-		StateDir:   get("NODE_STATE_DIR"),
-		DirectAddr: get("DIRECT_ADDR"),
-	}
-	ownerText := get("OWNER_KEY")
-	kindsText := get("ALLOWED_KINDS")
-	gatewaysText := get("PKARR_GATEWAYS")
-	relaysText := get("NOSTR_RELAYS")
-	ownerEveryText := get("OWNER_RECORD_EVERY_S")
-	reannounceText := get("REANNOUNCE_EVERY_S")
-	if len(missing) > 0 {
-		return cfg, fmt.Errorf("missing environment variables: %s", strings.Join(missing, ", "))
-	}
-	if err := checkDirectAddr(cfg.DirectAddr); err != nil {
-		return cfg, err
-	}
-	owner, err := wire.PublicKey(ownerText)
+func loadConfig(dir string) (Config, error) {
+	var cfg Config
+	path := filepath.Join(dir, configFile)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, errors.New("OWNER_KEY is not b64 of 32 bytes")
+		return cfg, fmt.Errorf("%w; join writes it", err)
 	}
-	cfg.OwnerKey = owner
-	cfg.Gateways = wire.CommaList(gatewaysText)
-	cfg.Relays = wire.CommaList(relaysText)
-	if err := wire.CheckURLs("PKARR_GATEWAYS", cfg.Gateways, "http://", "https://"); err != nil {
-		return cfg, err
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := wire.CheckURLs("NOSTR_RELAYS", cfg.Relays, "ws://", "wss://"); err != nil {
-		return cfg, err
+	if !wire.NamePattern.MatchString(cfg.Name) {
+		return cfg, fmt.Errorf("%s: the name %q is not 1-64 letters, digits, - or _", path, cfg.Name)
 	}
-	kinds := wire.CommaList(kindsText)
-	if err := wire.CheckKinds(kinds); err != nil {
-		return cfg, fmt.Errorf("ALLOWED_KINDS: %w; the kinds a node knows are %s", err, strings.Join(slices.Sorted(maps.Keys(wire.Kinds)), ","))
+	if _, err := wire.PublicKey(cfg.OwnerKey); err != nil {
+		return cfg, fmt.Errorf("%s: owner_key: %w", path, err)
 	}
-	cfg.AllowedKinds = map[string]bool{}
-	for _, kind := range kinds {
-		cfg.AllowedKinds[kind] = true
+	if err := wire.CheckHub(cfg.Hub, cfg.HubKey); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
-	if cfg.OwnerRecordEvery, err = seconds("OWNER_RECORD_EVERY_S", ownerEveryText); err != nil {
-		return cfg, err
+	if err := wire.CheckKinds(cfg.Kinds); err != nil {
+		return cfg, fmt.Errorf("%s: kinds: %w", path, err)
 	}
-	if cfg.ReannounceEvery, err = seconds("REANNOUNCE_EVERY_S", reannounceText); err != nil {
-		return cfg, err
+	if err := checkHealthAddr(cfg.HealthAddr); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
 }
 
-func checkDirectAddr(addr string) error {
+func checkHealthAddr(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if number, convErr := strconv.Atoi(port); err != nil || host == "" || convErr != nil || number < 1 || number > 65535 {
-		return fmt.Errorf("DIRECT_ADDR %q is not host:port with a port from 1 to 65535", addr)
+		return fmt.Errorf("the health address %q is not host:port with a port from 1 to 65535", addr)
 	}
 	return nil
 }
 
-func seconds(name, text string) (time.Duration, error) {
-	value, err := strconv.Atoi(text)
-	if err != nil || value < 1 {
-		return 0, fmt.Errorf("%s is not a whole number of seconds of at least 1", name)
-	}
-	return time.Duration(value) * time.Second, nil
+// login is login.json: the device's Auth user, and its session once run has logged in.
+type login struct {
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresAt    int64  `json:"expires_at"`
+	UserID       string `json:"user_id"`
 }
 
-func (cfg Config) kindList() []string { return slices.Sorted(maps.Keys(cfg.AllowedKinds)) }
+func loadLogin(dir string) (login, error) {
+	var l login
+	path := filepath.Join(dir, loginFile)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return l, fmt.Errorf("%w; join writes it", err)
+	}
+	if err := json.Unmarshal(raw, &l); err != nil || l.Email == "" || l.Password == "" {
+		return l, fmt.Errorf("%s does not hold the device's email and password", path)
+	}
+	return l, nil
+}
 
-const nodeKeyFile = "node-key.txt"
+func writeJSONFile(path string, value any) error {
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, append(raw, '\n'), 0o600)
+}
 
 // An existing key is never replaced; a new one is written whole, mode 0600.
-func loadOrCreateKey(stateDir string) (ed25519.PrivateKey, error) {
-	path := filepath.Join(stateDir, nodeKeyFile)
-	_, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		_, priv, genErr := ed25519.GenerateKey(rand.Reader)
-		if genErr != nil {
-			return nil, genErr
-		}
-		return priv, atomicfile.Write(path, []byte(wire.B64(priv.Seed())), 0o600)
+func loadOrCreateKey(dir string) (ed25519.PrivateKey, error) {
+	priv, err := readNodeKey(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return priv, err
 	}
+	_, priv, err = ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	return readNodeKey(path)
+	return priv, atomicfile.Write(filepath.Join(dir, nodeKeyFile), []byte(wire.B64(priv.Seed())), 0o600)
 }
 
-func readNodeKey(path string) (ed25519.PrivateKey, error) {
+func readNodeKey(dir string) (ed25519.PrivateKey, error) {
+	path := filepath.Join(dir, nodeKeyFile)
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	seed, err := wire.Unb64(strings.TrimSpace(string(text)))
-	if err != nil || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%s does not hold a b64 32-byte seed", path)
+	priv, err := wire.Seed(strings.TrimSpace(string(text)))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return ed25519.NewKeyFromSeed(seed), nil
+	return priv, nil
+}
+
+func publicKeyText(priv ed25519.PrivateKey) string {
+	return wire.B64(priv.Public().(ed25519.PublicKey))
 }

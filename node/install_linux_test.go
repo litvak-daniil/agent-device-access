@@ -7,37 +7,29 @@ import (
 	"testing"
 )
 
-func TestTheSystemdUnitRunsTheInstalledNode(t *testing.T) {
+func TestTheSystemdUnitRunsTheInstalledNodeOnItsDirectory(t *testing.T) {
 	want := `[Unit]
 Description=agent-device-access node: the agent's hand on this device
 StartLimitIntervalSec=0
 
 [Service]
-EnvironmentFile=/etc/device-access/node.env
-ExecStart=/usr/local/bin/device-access run
+ExecStart=/usr/local/bin/device-access run --dir /var/lib/device-access
 Restart=always
 RestartSec=1
 
 [Install]
 WantedBy=multi-user.target
 `
-	if unitText != want || unitFile != "/etc/systemd/system/device-access-node.service" {
-		t.Fatalf("the unit %s:\n%s", unitFile, unitText)
+	if got := unitText("/var/lib/device-access"); got != want || unitFile != "/etc/systemd/system/device-access-node.service" {
+		t.Fatalf("the unit %s:\n%s", unitFile, got)
 	}
 }
 
 func TestTheLinuxPaths(t *testing.T) {
-	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
-		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/lib/device-access" {
+	if installed.binary != "/usr/local/bin/device-access" || installed.stateDir != "/var/lib/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
-	if !strings.Contains(envText(testInvite()), "\nNODE_STATE_DIR=/var/lib/device-access\n") {
-		t.Fatalf("node.env %q", envText(testInvite()))
-	}
-}
-
-func TestAnUpgradeSnapshotsTheLinuxInstall(t *testing.T) {
-	want := "/usr/local/bin/device-access|/etc/systemd/system/device-access-node.service|/etc/device-access|/var/lib/device-access"
+	want := "/usr/local/bin/device-access|/etc/systemd/system/device-access-node.service|/var/lib/device-access"
 	if owned := strings.Join(installed.owned, "|"); owned != want {
 		t.Fatalf("an upgrade snapshots %s", owned)
 	}
