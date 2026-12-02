@@ -1,8 +1,8 @@
-"""The rehearsal of `update` and `rollback` on the Lima VM `device-access-test` with the local fakes, from release
-v0.7.0; the candidate is this tree, node.Version=v0.0.0-candidate.
+"""The rehearsal of `update` and `update --rollback` on the Lima VM `device-access-test` with the local fakes, from
+release v0.7.0; the candidate is this tree, node.Version=v0.0.0-candidate.
   U1  the device to update from reports its node_version, and its install is as that node makes it.
   U2  `update --download-url <candidate> --sha256 <hex>` exits 0; info reports the candidate; the layout is this tree's.
-  U3  `rollback` exits 0; binary, unit, node.env and the state dir are as before U2.
+  U3  `update --rollback` exits 0; binary, unit, node.env and the state dir are as before U2.
   U4  `update` again, as U2.
   U5  an update to tests/smoke/broken_candidate exits 1 saying "rolled back"; the layout is that of U4.
   U6  `uninstall --purge` leaves no device-access path, snapshot or unit.
@@ -335,7 +335,7 @@ def u2_update(r: Rehearsal) -> None:
 
 def u3_rollback(r: Rehearsal) -> None:
     t = r.t
-    rolled = t.device_access("rollback", DEVICE, "--wait", UPDATE_WAIT, timeout_s=UPDATE_EXIT_S)
+    rolled = t.device_access("update", DEVICE, "--rollback", "--wait", UPDATE_WAIT, timeout_s=UPDATE_EXIT_S)
     answered_s = seconds_to_version(t, r.start.version) if rolled.returncode == 0 else None
     works = exec_works(r)
     files = installed_files(t)

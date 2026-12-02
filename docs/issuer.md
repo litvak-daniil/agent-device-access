@@ -96,7 +96,8 @@ under the lock `renewal.lock` in the config dir. A bundle never renews.
 What a pass was asked for is kept in the store item `renewal:<name>` (the file `renewal_<name>` in the file store;
 b64 of JSON: `jti`, `sender_key`, `devices`, `kinds`, `days`, `agent`, `granted`, `failed_at`, `failure`; no secret).
 Every pass the issuer granted to this machine is listed in `issuer-passes` (b64 of JSON `{jti: {"exp", "sub"}}`)
-until it expires, so that `logout` deletes and names a replaced pass too.
+until it expires, so that `logout` deletes and names a replaced pass too, and every name it was kept under in
+`issuer-names` (b64 of JSON `{"<name>": true}`) until `logout`, which deletes those `sender:<name>` items.
 
 ## What the issuer keeps about a member
 

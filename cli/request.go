@@ -252,7 +252,7 @@ func passFor(store Store, iss *issuer, wanted passRequest, me meAnswer) (identit
 }
 
 // getPass asks the issuer for the pass `asked` on this machine's key of asked.Agent and keeps it: listed in
-// issuer-passes first (logout deletes it from then on), then its renewal item (a pass is never stored without the
+// issuer-names and issuer-passes first (logout deletes it from then on), then its renewal item (a pass is never stored without the
 // request that renews it), then the pass as sender:<name>. The one way a pass from the issuer reaches the store, for
 // request, firstPass and checkedPass alike; the caller holds the renewal lock and makes it the default user or not.
 func getPass(store Store, iss *issuer, asked passRequest) (identity, error) {

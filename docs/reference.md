@@ -98,8 +98,8 @@ A device is online while its board record is younger than 70 minutes (a node wri
 
 ## Updating and rolling back
 
-`update` and `rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every node
-answers.
+`update` and `update --rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every
+node answers.
 
 1. `update raspberry` takes the release file for the device's OS and arch of `--version` (default: this binary's
    release) and its sha256 from `<file>.sha256`, or `--download-url` with `--sha256`. One `exec` downloads it to a temp
@@ -114,8 +114,9 @@ answers.
 3. Healthy within 2 minutes (the service runs, the direct port answers, a relay holds the subscription, the board
    serves a record of the new version): `ok`. Not: the snapshot is put back but for the state directory, which stays
    the running node's, and the old version must be healthy the same way: `rolled-back`, else `rollback-failed`.
-4. `rollback` runs the installed binary's `upgrade --rollback --detach`: it swaps the running install with `.prev`,
-   keeps the running node's state, and checks it the same way. A second `rollback` returns to the newer install.
+4. `update raspberry --rollback` runs the installed binary's `upgrade --rollback --detach`: it swaps the running
+   install with `.prev`, keeps the running node's state, and checks it the same way. A second `update --rollback`
+   returns to the newer install. `--rollback` takes no `--version`, `--download-url` or `--sha256`.
 5. The status is `<state dir>.upgrade/status.json` (`running`, `ok`, `rolled-back`, `rollback-failed`), the log
    `upgrade.log` beside it: `/var/lib/device-access.upgrade/`, `/var/db/device-access.upgrade/` or
    `%ProgramData%\device-access.upgrade\`. `uninstall` keeps them and the snapshot, which holds a copy of the node key;
@@ -217,6 +218,6 @@ wire contract v3, no outside security audit. It ran on:
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only
    firewall, the Quick start, U1-U6, the issuer I1-I9 on a local Supabase.
-3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, `rollback`, `update`; commands through the issuer.
+3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, a rollback, `update`; commands through the issuer.
 4. Not run: linux/amd64, armv7, armv6 on a real device; a Mac or Windows PC as a device outside CI; a captive portal
    or proxy.

@@ -4,10 +4,15 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 
 ## Unreleased
 
-1. One way to join: `add` prints only the one line, which checks the download's sha256, and stops saying why when it
+1. `update <device> --rollback` replaces `rollback <device>`; `--rollback` takes no `--version`, `--download-url` or
+   `--sha256`.
+2. `logout` finds this machine's passes and keys through `issuer-passes`, `request-agents` and the new `issuer-names`
+   (every name a pass from the issuer was kept under), so an expired agent pass goes after `use` too; it no longer
+   reads stores of CLIs before v0.10.0.
+3. One way to join: `add` prints only the one line, which checks the download's sha256, and stops saying why when it
    has none (an `http` `--download-url` without `--sha256`, or no `.sha256` beside the download). The short code, its
    two typed lines, `join <code|invite>` and `join --gateways` are gone: `join -` reads the invite from stdin.
-2. `enroll` is gone: when `add` stopped waiting, run `add` again and its new line on the device, which keeps its node
+4. `enroll` is gone: when `add` stopped waiting, run `add` again and its new line on the device, which keeps its node
    key. An invite expires 5 minutes after its `add` stops waiting (was 1 day); `--wait` is more than 0 and at most 1
    day. `add --relays` is gone (`DEVICE_ACCESS_RELAYS` sets the relays).
 

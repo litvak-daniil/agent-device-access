@@ -101,8 +101,9 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    [`handlers.ruleHosts`](supabase/functions/issuer/handlers.ts),
    [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
    [`handlers.grant`](supabase/functions/issuer/handlers.ts).
-5. **Keeping the pass**: `issuer-passes`, then `renewal:<name>`, then `sender:<name>`. [`cli.getPass`](cli/request.go),
-   [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go), [`cli.newRenewal`](cli/renewal.go).
+5. **Keeping the pass**: `issuer-names` and `issuer-passes`, then `renewal:<name>`, then `sender:<name>`.
+   [`cli.getPass`](cli/request.go), [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go),
+   [`cli.newRenewal`](cli/renewal.go).
 6. **Before every order** the pass is checked with the issuer and renewed by the rule
    ([`docs/issuer.md`](docs/issuer.md), "Renewal"). [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
    [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go).
