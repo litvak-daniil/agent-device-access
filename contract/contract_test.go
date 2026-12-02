@@ -75,7 +75,6 @@ func TestContract(t *testing.T) {
 			{"S2b", "host not in token", snd.message(snd.token(tokenOptions{hosts: []wire.HostEntry{{Name: nodeName, Key: other}}}), "echo", nil), 1},
 			{"S2k", "kind not in token", snd.message(snd.token(tokenOptions{kinds: []string{"echo"}}), "sleep", map[string]any{"seconds": 1}), 1},
 			{"S4", "token expired", snd.message(snd.token(tokenOptions{ttl: -10 * time.Second}), "echo", nil), 0},
-			{"S12", "bad order signature", snd.message(token, "echo", nil, orderOptions{signer: stranger}), 0},
 			{"S13", "bad args", snd.message(token, "sleep", map[string]any{"seconds": "three"}), 1},
 		}
 		for _, c := range cases {
@@ -147,6 +146,15 @@ func TestContract(t *testing.T) {
 		forged := 0
 		first.Set(func(r *fakes.Relay) { forged = r.Forged; r.Mode = fakes.Honest })
 		check(t, "S11", output(got) == "not forged" && forged > 0, forged, reason(got))
+	})
+
+	t.Run("S12", func(t *testing.T) {
+		_, stranger, _ := ed25519.GenerateKey(rand.Reader)
+		unsigned := snd.message(token, "echo", nil, orderOptions{signer: stranger})
+		nothing := snd.send(unsigned, 4*time.Second) // the channel drops it before the queue (E31)
+		direct := snd.direct(unsigned)
+		check(t, "S12", nothing.answer == nil && direct.Decision == "refused" && direct.Reason == "bad order signature" && snd.runsOf(unsigned) == 0,
+			reason(nothing), direct)
 	})
 
 	t.Run("S14", func(t *testing.T) {

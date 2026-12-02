@@ -18,11 +18,11 @@ const (
 	repeatAnswerEvery = 5 * time.Second
 	// No sender waits longer than the order's window plus the longest patience (exec timeout_s + 30 s).
 	repeatAnswerFor = (maxOrderAgeS + execMaxTimeoutS + 30) * time.Second
-	// A refusal that is not stored (Node checks 2-4, an order issued more than repeatAnswerFor ago) is never a repeat,
+	// A refusal that is not stored (Node checks 2-3, an order issued more than repeatAnswerFor ago) is never a repeat,
 	// so the limit above does not hold it: anyone who recorded an order event can wrap it again and again. The channel
 	// publishes refusalBurst of them at once, then one per refusalEvery; a sender's next copy, 10 s on, gets one. The
 	// refusals of orders issued more than repeatAnswerFor ago, which anyone can replay, have a budget of their own,
-	// so that they cannot use up the one the answers of checks 2-4 to a sender need.
+	// so that they cannot use up the one the answers of checks 2-3 to a sender need.
 	refusalBurst = 3
 	refusalEvery = 5 * time.Second
 )
@@ -67,7 +67,7 @@ func (b *refusalBudget) take(now time.Time) bool {
 func newLink(node *Node) *Link {
 	ownNostr := nostr.PubKeyHex(node.transport.Nostr)
 	l := &Link{node: node, out: newOutbound(), work: make(chan workItem, ordersQueued), repeated: map[string]time.Time{}}
-	l.in = newInbound(ownNostr, node.transport.X25519, node.cfg.OwnerKey, node.self(), l.work, &l.drops)
+	l.in = newInbound(ownNostr, node.transport.X25519, node.cfg.OwnerKey, node.self(), node.revocations, node.clock, l.work, &l.drops)
 	l.pool = newRelayPool(node.cfg.Relays, ownNostr, func(relay, date string) { node.clock.Observe(relay, date) }, l.in.deliver, l.out.poke)
 	return l
 }

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/litvak-daniil/agent-device-access/clock"
 	"github.com/litvak-daniil/agent-device-access/nostr"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -34,12 +35,14 @@ type workItem struct {
 // Each relay's read loop calls deliver, so a flooding relay holds up only its own connection. An event is verified
 // before its id counts as seen, so that an altered copy cannot take the id of the real one.
 type inbound struct {
-	ownNostr string
-	x25519   *ecdh.PrivateKey
-	ownerKey ed25519.PublicKey
-	self     wire.HostEntry
-	work     chan<- workItem
-	drops    *dropLog
+	ownNostr    string
+	x25519      *ecdh.PrivateKey
+	ownerKey    ed25519.PublicKey
+	self        wire.HostEntry
+	revocations *Revocations
+	clock       *clock.Clock
+	work        chan<- workItem
+	drops       *dropLog
 
 	mu   sync.Mutex
 	seen *seenSet
@@ -47,9 +50,10 @@ type inbound struct {
 	inFlight map[string]bool
 }
 
-func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, ownerKey ed25519.PublicKey, self wire.HostEntry, work chan<- workItem, drops *dropLog) *inbound {
+func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, ownerKey ed25519.PublicKey, self wire.HostEntry, revocations *Revocations,
+	clk *clock.Clock, work chan<- workItem, drops *dropLog) *inbound {
 	return &inbound{
-		ownNostr: ownNostr, x25519: x25519, ownerKey: ownerKey, self: self, work: work, drops: drops,
+		ownNostr: ownNostr, x25519: x25519, ownerKey: ownerKey, self: self, revocations: revocations, clock: clk, work: work, drops: drops,
 		seen: newSeenSet(seenEventsKept), inFlight: map[string]bool{},
 	}
 }
@@ -71,9 +75,10 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.drops.drop(relay, err.Error())
 		return
 	}
-	// Checks 0 and 1 of Node.Handle, which need no clock. The channel answers nothing to an order that fails them
-	// (E16), and anyone who reads the device record can seal one to the node: in the queue it would take the place of
-	// an order the owner's token vouches for while the work loop is busy.
+	// Checks 0, 1 and 4 of Node.Handle, which need no clock. The channel answers nothing to an order that fails them
+	// (E16, E31): anyone who reads the device record can seal one to the node, and a pass is no secret (it stays with a
+	// former member, in a log, in a commit), so in the queue such an order would take the place of one its sender
+	// signed while the work loop is busy.
 	peeked, valid := wire.PeekOrder(msg.Order)
 	if !valid {
 		in.drops.drop(relay, "an order without a valid id, kind and reply key")
@@ -84,12 +89,19 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.drops.drop(relay, "a token the owner key did not sign")
 		return
 	}
-	// Check 6 needs no clock either, but its refusal is answered ("host not in token", also to a pass that names this
-	// device under an old name), so an order under a pass that does not name this node is not dropped: it may take at
-	// most half of the queue, so that a pass of another device (an expired one will do) cannot crowd out this
-	// device's orders. The read loops of several relays may pass this test at once: the half grows by one per relay.
-	if !slices.Contains(token.Hosts, in.self) && len(in.work) >= ordersQueued/2 {
-		in.drops.drop(relay, fmt.Sprintf("an order under a pass for another device, with %d orders waiting", ordersQueued/2))
+	order, signedBySender := openOrderOfPass(token, msg.Order)
+	if !signedBySender {
+		in.drops.drop(relay, "an order the sender key of its token did not sign")
+		return
+	}
+	// The refusals of checks 2, 3, 6 and 8 are answered ("token expired" tells a sender to get a new pass; "host not in
+	// token" also goes to a pass that names this device under an old name), and a repeat outside the window still gets
+	// its stored answer, so such an order is not dropped: it may take at most half of the queue, so that orders a former
+	// member signed under his expired or revoked pass, orders under any pass of another device, or a sender's recorded
+	// orders rewrapped after their window cannot crowd out this device's orders. The read loops of several relays may
+	// pass this test at once: the half grows by one per relay.
+	if refused := in.refusedLater(token, order); refused != "" && len(in.work) >= ordersQueued/2 {
+		in.drops.drop(relay, fmt.Sprintf("an order %s, with %d orders waiting", refused, ordersQueued/2))
 		return
 	}
 	// The id is unverified, used only to spot a copy still in flight.
@@ -103,6 +115,25 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.done(peeked.ID)
 		in.drops.drop(relay, fmt.Sprintf("%d orders already wait", ordersQueued))
 	}
+}
+
+// refusedLater says why the full checks will refuse the order at check 2, 3, 6 or 8 (or answer it as a repeat outside
+// its window), or is "". The time is judged only once the clock's sources agree: until then the local clock may be far
+// off, and orders wait in the queue unchecked (E18).
+func (in *inbound) refusedLater(token wire.Token, order wire.Order) string {
+	settled := in.clock.Settled()
+	now := unixSeconds(in.clock)
+	switch {
+	case !slices.Contains(token.Hosts, in.self):
+		return "under a pass for another device"
+	case in.revocations.Has(token.Jti):
+		return "under a revoked pass"
+	case settled && token.Exp <= now:
+		return "under an expired pass"
+	case settled && (order.IssuedAt < now-maxOrderAgeS || order.IssuedAt > now+maxOrderFutureS):
+		return "issued outside the order window"
+	}
+	return ""
 }
 
 func (in *inbound) firstSeen(id string) bool {

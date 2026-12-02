@@ -169,6 +169,85 @@ func TestPassesOfAnotherDeviceDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *test
 	}
 }
 
+// drainQueue empties the queue and says how many orders waited and whether the event wanted was among them.
+func drainQueue(link *Link, wanted string) (queued int, found bool) {
+	queued = len(link.work)
+	for len(link.work) > 0 {
+		found = found || (<-link.work).route.event == wanted
+	}
+	return queued, found
+}
+
+func TestOrdersTheSenderDidNotSignDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+	stranger := newParty(t)
+	pass := r.token(nil) // a pass is no secret: it stays with every former member, in logs and in commits
+	for i := range ordersQueued + 8 {
+		junk := r.sign(stranger.priv, map[string]any{"v": 3, "typ": "order", "order_id": testID(fmt.Sprint("junk ", i)), "host": "box",
+			"kind": "echo", "args": map[string]any{"text": "x"}, "issued_at": testNow, "reply_x25519": wire.B64(r.reply.PublicKey().Bytes())})
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, junk)))
+	}
+	legit := r.orderEvent(t, mustKey(t), orderMessage(pass, r.order("legit", nil)))
+	link.in.deliver("wss://b", legit)
+	if queued, found := drainQueue(link, legit.ID); queued != 1 || !found {
+		t.Fatalf("%d orders queued, the owner's among them: %v; want only the one its sender signed", queued, found)
+	}
+}
+
+func TestPassesThatAreExpiredOrRevokedDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	if taken, err := r.node.revocations.Offer(r.ownerRecord(10, 5, testID("revoked"))); !taken || err != nil {
+		t.Fatalf("the owner record was not taken: %v", err)
+	}
+	// A former member's passes for this device, with orders his own key signed: only the full checks refuse them.
+	for name, pass := range map[string]string{
+		"expired": r.token(map[string]any{"exp": testNow - 60, "jti": testID("expired")}),
+		"revoked": r.token(map[string]any{"jti": testID("revoked")}),
+	} {
+		link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+		for i := range ordersQueued + 8 {
+			link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, r.order(fmt.Sprint(name, " ", i), nil))))
+		}
+		legit := r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("legit "+name, nil)))
+		link.in.deliver("wss://b", legit)
+		if queued, found := drainQueue(link, legit.ID); !found || queued > ordersQueued/2+1 {
+			t.Errorf("%s: %d orders queued, the owner's among them: %v; want at most %d under the %s pass and the owner's", name, queued, found, ordersQueued/2, name)
+		}
+	}
+}
+
+func TestRecordedOrdersOutsideTheirWindowDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	pass := r.token(nil) // still valid: a stranger rewraps the orders its sender sent, recorded from a public relay
+	for name, issuedAt := range map[string]float64{"old": testNow - maxOrderAgeS - 1, "ahead": testNow + maxOrderFutureS + 1} {
+		link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+		for i := range ordersQueued + 8 {
+			recorded := r.order(fmt.Sprint(name, " ", i), map[string]any{"issued_at": issuedAt})
+			link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, recorded)))
+		}
+		legit := r.orderEvent(t, mustKey(t), orderMessage(pass, r.order("legit "+name, nil)))
+		link.in.deliver("wss://b", legit)
+		if queued, found := drainQueue(link, legit.ID); !found || queued > ordersQueued/2+1 {
+			t.Errorf("%s: %d orders queued, the owner's among them: %v; want at most %d outside the window and the owner's", name, queued, found, ordersQueued/2)
+		}
+	}
+}
+
+func TestExpiryAndTheOrderWindowAreNotJudgedBeforeTheQueueUntilTheClockSettles(t *testing.T) {
+	r := newRig(t)
+	dayAhead := time.Unix(testNow, 0).Add(24 * time.Hour) // no source has agreed yet: the local clock may be far off
+	r.node.clock = &clock.Clock{Local: func() time.Time { return dayAhead }, Monotonic: func() time.Duration { return 0 }}
+	link := newLink(r.node)
+	pass := r.token(nil) // valid at the true time, expired by the local clock, as the orders are a day old by it
+	for i := range ordersQueued {
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, r.order(fmt.Sprint("valid ", i), nil))))
+	}
+	if queued, _ := drainQueue(link, ""); queued != ordersQueued {
+		t.Fatalf("%d orders queued under a valid pass before the clock settled, want %d", queued, ordersQueued)
+	}
+}
+
 func TestRefusalsThatAreNotStoredArePublishedWithinABudget(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)

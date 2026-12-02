@@ -127,11 +127,13 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    copy. [`channel.Open`](channel/channel.go), [`Channel.Deliver`](channel/channel.go),
    [`Channel.publish`](channel/channel.go), [`Channel.reconnectLost`](channel/channel.go),
    [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go).
-6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0 and 1
-   (an order id, kind and reply key; a pass the owner key signed) before an order takes a place in the queue; an order
-   under a pass that does not name this device takes at most half of it. [`relayPool.relayLoop`](node/relays.go),
+6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0, 1 and 4
+   (an order id, kind and reply key; a pass the owner key signed; an order the pass's sender key signed) before an
+   order takes a place in the queue; an order under a pass that does not name this device, is revoked, or is expired,
+   or one issued outside the order window, takes at most half of it, the time judged once the clock's sources agree. [`relayPool.relayLoop`](node/relays.go),
    [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go), [`inbound.openOrder`](node/inbound.go),
-   [`node.openToken`](node/node.go), [`Node.self`](node/node.go), [`dropLog.drop`](node/inbound.go).
+   [`node.openToken`](node/node.go), [`node.openOrderOfPass`](node/node.go), [`inbound.refusedLater`](node/inbound.go),
+   [`Node.self`](node/node.go), [`dropLog.drop`](node/inbound.go).
 7. **One order at a time**, once the clock's sources agree; the direct port, with its timeouts, hands its orders to the
    same function. [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
    [`node.directServer`](node/run.go), [`node.directHandler`](node/direct.go).
@@ -148,7 +150,7 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
     [`Node.pruneAnswers`](node/node.go), [`Store.rewriteAnswers`](node/state.go), [`node.appendJournal`](node/node.go).
 11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough. A refusal
     that is not stored goes out only within a budget of 3, one more every 5 s, kept apart for stale orders and for
-    checks 2-4. [`refusalBudget.take`](node/link.go),
+    checks 2 and 3. [`refusalBudget.take`](node/link.go),
     [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go), [`nostr.AnswerEvents`](nostr/channel.go),
     [`outbound.add`](node/outbound.go), [`outbound.flushLoop`](node/outbound.go),
     [`relayPool.publishEverywhere`](node/relays.go), [`relayPool.pauseIfAsked`](node/relays.go).
