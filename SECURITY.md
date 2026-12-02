@@ -27,11 +27,10 @@ Pre-1.0: only the newest release and `main` get security fixes. A fix that chang
    [CONTRACT "Install on a device", "Parties and keys"]. Everything else is checked: a pass signed by the owner key
    that names this device by name and node key, an order signed by the key the pass names, an owner record signed by
    the owner key and newer than the one held [CONTRACT "Node checks", "Board"].
-2. So whoever holds the owner key controls every device that joined it. In the local mode it is in the owner's store
-   (the macOS login Keychain, elsewhere a 0600 file), online whenever that computer is; with an issuer it is a secret
-   of the Supabase function.
-3. The invite's signature does not prove who made it; the owner pasting the line from his own machine does. The short
-   code is a secret until the device joined [reference "Known limits" 8].
+2. So whoever holds the owner key controls every device that joined it. It is in the owner's store in the local mode
+   ([reference, Known limits 1](docs/reference.md#known-limits)) and a secret of the Supabase function with an issuer.
+3. The invite's signature does not prove who made it; the owner pasting the line from his own machine does
+   [reference, Known limits 7 and 8](docs/reference.md#known-limits).
 4. The binary: the one line checks a sha256 before anything runs, the owner's (`add --sha256`) or the one the release
    serves beside the binary, which catches another download, not a release that is not the owner's build. The two
    short lines trust the HTTPS server alone [CONTRACT E29].
@@ -39,12 +38,13 @@ Pre-1.0: only the newest release and `main` get security fixes. A fix that chang
 ### Gateways and relays
 
 The board and the channel run on public Pkarr gateways and Nostr relays, not run by this project. They can drop or
-delay anything (which also delays a revocation), see who talks to whom but not what [reference "Known limits" 4],
-move a device's clock when most of them lie together [reference "Known limits" 3], and rate-limit or ban.
+delay anything, a revocation too, rate-limit or ban, see who talks to whom, and, when most of them lie together, move
+a device's clock [reference, Known limits 3 and 4](docs/reference.md#known-limits).
 
 They cannot read an order or an answer (each is sealed to its recipient), forge or alter a pass, an order, an answer
-or a board record (each is signed), make a device run an order twice, roll a reader back to an older record, or send
-the node or the CLI elsewhere: no redirect of theirs is followed [CONTRACT "Parties and keys" 4, E15, E21, E26].
+or a board record (each is signed), make a device run an order twice unless most of them move its clock together,
+roll a reader back to an older record, or send the node or the CLI elsewhere: no redirect of theirs is followed
+[CONTRACT "Parties and keys" 4, E15, E21, E26, E30].
 
 ### The issuer
 
@@ -60,8 +60,7 @@ the node or the CLI elsewhere: no redirect of theirs is followed [CONTRACT "Part
    device's passes at a node of his own. A pass by rule names every device the rule covers, and `exec` is root on
    each: narrow the rule with `member add --kinds info` or `--devices a,b`.
 5. A member is the Auth user of his email; a Google or GitHub sign-in reaches it only through a verified email equal
-   to the one added [docs/issuer.md "Why Google sign-in reaches the user the owner added"]. Whoever controls that
-   email at the provider is the member.
+   to the one added [design §3.11.2]. Whoever controls that email at the provider is the member.
 6. The issuer is not on the order path: while the project is paused or down, issued passes keep working, and new
    passes and revocations wait. Every grant, refusal, revocation, member and device change is a row of `audit`.
 
@@ -72,7 +71,8 @@ the node or the CLI elsewhere: no redirect of theirs is followed [CONTRACT "Part
 2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it runs the granted kinds on the named
    devices until it expires.
 3. Any local user of the device can reach the direct port on `127.0.0.1:7701`: send orders (they still need a valid
-   pass and a signed order) and read `GET /journal` (order ids, senders, kinds and decisions, not commands or output)
+   pass and a signed order) and read `GET /journal` (the newest 1000 order ids, senders, kinds and decisions, not
+   commands or output). A connection must send its request within 10 s for the header and 30 s in all
    [CONTRACT "Direct port"].
 4. The node key stays the node's: its directory is root's alone (0700); on Windows `join` gives
    `%ProgramData%\device-access` a DACL of SYSTEM and the Administrators only; one already there must be a plain
@@ -80,16 +80,18 @@ the node or the CLI elsewhere: no redirect of theirs is followed [CONTRACT "Part
 
 ### Revocation
 
-1. An online device takes a revocation within 5 minutes; one offline for over 2 hours may miss it: run the same
-   `revoke` again [reference "Known limits" 2]. With an issuer, a revocation also needs the project to be up.
+1. An online device takes a revocation within 5 minutes; one that was offline may miss it
+   ([reference, Known limits 2](docs/reference.md#known-limits)). With an issuer, a revocation also needs the project
+   to be up.
 2. One owner record lists about 24 revoked passes, each until a day after it expires; beyond that `revoke` fails loud
    [CONTRACT E7]. With an issuer, 8 of them are kept for `member remove` [docs/issuer.md "Revoke"].
 
 ### The clock
 
-A device takes its time from the `Date` headers of the gateways and relays and moves it only when most sources, at
-least two, agree within 5 s; until they first agree, orders wait [CONTRACT "Clock", E18, E28]. Most sources lying
-together could make an expired pass pass or a valid one fail [reference "Known limits" 3].
+A device takes its time from the gateways and relays; until they first agree, orders wait [CONTRACT "Clock", E18,
+E28]. Most sources lying together could make an expired pass pass or a valid one fail, and, by moving the time back
+by more than about 630 s, run a recorded order again while its pass is valid [CONTRACT E30]
+([reference, Known limits 3](docs/reference.md#known-limits)).
 
 ### Cryptography
 
@@ -104,4 +106,4 @@ together could make an expired pass pass or a valid one fail [reference "Known l
 2. A device that is already compromised, the owner's computer, and the user's machine are out of scope: each holds
    keys this model trusts. On Windows a 0600 file is no access list: a key file there is as private as
    `%AppData%\device-access` [CONTRACT "Parties and keys" 2].
-3. The other known limits: [reference "Known limits"].
+3. The other known limits: [reference, Known limits](docs/reference.md#known-limits).

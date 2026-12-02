@@ -1,7 +1,7 @@
-# How it works in 2 minutes
+# How it works
 
-You type `device-access exec box -- uname -a` and get the output of `uname -a` from `box`. This page shows what happens
-in between. The file names say where the code does it.
+You type `device-access exec raspberry -- uname -a` and get the output of `uname -a` from `raspberry`. This page shows
+what happens in between. The file names say where the code does it.
 
 ## The short version
 
@@ -27,6 +27,8 @@ in between. The file names say where the code does it.
 8. **Issuer** (optional): the owner's own Supabase project. It holds the owner key and signs passes for signed-in
    members by the owner's rule. Whoever controls it can sign a pass for every device of that owner.
 
+A device's refusal says "token" where these pages say "pass": `token revoked` means the pass was revoked.
+
 ## 2. One command, end to end
 
 1. **The command.** The words after `--` are joined with spaces, as `ssh` does. The CLI waits the timeout (60 s by
@@ -43,19 +45,21 @@ in between. The file names say where the code does it.
 6. **Sending.** The CLI listens on the device's relays, then publishes to all of them. One is enough. No answer in
    10 s: it sends again (`channel/channel.go`, `Deliver`).
 7. **Receiving.** The node holds a connection to each of its relays, checks each event's signature and address, opens
-   it and drops copies (`node/relays.go`, `node/inbound.go`). It works only once its clock agrees with the gateways'
+   it and drops copies (`node/relays.go`, `node/inbound.go`). An order whose pass the owner key did not sign is
+   dropped before it can take a place in the queue. Orders run only once the node's clock agrees with the gateways'
    and relays' `Date` headers (`clock/`).
 8. **The checks.** In this order, the first failure refuses the order (`node/node.go`, `Node.check`):
    1. the pass is signed by the owner key (the one in the device's `node.env`);
    2. the pass has not expired;
-   3. the pass id is not in the owner's revocation list (section 3);
+   3. the pass id is not in the owner's revocation list, which the device reads from the board;
    4. the order is signed by the key the pass names;
    5. the order is for this device's name;
    6. the pass lists this device by name and by its own key;
    7. the kind (`exec`) is in the pass and is allowed on this device;
    8. the order was made at most 10 minutes ago and not more than 1 minute in the future.
 
-   An order with an id the device has already answered is not run again: it gets the stored answer.
+   An order with an id the device has already answered is not run again: it gets the stored answer. The device keeps
+   an answer for at least 1230 s; a later copy fails check 8.
 9. **Running.** The device writes `running.json` first, so a restart never runs an order twice. Then
    `/bin/sh -c "uname -a"` as root (`cmd.exe` as SYSTEM on Windows), killed at the timeout. The last 64 KiB of output
    is kept (`node/exec.go`).
@@ -73,41 +77,8 @@ Who can read what: the relays see that two Nostr keys talk, when, and how big th
 command or the output. The gateways see which device records you read. Only you and the device read the content; the
 device can read it only after its checks passed.
 
-## 3. Where everything is stored
-
-1. **Your computer**: your key and your bundle or passes in the secret store, the macOS Keychain or private files. The
-   owner's computer also keeps the owner key and the passes granted and revoked. Plain files: `known_devices`,
-   `board-timestamps.json`, `sign-in-link`. Paths: [`reference.md`](reference.md#what-runs-where).
-2. **The device**, readable by root only (Linux: `/etc/device-access`, `/var/lib/device-access`): `node.env`,
-   `node-key.txt`, `answers.jsonl` (answers **with the command's output**, never pruned), `journal.jsonl` (who,
-   which kind, the decision; no command), `owner-record.txt` (the revocation list), `running.json` while an order runs.
-3. **The board**: the device record, the owner record with the revoked pass ids, and, while a device is being added,
-   an enrollment record and a short-code record. An entry may vanish after about 2 hours without a refresh, so devices
-   refresh the owner record hourly.
-4. **The relays**: sealed events only, which relays are not supposed to keep. We cannot check what a relay keeps.
-5. **The issuer's database**, with an issuer: members and rules, devices, every pass signed with the holder's email,
-   and an audit row per step. Never a member's private key, a command or an output. Only the owner and the function
-   read it.
-
-## 4. Short paths
-
-**Adding a device** (`add box`): `add` signs a one-time invite and prints a line. On the device the line downloads the
-program, checks its sha256 and runs `join`: a device key, an enrollment record on the board, `node.env`, the service.
-`add` sees the enrollment, saves the device in `known_devices` and says "box is ready" (`cli/owner.go`,
-`node/install.go`).
-
-**Revoking** (`revoke <id>`): the owner signs a new owner record with the pass id and writes it to every gateway. A
-device that was off learns it when it is back, if the record is still on the board.
-
-**A member signing in with Google**: `login` signs in through the browser (OAuth with PKCE). At the first `exec` the
-CLI makes a key and sends only its public half. The issuer signs a pass by the member's rule and renews it later
-(`cli/login.go`, `cli/request.go`, `cli/renewal.go`; [`issuer.md`](issuer.md)).
-
-**Updating a device** (`update box`): one `exec` order downloads the release, checks its sha256 and starts `upgrade`
-outside the service. `upgrade` snapshots the install, swaps the program, keeps the node key and checks health. Not
-healthy: it puts the snapshot back and `update` exits 1. `rollback box` returns to the install before (`cli/update.go`,
-`node/upgrade.go`; [`reference.md`](reference.md#updating-and-rolling-back)).
-
-Where to go next: [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the code of every step, [`CONTRACT.md`](../CONTRACT.md)
-for the bytes, [`reference.md`](reference.md) for every command, [`SECURITY.md`](../SECURITY.md) for what it does not
-protect against.
+Where to go next: [ARCHITECTURE.md](https://github.com/litvak-daniil/agent-device-access/blob/main/ARCHITECTURE.md)
+for the code of every step, [CONTRACT.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md)
+for the bytes, [reference.md](reference.md) for where everything is stored and the known limits,
+[SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md) for what it does not protect
+against.

@@ -1,10 +1,12 @@
 # A group with an issuer: members sign in, passes come by rule
 
-Without an issuer the owner makes each user's key with `pass` ([README](../README.md), "Set it up" 2), so the bundle
-is a secret to hand over. With an issuer, one Supabase project ([`supabase/README.md`](../supabase/README.md)), the
-owner adds people instead: a member signs in with Google, the key is made on the member's machine, and the issuer
-grants passes by the member's rule. Devices do not change. The design:
-[`design/supabase-issuer.md`](design/supabase-issuer.md); the code: [`ARCHITECTURE.md`](../ARCHITECTURE.md), "Get a
+Without an issuer the owner makes each user's key with `pass`
+([README](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#set-it-up), "Set it up" 2), so
+the bundle is a secret to hand over. With an issuer, one Supabase project
+([supabase/README.md](https://github.com/litvak-daniil/agent-device-access/blob/main/supabase/README.md)), the owner
+adds people instead: a member signs in with Google, the key is made on the member's machine, and the issuer grants
+passes by the member's rule. Devices do not change. The design: [design/supabase-issuer.md](design/supabase-issuer.md);
+the code: [ARCHITECTURE.md](https://github.com/litvak-daniil/agent-device-access/blob/main/ARCHITECTURE.md), "Get a
 pass from the issuer".
 
 ## Member
@@ -18,19 +20,20 @@ pass from the issuer".
    rule covers (`GET /me`) and gets a pass for every device it covers, its kinds, for one day. Before every later
    order it checks the pass with the issuer ("Renewal"). A device your rule does not cover stops the command with the
    `member add` to ask the owner for. A bundle (`DEVICE_ACCESS_BUNDLE`, or one kept with `use`) is never replaced.
+   **A pass that grants `exec` is root on the device.**
 3. `device-access add <device>`, for a member who may add devices (`member add`'s default), works as the owner's `add`
-   ([README](../README.md), "Set it up" 1), for new names only. `device-access remove <device>` takes a device the
-   member added off the issuer's list; its node key comes back only through the owner or the member who added it.
+   ([README](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#add-a-device), "Add a device"),
+   for new names only. `device-access remove <device>` takes a device the member added off the issuer's list; its node
+   key comes back only through the owner or the member who added it.
 4. `device-access status`: the issuer, your rule, your pass, when it renews itself, and whether each device is online.
    `device-access devices`: the devices your rule covers.
 5. `device-access request <device>,.. [--kinds info] [--days 1] [--agent NAME]` gets a pass by your rule now and
    makes it the default user: for an agent name of its own (`--agent claude` makes its own key and pass,
    `<name>_claude` on the devices, used with `exec --sender <name>_claude` and revoked apart from yours), or narrower
    than the rule (`--kinds info`). A request outside your rule exits 1 with the `member add` that would widen it.
-6. `device-access logout` deletes the passes this machine got from the issuer, this machine's keys and the session,
-   without asking the issuer: each pass stays valid until it expires, useless without its key, and the next pass is for
-   a new key. If a key may have leaked, ask the owner to revoke its passes. The sign-in link stays; delete it to go back
-   to the local mode.
+6. `device-access logout` forgets this computer's passes, keys and session. The passes stay valid until they expire,
+   useless without their keys, and the next pass is for a new key: only the owner revokes. If a key may have leaked,
+   ask the owner to revoke its passes. The sign-in link stays; delete it to go back to the local mode.
 
 `DEVICE_ACCESS_ISSUER` and `DEVICE_ACCESS_ISSUER_KEY`, when set, win over the kept link
 ([`reference.md`](reference.md), "Configuration, all explicit").
@@ -51,19 +54,22 @@ pass from the issuer".
 
 ## Owner, once per group
 
-1. Set up the project as [`supabase/README.md`](../supabase/README.md) says. If the owner key comes from a computer
-   that granted passes before, run `device-access import` there once, before the first member.
+1. Set up the project as
+   [supabase/README.md](https://github.com/litvak-daniil/agent-device-access/blob/main/supabase/README.md) says. If
+   the owner key comes from a computer that granted passes before, run `device-access import` there once, before the
+   first member.
 2. On the owner's computer: `device-access login <sign-in link>`, then `device-access link` prints the link for the
-   members. `add`, `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer; `init` refuses. `add`
-   says which issuer and owner key the device will trust before it prints the line. The issuer registers at most 64
-   devices, one node key per name.
+   members. `add`, `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer. `add` says which
+   issuer and owner key the device will trust before it prints the line. The issuer registers at most 64 devices, one
+   node key per name.
 3. Optional, the second factor: `device-access mfa enroll` (TOTP). From then on the issuer takes the owner's commands
    only from a session that used it, and `login` asks for the code. Without one, any session of the owner works;
-   what that risks: [`SECURITY.md`](../SECURITY.md), "The issuer".
+   what that risks:
+   [SECURITY.md, "The issuer"](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#the-issuer).
 
 ## Revoke
 
-`device-access revoke <jti>`: the owner only, so that no member fills the owner record. The issuer refuses when the
+`device-access revoke <pass id>`: the owner only, so that no member fills the owner record. The issuer refuses when the
 board holds a newer owner record than its own, else publishes and reads it back; a device refuses the pass within 5
 minutes.
 
@@ -91,17 +97,6 @@ What a pass was asked for is kept in the store item `renewal:<name>` (the file `
 b64 of JSON: `jti`, `sender_key`, `devices`, `kinds`, `days`, `agent`, `granted`, `failed_at`, `failure`; no secret).
 Every pass the issuer granted to this machine is listed in `issuer-passes` (b64 of JSON `{jti: {"exp", "sub"}}`)
 until it expires, so that `logout` deletes and names a replaced pass too.
-
-## Why Google sign-in reaches the user the owner added
-
-Public sign-up is off (`supabase/config.toml`, `enable_signup = false`). `member add` creates the user with the email
-confirmed, and the member's first Google sign-in links to it. Supabase,
-<https://supabase.com/docs/guides/auth/identities>, "How Auth links identities": "When a new user signs in with OAuth,
-Auth looks for an existing user with the same email address." "If it finds one, it links the new identity to that
-user." With sign-up off, the source (supabase/auth at 0725a1d, `internal/api/external.go`,
-`createAccountFromExternalIdentity`) links in the `models.LinkAccount` case and checks `if config.DisableSignup {`
-only in the `models.CreateAccount` case; `internal/models/linking.go` `DetermineAccountLinking` takes only verified
-emails. Any other account gets "Signups not allowed for this instance".
 
 ## What the issuer keeps about a member
 

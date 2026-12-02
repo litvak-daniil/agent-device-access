@@ -33,8 +33,7 @@ Non-goals:
 The owner sets up the project once (`supabase/README.md`) and adds members (§3.11). A member logs in and gets passes
 by the rule on the member's own key (§3.11.7, §3.12). Orders are unchanged. A revoke marks the pass and publishes the
 next owner record from the issuer (§3.3.5, §3.8). In issuer mode `add` gets the owner key and the signed invite from
-the issuer and registers the node key, `pass` makes the sender key locally and has the issuer sign the pass, and
-`init` refuses.
+the issuer and registers the node key, and `pass` makes the sender key locally and has the issuer sign the pass.
 
 ### 3.2 Issuer mode, all explicit
 
@@ -142,14 +141,8 @@ place frees when a pass expires; passes are 1 day by default.
 
 ### 3.10 Renewal of a pass from the issuer, in the CLI
 
-When the CLI gets a pass from the issuer, it keeps what the pass was asked for beside it, in the store item
-`renewal:<name>` (`cli/renewal.go`). Before `info` and `exec` send an order with that pass, the CLI checks it
-(§3.12.5) and, once less than half of its life is left (from when the CLI got it to its `exp`) or it has run out,
-sends `POST /pass` on the same sender key: what the pass was asked for, cut to the rule of the moment. The old pass is
-not revoked and counts toward the cap of §3.9 until its `exp`. A failure leaves a valid pass in use and is not retried
-for an hour; a pass that cannot carry the order stops the command. `info`, `exec`, `request`, `use` and `logout` take
-a flock on `<config dir>/renewal.lock` and look again under it. The item applies to the pass of its `sender_key`, so a
-bundle kept with `use` (another key) never renews.
+[docs/issuer.md, "Renewal"](../issuer.md#renewal) (`cli/renewal.go`). The old pass is not revoked and counts toward
+the cap of §3.9 until its `exp`.
 
 ### 3.11 The member flow
 
@@ -159,8 +152,15 @@ with no dashboard, no variable and no request before the first `exec`.
 1. **Sign-in link.** `<project URL>#<publishable key>`, both public. `login <sign-in link>` keeps it in
    `<config dir>/sign-in-link`; `openIssuer` reads `DEVICE_ACCESS_ISSUER` first, then the kept link, else the local
    mode. `link` prints the link of the issuer in use; `logout` keeps the link.
-2. **Sign-in.** `login` opens Google by default (`--provider github`, `--password`). Sign-up stays off: Auth links a
-   Google identity to the existing user of its verified email (docs/issuer.md).
+2. **Sign-in.** `login` opens Google by default (`--provider github`, `--password`). Sign-up stays off
+   (`supabase/config.toml`, `enable_signup = false`): `member add` creates the user with the email confirmed, and the
+   member's first Google sign-in links to it. Supabase, <https://supabase.com/docs/guides/auth/identities>, "How Auth
+   links identities": "When a new user signs in with OAuth, Auth looks for an existing user with the same email
+   address." "If it finds one, it links the new identity to that user." With sign-up off, the source (supabase/auth at
+   0725a1d, `internal/api/external.go`, `createAccountFromExternalIdentity`) links in the `models.LinkAccount` case and
+   checks `if config.DisableSignup {` only in the `models.CreateAccount` case; `internal/models/linking.go`
+   `DetermineAccountLinking` takes only verified emails. Any other account gets "Signups not allowed for this
+   instance".
 3. **Members.** The `rules` table is the list of members. `POST /member-add` `{"email", "devices", "kinds",
    "max_days", "may_add_devices"}` (owner) finds the Auth user of the email (`issuer_user_id`) or creates one with
    Auth's admin API (`email_confirm: true`), then `issuer_member_add` writes the rule. A new rule's `sub` is the
@@ -241,14 +241,10 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
    see what a pass says. Only invites are signed from a CLI-built payload, after the checks of §3.3.6.
 4. Cloudflare Workers: Ed25519 is there, but login and the database would be built by hand.
 
-## 5. Cross-cutting
+## 5. Rollback
 
-1. Security: whoever controls the Supabase project can sign any pass (put a second factor on that account). The
-   function checks every caller with Auth, rules are checked on the server, and users never see each other's rows.
-2. Rollout: a test project with a test owner key first, then the real key and its state (§3.8.5). Rollback: unset
-   `DEVICE_ACCESS_ISSUER` and delete the sign-in link; the local owner key is still there unless the owner removed it.
-3. Observability: the `audit` table; the function logs one line per call without secrets.
-4. Consumers: only this repository's CLI; devices are unchanged.
+Unset `DEVICE_ACCESS_ISSUER` and delete the sign-in link: the CLI is back in the local mode, with the local owner key
+unless the owner removed it.
 
 ## 6. Defaults chosen here (changeable)
 

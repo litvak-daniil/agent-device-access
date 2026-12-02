@@ -1,23 +1,21 @@
 # agent-device-access wire contract v3: no server of ours, one outbound port
 
-Status: v3 of 2026-11-20. v3 replaces our HTTP relay with public infrastructure: the **board** (signed records in
-the Mainline DHT, written and read through public Pkarr HTTPS gateways) and the **channel** (encrypted ephemeral
-events through public Nostr relays over wss). A device needs only outbound TCP 443 and DNS. Trust stays where v2 put
-it: an owner-signed token (the pass), a sender-signed order and a device-signed answer, all checked on the device and
-by the sender; gateways and relays are trusted for nothing. Everything v3 changes is marked **(v3)**; the decisions
-D1-D11 (the owner's) and E1-E29 (taken while implementing, E15-E21 after two fresh-context reviews, E22-E28 after a
-third, E29 with the release line) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 that showed the transport
-works: a device in a VM limited to outbound TCP 443 and DNS wrote and read board records through public Pkarr
-gateways and exchanged test orders and answers through public Nostr relays, three runs, all passed; what v3 itself
-was tested with is in docs/reference.md, "Status". One binary, `device-access`, plays the owner, the users and the
+Status: v3, in force since 2026-11-20; what it was tested with is in docs/reference.md, "Status".
+
+v3 replaces our HTTP relay with public infrastructure: the **board** (signed records in the Mainline DHT, written and
+read through public Pkarr HTTPS gateways) and the **channel** (encrypted ephemeral events through public Nostr relays
+over wss). A device needs only outbound TCP 443 and DNS. Trust stays where v2 put it: an owner-signed token (the pass),
+a sender-signed order and a device-signed answer, all checked on the device and by the sender; gateways and relays are
+trusted for nothing. Everything v3 changes is marked **(v3)**; the decisions D1-D11 (the owner's) and E1-E30 (taken
+while implementing) are listed at the end with their reasons. "The probe" below is the run of 2026-11-20 in which a
+VM limited to outbound TCP 443 and DNS wrote and read board records through public Pkarr gateways and exchanged test
+orders and answers through public Nostr relays. One binary, `device-access`, plays the owner, the users and the
 device (D9).
 
 Everything here is bytes on the wire and files on disk, independent of language and OS. The contract suite
 (`contract/`) drives a node as a black box through in-process fakes of the board and the channel and through the
 node's direct port; the flow test (`tests/flow/test_flow.py`) drives an installed node on a Linux VM, with the fakes
-or with the public infrastructure. The wire and the device's state are those of commit 16b7710 (the first v3, with a
-Python CLI) plus three additions: the file `published.txt`, the short-invite record (D11; read only by `join`), and
-the field `relays` of `/health`. A device installed from 16b7710 works with this binary unchanged.
+or with the public infrastructure.
 
 ## Parties and keys
 
@@ -139,16 +137,18 @@ from the store and never checked again. The numbers stay as the other documents 
    under the same id is checked again): its signature is not checked yet, so anyone who holds an owner-signed token,
    even an expired or revoked one, or no token at all, could fill the disk with such orders; a later copy of the same
    message is refused again by the same check (time moves forward, a revoked pass stays listed until a day after it
-   expired, E7, and a signature that does not check never will). **(v3, E16)** The channel sends no answer to an order
-   refused at check 0 or 1, the direct port does.
+   expired, E7, and a signature that does not check never will). **(v3, E30)** A refusal at checks 5–8 of an order
+   issued more than 1230 s ago is not journaled or stored either: no later copy can pass check 8. **(v3, E16, E30)** The
+   channel runs checks 0 and 1 when an order arrives, before it takes a place in the queue, and drops an order that
+   fails them without an answer (Channel 7.1); the direct port answers it.
 10. `bad args`: the kind's arguments are missing or of the wrong type.
 
-The journal entry of every order handled (not repeats, not refusals at checks 0–4) carries `sender` = the token's
-`sub` and **(v3)** `path` = `nostr` or `direct`. No token, key, command or signature is journaled. The node logs one
-line per order to its standard error: `order "<id>" "<kind>" from <sender> via <path>: <decision> <reason>` (ids and
-kinds quoted with `%q`), `from an unchecked sender` for checks 0–1, `; not stored` for checks 0–4, and
-`order "<id>": a repeat, the first answer is sent again` for a repeat that is answered. The command text is not
-logged.
+The journal entry of every order handled (not repeats, not the refusals that are not stored) carries `sender` = the
+token's `sub` and **(v3)** `path` = `nostr` or `direct`. No token, key, command or signature is journaled. The node
+logs one line per order to its standard error: `order "<id>" "<kind>" from <sender> via <path>: <decision> <reason>`
+(ids and kinds quoted with `%q`), `from an unchecked sender` for checks 0–1, `; not stored` for the refusals that are
+not stored, and `order "<id>": a repeat, the first answer is sent again` for a repeat that is answered; an order the
+channel drops is logged as a drop (Channel 7.1). The command text is not logged.
 
 ## Board (v3)
 
@@ -252,14 +252,15 @@ redirect of the websocket upgrade: it fails like a refused upgrade.
    then they wait in the queue and the node logs it.
    1. Every event is checked (id, signature, kind 25801, `p` = own key) before its id counts as seen (E3); the last
       4096 ids seen are kept, so the copies from several relays run once. The content must be at most 65,536
-      characters, open with the node's X25519 key, and be `{"token":<string>,"order":<string>}`; anything else is
-      dropped, and drops are logged at once and then at most once a minute, counted by reason. At most 64 orders wait.
+      characters, open with the node's X25519 key, and be `{"token":<string>,"order":<string>}`, and **(v3, E30)** the
+      order must pass Node checks 0 and 1; anything else is dropped, and drops are logged at once and then at most once
+      a minute, counted by reason. At most 64 orders wait.
       **(v3, E17)** A copy of an order still queued or running (another event, the same order id) is dropped, so a
       long order that the sender resubmits is answered once. **(v3, E24)** A repeat (Node checks 9) gets its stored
       answer on the channel at most once per 5 s per order id (half the sender's 10 s, so a sender's copy is never the
       one dropped), and not at all once its `issued_at` is more than 1230 s behind the corrected time (600 s of the
       order window plus 630 s, the longest patience, Senders 4); a repeat not answered is dropped and logged as a drop.
-      The direct port answers every repeat.
+      The direct port answers every repeat whose answer is still kept (State on disk 2).
    2. Orders run one at a time (across the channel and the direct port), with the checks above, then the answer events
       are published to every connected relay at once; an answer is delivered when one relay took every event of it
       (`["OK", <id>, true, ...]`). **(v3, E25)** The node then goes on to the next answer without waiting for the
@@ -267,8 +268,8 @@ redirect of the websocket upgrade: it fails like a refused upgrade.
       is done, so a relay that takes events and never answers OK holds one answer at a time. A relay that refuses
       with `rate-limited...` is skipped for 10 s, one with `banned...` for 5 minutes (D5). An answer no relay took
       waits in memory and is sent again when a relay connects or after 5 s; after 10 minutes, or when 256 wait, the
-      oldest is dropped and logged (E4). The answer itself is in `answers.jsonl`: the sender's next copy of the order
-      gets it as a repeat.
+      oldest is dropped and logged (E4). The answer itself is in `answers.jsonl` for at least 1230 s (State on disk 2):
+      the sender's next copy of the order gets it as a repeat.
 8. Sender: subscribes `{"kinds":[25802],"#p":[<own Nostr pubkey>],"limit":0}` on every relay of the device record and
    waits for EOSE (at least one relay must take it, else it fails loud), then publishes the order event to every
    relay that took the subscription (at least one must take the first copy, else it fails loud); **(v3, E25)** the
@@ -306,14 +307,15 @@ hour later (a node runs on a device that does not sleep).
 ## Direct port
 
 `POST /orders` (order message → 200 `{"answer":"<signed answer>"}`, the same checks, `path` = `direct`),
-`GET /journal` → `[{"at","order_id","sender","kind","decision","reason","path"}]`, `GET /health` →
-`{"name","node_key","link_up","relays"}`, as in v2. **(v3, E28)** Until the clock's sources first agree (Clock),
-`POST /orders` answers 503 `{"error":"..."}` and runs nothing, as the channel waits (E18). **(v3)** `link_up` is
-true while at least one relay holds the node's subscription, `relays` says it per relay URL (added with D11 for
-`check`; a node of 16b7710 has no `relays`). **(v3, E26)** `join` and `check` follow no redirect of what answers on
-the port. Body limit 1 MiB. When another program holds the address, the node
-logs it and tries again every 5 s; the channel runs meanwhile. When an answer cannot be written to disk, the node
-exits, on the channel and the direct port alike.
+`GET /journal` → `[{"at","order_id","sender","kind","decision","reason","path"}]`, **(v3, E30)** the newest 1000
+entries, oldest first, `GET /health` → `{"name","node_key","link_up","relays"}`, as in v2. **(v3, E28)** Until the
+clock's sources first agree (Clock), `POST /orders` answers 503 `{"error":"..."}` and runs nothing, as the channel
+waits (E18). **(v3)** `link_up` is true while at least one relay holds the node's subscription, `relays` says it per
+relay URL (added with D11 for `check`). **(v3, E26)** `join` and `check` follow no redirect of what answers on the
+port. Body limit 1 MiB. **(v3, E30)** A request's header must arrive within 10 s and the whole request within 30 s;
+an idle connection is closed after 1 minute; there is no write timeout, since `POST /orders` answers when its order
+is done. When another program holds the address, the node logs it and tries again every 5 s; the channel runs
+meanwhile. When an answer cannot be written to disk, the node exits, on the channel and the direct port alike.
 
 ## Node behaviour
 
@@ -357,12 +359,10 @@ Windows a service, in the same order, at the paths of docs/reference.md, "What r
    7. `systemctl daemon-reload`, `enable`, `restart`;
    8. waits up to 15 s for `GET /health` with the invited name, prints the node key of the seed in
       `node-key.txt` (fails naming both keys when the process on the port reports another), the gateways' answers to
-      the enrollment record, and whether a relay holds the subscription;
-   9. removes `/usr/local/bin/device-access-node`, where the node of 16b7710 installed itself, only now that the new
-      unit runs the new binary.
+      the enrollment record, and whether a relay holds the subscription.
    Joining again with a new invite replaces binary, env file and unit and keeps the state directory and the node key.
 2. `device-access uninstall [--purge]`: `systemctl disable --now`, removes the unit, `/etc/device-access`,
-   `/usr/local/bin/device-access` and `/usr/local/bin/device-access-node`, and the `.tmp` files a cut join leaves;
+   `/usr/local/bin/device-access`, and the `.tmp` files a cut join leaves;
    `--purge` also removes `/var/lib/device-access` with the node key, and `/var/lib/device-access.prev`, `.swap` and
    `.upgrade` (an upgrade's snapshot, a rollback's and the upgrade's status and log).
 3. **(D11)** `device-access check`, as root (Administrator on Windows): one `PASS` or `FAIL` line each for the
@@ -404,28 +404,33 @@ temp file, fsynced, renamed, and the directory fsynced.
 
 1. `node-key.txt`: the 32-byte Ed25519 seed as b64 text, 0600; created when missing, never replaced. **(v3)** The node's
    Nostr and X25519 keys are derived from it (D3) and kept nowhere.
-2. `answers.jsonl`: one line `{"order_id","answer","reply_x25519","order_sha256"}` per handled order (checks 5–10),
-   written before the answer is sent; loaded at start. **(v3)** `reply_x25519` is the reply key of the copy the answer
-   was given to, `order_sha256` the sha256 of its signed order (E15).
-3. `journal.jsonl`: one journal entry per line. A last line without `"\n"` in either file is cut at start (an
-   append a crash interrupted); any other line that does not parse stops the node.
+2. `answers.jsonl`: one line `{"order_id","answer","reply_x25519","order_sha256","issued_at"}` per handled order
+   (checks 5–10, Node checks 9), written before the answer is sent; loaded at start. **(v3)** `reply_x25519` is the
+   reply key of the copy the answer was given to, `order_sha256` the sha256 of its signed order (E15). **(v3, E30)**
+   `issued_at` is the order's; v0.10.0 wrote lines without it. Once the clock's sources first agree, and every 10
+   minutes after, the node drops each answer kept 1230 s on the monotonic clock whose order was issued more than
+   1230 s ago on the corrected time, and rewrites the file with the rest. Of the lines without `issued_at`, a refusal
+   is kept and any other answer is dropped once kept 1230 s.
+3. `journal.jsonl`: one journal entry per line, every entry kept; the node reads it line by line at start and holds
+   the newest entries for `GET /journal` (E30). A last line without `"\n"` in either file is cut at start (an append a
+   crash interrupted); any other line that does not parse stops the node.
 4. `running.json`: `{"order_id","message","path"}` of the order being executed; found at start, the order is answered
    `interrupted`, reason `node restarted while running`, journaled, and never run again. **(v3)** Nothing is pushed out:
    the sender's next copy gets that answer as a repeat (E5).
 5. **(v3)** `owner-record.txt`: b64 of the payload of the newest owner record the node took; loaded at start; a file
    the owner key does not check stops the node with an error naming it. **(v3)** No `outbox.jsonl` (E4), no
    `revocations.txt`.
-6. **(v3, E19)** `published.txt`: the timestamp of the device record the node wrote last; a node of 16b7710 never wrote
-   it, and a missing file is 0. A file that cannot be read or holds no timestamp stops the node with an error naming it.
+6. **(v3, E19)** `published.txt`: the timestamp of the device record the node wrote last; a missing file is 0. A file
+   that cannot be read or holds no timestamp stops the node with an error naming it.
 
 ## Senders
 
 1. **(v3, E6)** A sender takes a device's node key from its own token's `hosts`, reads the device record under that key
    from the board, and sends through the device's relays (Channel 8). The token is the only list of devices a sender
    needs, so a cloud agent needs nothing but its seed and its token.
-2. **(v3, D8, D10)** The CLI takes the user from `DEVICE_ACCESS_BUNDLE` when it is set (`--sender` or
-   `DEVICE_ACCESS_SENDER` must then name the same user or none); else from the store's item `sender:<name>`
-   (`<seed>:<token>`), the name being `--sender`, `DEVICE_ACCESS_SENDER`, or the default `use` kept. The token's `sub`
+2. **(v3, D8, D10)** The CLI takes the user from `DEVICE_ACCESS_BUNDLE` when it is set (`--sender` must then name the
+   same user or none); else from the store's item `sender:<name>` (`<seed>:<token>`), the name being `--sender` or
+   the default `use` kept. The token's `sub`
    must be the user's name, a name of the Encoding's alphabet, and its `sender_key` the seed's public key, and the
    token must be one signed blob, else it fails loud before anything is sent or stored. A pass that the CLI got from
    the issuer with `request` renews itself (docs/issuer.md, "Renewal"): the new pass replaces this item in the
@@ -461,7 +466,7 @@ The owner's (D1-D11), each with its reason:
    release asset of this repository (E29). Reason: no server of ours.
 8. D8 Cloud mode from the environment, one pass per agent. Reason: a cloud agent has no Keychain; its own narrow,
    short pass can be revoked alone. Since D10 the three variables are one, `DEVICE_ACCESS_BUNDLE`.
-9. D9 One Go binary for the three roles (owner `init`, `add`, `enroll`, `pass`, `revoke`, `devices`; user `use`,
+9. D9 One Go binary for the three roles (owner `add`, `enroll`, `pass`, `revoke`, `devices`; user `use`,
    `status`, `info`, `exec`; device `join`, `run`, `uninstall`), the Python CLI removed. Reason: an open-source tool
    in miniature, one artifact, the protocol code shared by both sides; BIP340 comes from btcec on both sides, not
    from a hand-written Python version (BIP340 calls its reference code not for production).
@@ -476,7 +481,7 @@ The owner's (D1-D11), each with its reason:
     code before the device's join can make the device join his owner key; `add` watches the record and fails loud,
     and both sides print the owner key to compare (docs/reference.md, "Known limits").
 
-Taken while implementing (E1-E29), each the smallest option that keeps the trust model:
+Taken while implementing (E1-E30), each the smallest option that keeps the trust model:
 
 1. E1 `v` is 3 in every signed payload. Reason: `hosts` changed shape and orders gained a field; a v2 party would
    misread them, and with `v` 3 it refuses them instead.
@@ -528,45 +533,42 @@ Taken while implementing (E1-E29), each the smallest option that keeps the trust
 22. E22 Clock samples are placed on the monotonic clock and count for an hour. Reason: the local clock stepped after
     the first samples (NTP after boot on a board without a real-time clock, `date -s`) left each relay's one
     handshake sample at the old offset; three relays of five outvoted the gateways and the corrected time stayed off
-    by the step for days (third review, finding 1). On the monotonic clock a step moves nothing, but a relay
-    connection that lives for days drifts with the crystal (100 ppm is 26 s in three days), so an old sample must
-    stop counting.
+    by the step for days. On the monotonic clock a step moves nothing, but a relay connection that lives for days
+    drifts with the crystal (100 ppm is 26 s in three days), so an old sample must stop counting.
 23. E23 Check 0 bounds the kind (1–64 bytes) and the reply key (b64 of 32 bytes) read before any signature check, and
     refusals at checks 2–4 are answered and logged but not journaled or stored. Reason: an expired or revoked pass
     (from a log, a commit, a revoked user), or a valid pass with an order its sender never signed, needs no sender
     seed, and each such order wrote lines of a size it chose (up to about 48 KB an event) to `answers.jsonl` and
     `journal.jsonl` and kept them in memory for ever: about 5 GB a day at one order a second, and a full disk stops
-    the node (third review, finding 2). E16 kept only checks 0–1 out of the store. Refusals at checks 5–8 stay
-    remembered: they need the sender's signature under a valid pass, and some would not hold for a later copy (an
-    order from the future must never run after the sender was told it was refused).
+    the node. E16 kept only checks 0–1 out of the store. Refusals at checks 5–8 stay remembered: they need the
+    sender's signature under a valid pass, and some would not hold for a later copy (an order from the future must
+    never run after the sender was told it was refused).
 24. E24 The channel answers a repeat of one order at most once per 5 s, and none once the order is older than 1230 s.
     Reason: anyone subscribed to the device's Nostr key on a public relay can record an order event and wrap its
     content in new events of his own key; each was a repeat that the node answered from its store, up to 13 events of
     about 55 KB each time, so a third party with no secret could get the node rate-limited or banned on every relay,
-    what E16 meant to prevent (third review, finding 3). The answer is sealed to the first reply key, so nothing
-    leaked; the cost was the publishing.
+    what E16 meant to prevent. The answer is sealed to the first reply key, so nothing leaked; the cost was the
+    publishing.
 25. E25 An answer, and a sender's order, goes on as soon as one relay took it; a relay still sending an earlier answer
     gets no new one. Reason: the node and the sender waited for every relay's OK, so one relay that forwarded events
     but never answered OK made every order take 15 s and the node's answers go out one per 15 s (a third user's `info`
-    ran out of its 30 s), though D5 says one relay is enough (third review, finding 4). Keeping a busy relay out
-    bounds what waits on it to one answer.
+    ran out of its 30 s), though D5 says one relay is enough. Keeping a busy relay out bounds what waits on it to one
+    answer.
 26. E26 The node follows no HTTP redirect of a gateway or a relay. Reason: Go's default client follows up to 10
     redirects (and coder/websocket maps ws to http for them), so a gateway or relay, or whoever controls its DNS or
     TLS, could answer `302 Location: http://192.0.2.1/...` or `http://169.254.169.254/...` and make the node, a root
     process, call any host and port inside the device's network, a 307 sending the signed packet again as a PUT body;
-    a redirect to `http://` also broke "it calls out on TCP 443 only" of docs/reference.md, "What runs where" (third
-    review, finding 5). The same
-    holds for root's `join` and `check` asking the direct port for `/health`: any local user can hold
+    a redirect to `http://` also broke "it calls out on TCP 443 only" of docs/reference.md, "What runs where". The
+    same holds for root's `join` and `check` asking the direct port for `/health`: any local user can hold
     `127.0.0.1:7701` while the node is not on it.
 27. E27 `join` removes an owner record of another owner key only after `node.env` names the new owner. Reason: it
     removed it before the enrollment record was published, so a join with another owner's invite that no gateway
     took said "nothing was installed" but left the running install without its revocations on disk; after a restart
     following a long outage (the BEP44 record may have expired) the node accepted the old owner's revoked passes until
-    they expired (third review, finding 6).
+    they expired.
 28. E28 The direct port answers 503 to an order until the clock's sources first agree. Reason: E18 made only the
     channel wait; at a boot with a stale clock an order on `127.0.0.1:7701` was checked against the local clock, so a
-    correct order was refused and its refusal remembered, or a local user's expired bundle ran (third review,
-    finding 7).
+    correct order was refused and its refusal remembered, or a local user's expired bundle ran.
 29. E29 `add` prints the one line first; without `--sha256` it reads the sha256 from `<download url>.sha256`, the
     line in `sha256sum`'s format that names the download's file, and the default download URL is the asset
     `device-access-linux-<arch>` of the release `ReleaseTag` of this repository (`cli/release.go`). That one GET goes over `https`
@@ -580,3 +582,16 @@ Taken while implementing (E1-E29), each the smallest option that keeps the trust
     and nothing on the Mac acts on its answer: the sha256 goes into the line, where the device checks the download
     against it. A sha256 read from the release catches a download other than the release's file, not a release
     that is not the owner's build; `--sha256` pins his own.
+30. E30 The channel runs Node checks 0 and 1 before an order takes a place in the queue; `answers.jsonl` keeps an
+    answer for at least 1230 s, then drops it once its order is more than 1230 s old, and a refusal of such an order
+    is not stored; `GET /journal` serves the newest 1000 entries; the direct port closes a connection that does not
+    send its request within 10 s for the header and 30 s in all. Reason: anyone who reads the device record can seal
+    an order to the node, and 64 junk envelopes filled the queue while an order ran, so every other order was
+    dropped; every answer stayed in memory and was read at every start, so a few thousand answers with 64 KiB of
+    output each exhaust a 512 MB board, and the service restarting it runs out of memory again; a connection that
+    sent half a header held a file descriptor of a root process for ever. 1230 s is the order window (600 s) plus the
+    longest patience of a sender (630 s, Senders 4), as in E24: a sender's own copies come within it, and after it
+    check 8 refuses any copy. Its cost: once an answer is dropped, only check 8 keeps a recorded copy from running
+    again, so most time sources moving the corrected time back by more than 630 s together could make it run again
+    while its pass is valid (docs/reference.md, "Known limits" 3). A node of v0.10.0 reads the new lines, as JSON
+    ignores the unknown field.

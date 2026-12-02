@@ -1,50 +1,58 @@
 # Reference
 
-What the [README](../README.md) leaves out: the tested quick start, the commands with examples, the configuration,
-where everything lives and the known limits. The code: [`ARCHITECTURE.md`](../ARCHITECTURE.md); the wire:
-[`CONTRACT.md`](../CONTRACT.md).
+The tested quick start, adding and updating a device, where everything lives, the configuration and the known
+limits. The code: [ARCHITECTURE.md](https://github.com/litvak-daniil/agent-device-access/blob/main/ARCHITECTURE.md);
+the wire: [CONTRACT.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md).
 
 ## Quick start: one device, two users
 
-The owner's computer, here a Mac, adds `jetson-1`, a Linux device with systemd, `curl` and `sudo`, and gives two users
-a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
+The owner's computer, here a Mac, adds `raspberry`, a Linux device with systemd, `curl` and `sudo`, and gives two
+users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
 
-1. Put the binary at `bin/device-access`: the README's download lines, or a build in a clone of this repository with
-   Go 1.27:
+1. Put the binary at `bin/device-access`: the
+   [README's download line](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#use-it), or a
+   build in a clone of this repository with Go 1.27:
 
        go build -o bin/device-access ./cmd/device-access
+
+   On Windows, in PowerShell, this line downloads `device-access.exe` and keeps it only when its sha256 matches; run
+   `.\device-access.exe` wherever the docs say `device-access`:
+
+       $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
 2. Add the device. `add` makes the owner key in the Mac's login Keychain when there is none, prints the lines for the
    device and waits until it has joined:
 
-       bin/device-access add jetson-1
+       bin/device-access add raspberry
 
-   On jetson-1, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
+   On raspberry, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
    device's arch, checks its sha256 and installs the node as a systemd service. Or type the two short lines printed
-   after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs: `add --arch amd64|armv7|armv6`):
+   after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs:
+   `add --arch amd64|armv7|armv6`):
 
        curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64
        chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
 
-   `add` ends with `jetson-1 is ready`. On the device, `check` prints one `PASS` line per part:
+   `add` ends with `raspberry is ready`. On the device, `check` prints one `PASS` line per part:
 
        sudo device-access check
 
 3. Give a pass per user or agent. Each prints a bundle, a secret like an API key, and the command that revokes it:
 
-       bin/device-access pass claude --devices jetson-1 --days 1
-       bin/device-access pass codex --devices jetson-1 --days 1
+       bin/device-access pass claude --devices raspberry --days 1
+       bin/device-access pass codex --devices raspberry --days 1
 
 4. Run a command with the bundle in the environment, or kept in the Keychain with `use -` (paste it, then Ctrl-D):
 
-       DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec jetson-1 -- uname -a
-       bin/device-access use - && bin/device-access exec jetson-1 -- uname -a
+       DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec raspberry -- uname -a
+       bin/device-access use - && bin/device-access exec raspberry -- uname -a
 
 ## Adding a device, in detail
 
 1. `add` signs with the owner key already in this computer's store and makes one only when there is none, so every
    device added here joins the same owner. A separate owner needs a store and config dir of its own:
-   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<name> XDG_CONFIG_HOME=<dir>`.
+   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<name> XDG_CONFIG_HOME=<dir>`. A member whose rule may add devices runs the same
+   `add`, for a new name, signed by the issuer ([issuer.md](issuer.md)).
 2. Linux is the default and needs `curl`, `sha256sum` and `sudo`. `--os macos` prints the line for Terminal (a
    launchd daemon); `--os windows` the line for PowerShell 5.1 or 7 run as Administrator (a Windows service).
 3. The one line carries the sha256 of each binary of the OS, read from the `.sha256` file beside it in the release;
@@ -52,7 +60,7 @@ a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
    names one binary, and `--sha256 <hex>` its sha256, say of your own build.
 4. The invite and the code reach `join` on stdin, never in its arguments; `join` with no argument asks on a terminal.
 5. An agent on the owner's computer runs `add` in the background, since it waits for the join, and hands the first
-   line to a person at the device, or runs it with `ssh -t jetson-1 "$line"` (`-t` lets sudo ask for the password;
+   line to a person at the device, or runs it with `ssh -t raspberry "$line"` (`-t` lets sudo ask for the password;
    the line then stands in the device shell's arguments while it runs).
 6. `sudo device-access check` says whether the service, the node key, the direct port, the board record and the relays
    work. On Windows, as Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`.
@@ -83,28 +91,9 @@ a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
 
 ## Commands
 
-`device-access` with no command lists them. Exit codes: 0 done, 1 an error or not done yet, 2 a usage error. `exec`
-exits with the device's exit code, or 255 when device-access failed or the device refused or cut the order (the
-reason is on stderr).
-
-1. Owner: `init`; `add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds
-   info,exec] [--relays ..] [--wait 10m]` (by default the binaries of its own release); `enroll <device>`
-   (finishes an `add` that stopped waiting); `remove <device>` (off the issuer's list and this machine's
-   `known_devices`; the device runs until `uninstall`, and a pass granted before works on it until it expires);
-   `pass <user> --devices a,b [--kinds info,exec] [--days 7]` (`--days` 1 to 30); `revoke <jti>` (the jti `pass`
-   printed); `devices`.
-2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 1] [--no-add]`,
-   `member list`, `member remove <email>`, `link` (prints the sign-in link), `import` ([`issuer.md`](issuer.md)).
-3. User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
-   passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. With an issuer ([`issuer.md`](issuer.md)): `login
-   [<sign-in link>] [--provider google|github]` or `login [<sign-in link>] --password --email <email>`; `logout`;
-   `mfa enroll`; `request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]`. With a pass that grants `exec`:
-   `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m]` and
-   `rollback <device> [--wait 5m]` ("Updating and rolling back").
-4. Device, as root or Administrator: `join [<code>|<invite>|-] [--gateways ..]`; `check`; `run [--env-file PATH]` (what
-   the service starts); `uninstall [--purge]`; `upgrade --binary PATH [--wait 2m] [--detach]` and
-   `upgrade --rollback [--wait 2m] [--detach]` (what `update` and `rollback` send; exit 0 done, 1 rolled back, 2 the
-   rollback failed too); `version`.
+`device-access` with no arguments lists every command with its flags. Exit codes: 0 done, 1 an error or not done yet,
+2 a usage error. `exec` exits with the device's exit code, or 255 when device-access failed or the device refused or
+cut the order (the reason is on stderr). `upgrade` exits 0 done, 1 rolled back, 2 the rollback failed too.
 
 A device is online while its board record is younger than 70 minutes (a node writes it at start and every hour);
 `status` and `devices` say so, and `info` and `exec` warn on stderr before they send an order to an offline one.
@@ -114,7 +103,7 @@ A device is online while its board record is younger than 70 minutes (a node wri
 `update` and `rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every node
 answers.
 
-1. `update jetson-1` takes the release file for the device's OS and arch of `--version` (default: this binary's
+1. `update raspberry` takes the release file for the device's OS and arch of `--version` (default: this binary's
    release) and its sha256 from `<file>.sha256`, or `--download-url` with `--sha256`. One `exec` downloads it to a temp
    file, checks the sha256 and runs its `upgrade --binary <file> --detach`. `update` then reads the device's upgrade
    status every 10 s: `ok` exits 0; `rolled-back`, `rollback-failed` or the end of `--wait` exits 1 after the last 40
@@ -135,7 +124,6 @@ answers.
    `--purge` removes them.
 6. A restore loses what the failed node wrote to the state: an order it answered runs again if it is sent again within
    its 10 minutes.
-7. A device of the pre-release layout (`/usr/local/bin/device-access-node`) moves to this layout on its first update.
 
 ## Examples
 
@@ -143,21 +131,23 @@ answers.
 bundle is a secret like an API key: never put it in a chat, a log or a commit. It goes into a cloud agent's secret
 `DEVICE_ACCESS_BUNDLE`, or is exported before starting a local agent (`export DEVICE_ACCESS_BUNDLE=<bundle>`). Then
 one sentence is enough: "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on
-jetson-1." The agent follows [`.claude/skills/agent-to-device/SKILL.md`](../.claude/skills/agent-to-device/SKILL.md).
+raspberry." The agent follows
+[SKILL.md](https://github.com/litvak-daniil/agent-device-access/blob/main/.claude/skills/agent-to-device/SKILL.md).
 
 ```console
-$ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
-$ device-access info jetson-1
+$ bin/device-access pass claude-cloud --devices raspberry --kinds info --days 1
+$ device-access info raspberry
 {"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.10.0"}
-$ device-access exec jetson-1 -- df -h /
-device-access: jetson-1 refused the order: kind not in token
+$ device-access exec raspberry -- df -h /
+device-access: your pass for raspberry allows info only; ask the owner for a pass with exec
 ```
 
-**A member** ([`issuer.md`](issuer.md)). The owner adds the person once and gives them the sign-in link:
+**A member** ([issuer.md](issuer.md)). The owner adds the person once and gives them the sign-in link:
 
 ```console
 $ device-access member add anna@example.com
-anna  anna@example.com  devices all  kinds info,exec  up to 1 days  adds devices
+anna  anna@example.com  devices all  kinds info,exec  up to 1 day  adds devices
+added anna@example.com as anna, a new user of the project, confirmed, without a password: they sign in with Google under that email; give them the sign-in link (device-access link)
 $ device-access link
 https://<ref>.supabase.co#<publishable key>
 ```
@@ -165,34 +155,21 @@ https://<ref>.supabase.co#<publishable key>
 Anna, on her machine:
 
 ```console
-$ device-access login https://<ref>.supabase.co#<publishable key>
-kept the sign-in link in ~/.config/device-access/sign-in-link: the later commands use https://<ref>.supabase.co without any variable
-logged in as anna@example.com (aal1); the session is in Keychain service device-access
-$ device-access exec jetson-1 -- uname -a
-device-access: got a pass of anna by your rule through the issuer: devices jetson-1, kinds info,exec, valid until 2026-12-02 13:10 UTC; it renews itself
-Linux <the machine's own hostname> 5.15.148-tegra ... aarch64 GNU/Linux
+$ device-access login 'https://<ref>.supabase.co#<publishable key>'
+log in with google in the browser within 5 min; if it does not open, open https://<ref>.supabase.co/auth/v1/authorize?...
+logged in as anna@example.com
+$ device-access exec raspberry -- uname -m
+device-access: got a pass of anna by your rule: devices raspberry, kinds info,exec, valid until 2026-12-03 13:10 UTC
+aarch64
 ```
 
-**Taking access away**, in the local mode; a device takes the revocation within 5 minutes:
+**Taking access away**, in the local mode:
 
 ```console
-$ bin/device-access revoke <jti>
-revoked <jti>; owner record rev_seq 1 with 1 unexpired revoked passes published; devices take it within 5 min. ...
-$ device-access exec jetson-1 -- true
-device-access: jetson-1 refused the order: token revoked
-```
-
-**Checking what I have**, with an issuer:
-
-```console
-$ device-access status
-issuer https://<ref>.supabase.co (from the sign-in link in ~/.config/device-access/sign-in-link)
-member anna (anna@example.com): devices all; kinds info,exec; passes of up to 1 days; may add devices
-user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
-renews itself by your rule from 2026-12-02 01:10 UTC (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again
-jetson-1  online (record published 12m0s ago, node v0.10.0)
-$ device-access devices
-jetson-1  node key <node key>  online (record published 12m0s ago, node v0.10.0)
+$ bin/device-access revoke <pass id>
+revoked <pass id>: devices refuse it within 5 min; one offline for over 2 hours may miss it: run revoke again when it is back
+$ device-access exec raspberry -- true
+device-access: raspberry refused the order: token revoked
 ```
 
 ## Configuration, all explicit
@@ -203,8 +180,7 @@ jetson-1  node key <node key>  online (record published 12m0s ago, node v0.10.0)
    files elsewhere.
 3. `XDG_CONFIG_HOME` (default `~/.config`, on Windows `%AppData%`): `device-access/` holds `known_devices`,
    `board-timestamps.json` (the newest timestamp verified per key: an older board record is refused), `renewal.lock`
-   and `sign-in-link`. `DEVICE_ACCESS_KNOWN_DEVICES` names another `known_devices` file, and `board-timestamps.json`
-   then sits next to it.
+   and `sign-in-link`.
 4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.
@@ -223,10 +199,13 @@ jetson-1  node key <node key>  online (record published 12m0s ago, node v0.10.0)
 3. The device's clock comes from the `Date` headers of the gateways and relays (a 443-only firewall drops NTP) and
    moves only when most sources, at least two, agree within 5 s: one lying source cannot move it, most of them can. A
    clock so far behind that TLS certificates are not yet valid reaches no source; a suspend leaves the device behind
-   by the time suspended, for up to an hour.
+   by the time suspended, for up to an hour. A device keeps an answer for at least 1230 s; after that only the
+   10-minute window of an order keeps a recorded copy from running again, so most sources moving the time back by more
+   than about 630 s together could make a device run such a copy again while its pass is valid.
 4. Gateways and relays see who talks to whom (Nostr keys, times, sizes), not contents. relay.damus.io bans an IP that
    sends more than about 5 events in 7 s; the other relays carry on.
-5. `answers.jsonl` on the device keeps every answer to an order signed under a valid pass and is never pruned.
+5. `answers.jsonl` on the device holds each answer, with the command's output, for at least 1230 s (about 20
+   minutes); `journal.jsonl` (who, which kind, the decision; no command) is never pruned.
 6. One order runs at a time on a device; a long `exec` (at most 600 s) holds the rest.
 7. The one line holds the one-time invite key and stays in the shell's history; it is worth nothing once `add` (or
    `enroll`) has pinned the device.
@@ -239,7 +218,8 @@ jetson-1  node key <node key>  online (record published 12m0s ago, node v0.10.0)
 
 ## Status
 
-Pre-1.0, version 0.10.0 ([`CHANGELOG.md`](../CHANGELOG.md)), wire contract v3, no outside security audit. It ran on:
+Pre-1.0, version 0.10.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
+wire contract v3, no outside security audit. It ran on:
 
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only

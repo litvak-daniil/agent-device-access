@@ -2,17 +2,31 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and
+   `DEVICE_ACCESS_KNOWN_DEVICES` (use `XDG_CONFIG_HOME`) are gone.
+2. Shorter output: `device-access` alone lists the commands in 42 lines, `revoke` takes a `<pass id>`, and durations
+   read `1 day`, `10 min`.
+3. `exec`, `update` and `rollback` with a pass without `exec` stop before anything is sent: `your pass for <device>
+   allows info only; ...`.
+4. The node drops an order whose pass the owner key did not sign before it takes a place in the queue, keeps an answer
+   in `answers.jsonl` for 1230 s instead of for ever, and closes a direct-port connection that does not send its
+   request in time; `GET /journal` serves the newest 1000 entries.
+5. `docs/` holds a GitHub Pages site: a landing page and the docs.
+
 ## 0.10.0 (2026-12-02)
 
-1. README and docs shortened.
-2. `logout` asks the issuer nothing: it deletes this machine's passes, its keys (the next pass is for a new key) and
+1. `logout` asks the issuer nothing: it deletes this machine's passes, its keys (the next pass is for a new key) and
    the session; the passes stay valid until they expire.
-3. Only the owner revokes: `POST /revoke` answers a member 403.
-4. `member add` gives passes of up to 1 day by default (was 7).
-5. A node key the issuer held is registered again only by the owner or by the member who added it; the owner's
+2. Only the owner revokes: `POST /revoke` answers a member 403.
+3. `member add` gives passes of up to 1 day by default (was 7).
+4. A node key the issuer held is registered again only by the owner or by the member who added it; the owner's
    registration makes a device his.
-6. Upgrade: `supabase/README.md`, "Updating a project of v0.9.0". A key that an older CLI made for an agent whose pass
-   has expired is not found by `logout`: delete its `request-key:<agent>` by hand.
+5. Upgrade a project: `supabase db push --remote` applies `20261202120000_issuer_retired_keys.sql`, then
+   `supabase functions deploy issuer`; no secret changes, and the v0.9.0 function runs on the new schema meanwhile. A
+   key that an older CLI made for an agent whose pass has expired is not found by `logout`: delete its
+   `request-key:<agent>` by hand.
 
 ## 0.9.0 (2026-12-01)
 
@@ -25,8 +39,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 3. `member add` with a narrower rule revokes the member's live passes it no longer covers.
 4. Before every `info` and `exec`, a pass from the issuer is checked (`GET /me`) and replaced by a pass by the rule
    when it was revoked, does not name the device, or names an old node key.
-5. The issuer keeps one node key per device name and at most 64 devices. Upgrade a project as `supabase/README.md`,
-   "Updating a project of v0.8.0 to passes by rule only", says.
+5. The issuer keeps one node key per device name and at most 64 devices. Upgrade a project, right after each other:
+   in the SQL editor `select node_key, count(*) from public.devices group by 1 having count(*) > 1` must return no
+   row; `supabase db push --remote` applies `20261201200000_issuer_rules_only.sql`; `supabase functions deploy
+   issuer`.
 6. `pass --days` is 1 to 30; `revoke` of a pass that expired over a day ago is refused; `add` through an issuer says
    which issuer and owner key the device will trust.
 
@@ -75,11 +91,3 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    bundle, `DEVICE_ACCESS_BUNDLE`. `add` prints one line to paste on the device, with the sha256 of the release
    binary, and two short lines to type.
 3. The optional issuer: a Supabase project that holds the owner key and grants passes by the owner's rules.
-
-## 0.2.0 (2026-11-20)
-
-Wire contract v2: a one-line install on a device, an HTTP relay in the middle, and the owner's command line in Python.
-
-## 0.1 (2026-11-20)
-
-Wire contract v1: the signed entrance contract, a Go node and a Python reference node.

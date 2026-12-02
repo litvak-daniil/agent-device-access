@@ -64,4 +64,4 @@ jobs:
       - name: publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes "Changes in CHANGELOG.md. Check a file with sha256sum -c <file>.sha256 and gh attestation verify <file> -R ${GITHUB_REPOSITORY}; docs/release.md rebuilds the same bytes."
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes "Changes in CHANGELOG.md. Check a file with sha256sum -c <file>.sha256 and gh attestation verify <file> -R ${GITHUB_REPOSITORY}."

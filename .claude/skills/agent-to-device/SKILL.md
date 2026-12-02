@@ -60,7 +60,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
    and never read the device's `node.env` or `node-key.txt` into the chat (Linux `/etc/device-access/` and
    `/var/lib/device-access/`, macOS `/etc/device-access/` and `/var/db/device-access/`, Windows
-   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `init`, `enroll`, `remove` and `member` are the owner's
+   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `enroll`, `remove` and `member` are the owner's
    commands: run one only when the owner asks you to (`docs/reference.md`, "Adding a device, in detail", has an agent
    run `add`). On a machine whose store holds an owner key they sign with that key: `add` attaches the new device to
    that owner, it does not make a new one.
@@ -76,24 +76,27 @@ These are the exit codes of `exec`. `info` prints the same messages on stderr, b
 a usage error exits 2.
 
 1. Exit code 0..254 with output on stdout: the command ran; the code is the device's.
-2. Exit 255 and `device-access: <device> refused the order: <reason>`: the device did not run it.
-   1. `kind not in token`: your pass does not allow that kind (often: no `exec`, only `info`). Tell the owner; do
-      not look for another way in.
+2. Exit 255 and `device-access: your pass for <device> allows info only; ...`: your pass has no `exec`, and nothing
+   was sent. Tell the owner; do not run the `request` the line may name unless the owner asked for it, and do not look
+   for another way in.
+3. Exit 255 and `device-access: <device> refused the order: <reason>`: the device did not run it. "token" in a reason
+   means your pass.
+   1. `kind not in token`: your pass does not allow that kind. Tell the owner; do not look for another way in.
    2. `token revoked` or `token expired`: the owner has to give you a new bundle.
    3. `host not in token`: your pass does not name this device.
    4. `kind not allowed on this host`: the device's install does not allow that kind.
    5. `order too old` or `order from the future`: the device's clock is off; tell the owner.
    6. `bad args`: the command was empty or the timeout outside 1-600.
-3. Exit 255 and `device-access: <device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
+4. Exit 255 and `device-access: <device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
    `node restarted while running`: the device restarted during the command, which never ran to its end and is never
    repeated by itself.
-4. Exit 255 and `no answer within`, `no relay of the device took`, or `no gateway serves a device record`: the device
+5. Exit 255 and `no answer within`, `no relay of the device took`, or `no gateway serves a device record`: the device
    or the network is not there. Run `device-access status`; do not repeat a changing command blindly, since it may
    have run.
-5. Exit 255 and `is not signed by`, `answers order ... of host`, `could not check the pass`, or `older than ... seen
+6. Exit 255 and `is not signed by`, `answers order ... of host`, `could not check the pass`, or `older than ... seen
    before`: the answer or the board record cannot be relied on. Stop and tell the owner; do not repeat a changing
    command.
-6. A stderr line `device-access: got a pass of ... by your rule`, `... was not renewed` or `... was not checked with
+7. A stderr line `device-access: got a pass of ... by your rule`, `... was not renewed` or `... was not checked with
    the issuer` is about a pass from the issuer, not about the device: the exit code is still the command's, so do not
    repeat the command for it. When the pass cannot carry the order instead (it ran out, or was revoked and no new one
    came), or the rule does not cover the device, the error says what to run or what to ask the owner.

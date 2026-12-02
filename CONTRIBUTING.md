@@ -41,6 +41,11 @@ fakes of the gateways and relays (`internal/fakes`); `DEVICE_ACCESS_TEST_NODE=<b
 against another build. `go test ./internal/issuervectors -update` rewrites
 `supabase/functions/issuer/testdata/vectors.json` after a deliberate format change; the TypeScript must then match.
 
+The device smoke ([`device-smoke.yml`](.github/workflows/device-smoke.yml), its steps in
+[`tests/smoke/device_smoke.py`](tests/smoke/device_smoke.py)) installs the node as a real service on a GitHub runner
+of each OS, against the public gateways and relays; it runs by hand and on a push to main that changes the Go code or
+`tests/smoke/`.
+
 The VM tests are not in CI. They need the Lima VM `device-access-test` (the create command is in
 `tests/flow/test_flow.py`), drive it as a Linux arm64 device, and stop it at the end. Say in the pull request which
 ones you ran.
@@ -55,8 +60,6 @@ ones you ran.
    a new number. Every bundle is masked in them.
 2. `live` publishes test records to the public gateways and relays: run it only when a change touches the board, the
    channel or the clock.
-3. `test_update_from_old_layout` needs `--old-node`, a node of commit 16b7710, which is not in the public history:
-   without it that test fails, so run the release variant above.
 
 ### The issuer test on a local Supabase
 
@@ -86,18 +89,3 @@ Each run makes an owner of its own with a fresh owner key; the function's log is
 With the local stack started, `supabase test db` runs the pgTAP scenarios of
 [`supabase/tests/issuer_rules_test.sql`](supabase/tests/issuer_rules_test.sql) in one transaction and rolls it back.
 Run `supabase db reset` first. Run it when a change touches `supabase/migrations/` or the function's calls to them; it is not in CI.
-
-## What is tested where
-
-1. **Go**, on Linux, macOS and Windows: every command in one process or as a child, against in-process fakes of the
-   gateways, the relays and the issuer; nothing is installed.
-2. **Smoke**, [`device-smoke.yml`](.github/workflows/device-smoke.yml): on a GitHub runner of each OS the machine is
-   owner, user and device, the node installed as a real service, against the public gateways and relays. Its steps
-   S1-S13 are in [`tests/smoke/device_smoke.py`](tests/smoke/device_smoke.py). It runs by hand and on a push to main
-   that changes the Go code or `tests/smoke/`.
-3. **VM**, `tests/flow`, by hand, Linux arm64 only (above). The [README](README.md)'s steps run in the smoke; the
-   Quick start of `docs/reference.md` and [`docs/issuer.md`](docs/issuer.md) against a real Supabase run only here.
-
-Not covered: the real issuer on any runner (it needs Docker and the VM); the macOS Keychain store and Windows'
-`%AppData%` config dir in the smoke, which uses a file store; a device offline for over 2 hours
-([`docs/reference.md`](docs/reference.md), "Known limits" 2); the browser's sign-in page.

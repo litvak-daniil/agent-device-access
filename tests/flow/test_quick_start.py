@@ -36,7 +36,9 @@ QUICK_START_URL = (
     "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64"
 )
 QUICK_START_CODE = "K7QM-3XRA-9TPW"
-AGENT_SENTENCE = "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."
+AGENT_SENTENCE = (
+    "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on raspberry."
+)
 
 BUILD_LINE = "go build"
 ADD_LINE = "bin/device-access add"
@@ -55,8 +57,8 @@ def lines_starting(lines: list[str], *prefixes: str) -> list[str]:
     return [line for line in lines if line.startswith(prefixes)]
 
 
-def readme_holds_agent_sentence() -> bool:
-    return AGENT_SENTENCE in " ".join((REPO / "README.md").read_text().split())
+def reference_holds_agent_sentence() -> bool:
+    return AGENT_SENTENCE in " ".join(QUICK_START.read_text().split())
 
 
 def test_the_quick_start_holds_the_lines_the_vm_test_runs() -> None:
@@ -70,7 +72,7 @@ def test_the_quick_start_holds_the_lines_the_vm_test_runs() -> None:
     assert len(device) == 2 and QUICK_START_URL in device[0] and QUICK_START_CODE in device[1], device
     assert len(users) == 2 and "<bundle>" in users[0] and " use - " in users[1], users
     assert len(set(named)) == 2, named
-    assert readme_holds_agent_sentence()
+    assert reference_holds_agent_sentence()
 
 
 @pytest.mark.quickstart
@@ -141,7 +143,7 @@ def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
     active = t.device("systemctl is-active device-access-node").stdout.strip()
     t.device("rm -f ~/d")
     ok = len(documented) == 2 and printed == expected and all(d.returncode == 0 for d in typed)
-    ok = ok and adding.returncode == 0 and "jetson-1 is ready" in said
+    ok = ok and adding.returncode == 0 and "raspberry is ready" in said
     ok = ok and checked.returncode == 0 and "FAIL" not in checked.stdout and active == "active"
     detail = f"lines as the Quick start's: {printed == expected}; exits {[d.returncode for d in typed]}; "
     detail += f"check exit {checked.returncode}; {active}; add: {said.strip()[-120:]}"
@@ -168,5 +170,5 @@ def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
     users_in_lines = {line.split()[2] for line in lines_starting(lines, BUNDLE_LINE)}
     removed = t.device("sudo device-access uninstall --purge")
     left = t.device("; ".join(f"test -e {path} && echo LEFT {path}" for path in DEVICE_ACCESS_PATHS) + "; true")
-    ok = users_in_lines <= senders and readme_holds_agent_sentence() and removed.returncode == 0
+    ok = users_in_lines <= senders and reference_holds_agent_sentence() and removed.returncode == 0
     t.record("Q5", ok and "LEFT" not in left.stdout, f"journal senders {sorted(senders)}; left {left.stdout.split()}")

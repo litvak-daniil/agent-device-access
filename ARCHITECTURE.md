@@ -9,22 +9,9 @@ or a declaration that is not there.
 
 ## The parties and what each holds
 
-1. **Owner**: in the store (the login Keychain, or 0600 files) the owner key (`owner-key`), the open invites
-   (`invite:<device>`, `short-code:<device>`), the ledger of passes (`passes`) and the revocations (`revocations`);
-   the pinned devices in `known_devices`. In issuer mode the issuer holds the key, the ledger and the revocations.
-2. **User**: its seed and the pass that names its public key, together the bundle (`DEVICE_ACCESS_BUNDLE`, or the
-   store item `sender:<name>`). From the issuer also `renewal:<name>`, `request-key[:<agent>]`, `request-agents`,
-   `issuer-passes` and `issuer-session`, and the file `<config dir>/sign-in-link`.
-3. **Device**: the node, a service of the OS. `node.env` holds its name, the owner's key, the gateways, the relays and
-   the allowed kinds; the state directory its key (`node-key.txt`), the answers (`answers.jsonl`), the journal and the
-   newest owner record. Paths per OS: `node/paths_<os>.go`.
-4. **Board**: two public Pkarr gateways in front of the Mainline DHT. **Channel**: three public Nostr relays. Both
-   are trusted for nothing (CONTRACT "Parties and keys" 4).
-5. **Issuer** (optional): one Supabase project with the owner seed as the function's secret, the rules, the
-   registered devices, the passes, the revocations and the audit (`supabase/migrations`).
-
-Each party keeps one secret, its Ed25519 seed; its Nostr and X25519 keys are derived from it
-([`keys.Derive`](keys/keys.go)).
+Who is who: [docs/how-it-works.md](docs/how-it-works.md#1-who-is-who); what each keeps where:
+[docs/reference.md](docs/reference.md#what-runs-where). Each party keeps one secret, its Ed25519 seed, and derives its
+Nostr and X25519 keys from it ([`keys.Derive`](keys/keys.go)).
 
 ## From a command to its code
 
@@ -38,7 +25,7 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
 
 ## Add a device
 
-1. **`add jetson-1` on the owner's computer** checks its flags, picks the release binaries of the OS and reads their
+1. **`add raspberry` on the owner's computer** checks its flags, picks the release binaries of the OS and reads their
    sha256, and makes the owner key when there is none. [`owner.add`](cli/owner.go),
    [`addOptions.downloads`](cli/owner.go), [`cli.readChecksums`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go),
    [`localMode.ensureKey`](cli/owner_local.go).
@@ -77,7 +64,7 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
 
 ## Give a pass locally
 
-1. **`pass claude --devices jetson-1 --days 1`** makes the user's key pair. [`cli.runPass`](cli/owner.go),
+1. **`pass claude --devices raspberry --days 1`** makes the user's key pair. [`cli.runPass`](cli/owner.go),
    [`owner.pass`](cli/owner.go).
 2. **Signing.** Every device must be pinned; the pass names each by name and node key, is signed with the owner key,
    and its jti goes to the ledger. [`localMode.signPass`](cli/owner_local.go), [`wire.Sign`](wire/blob.go); CONTRACT
@@ -128,7 +115,7 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
 
 `exec` and `info` take this path; CONTRACT "Senders", "Channel" and "Node checks" specify it.
 
-1. **`exec jetson-1 -- uname -a`** joins the words after `--` and waits for `--timeout-s` plus 30 s.
+1. **`exec raspberry -- uname -a`** joins the words after `--` and waits for `--timeout-s` plus 30 s.
    [`cli.runExec`](cli/user.go), [`cli.runInfo`](cli/user.go), [`cli.ask`](cli/user.go).
 2. **Load the pass**: the bundle or the store item; its `sub` and `sender_key` must match the user.
    [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go).
@@ -140,19 +127,24 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    copy. [`channel.Open`](channel/channel.go), [`Channel.Deliver`](channel/channel.go),
    [`Channel.publish`](channel/channel.go), [`Channel.reconnectLost`](channel/channel.go),
    [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go).
-6. **The device receives**: each relay's read loop checks its own events and drops copies.
+6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0 and 1
+   (an order id, kind and reply key; a pass the owner key signed) before an order takes a place in the queue.
    [`relayPool.relayLoop`](node/relays.go), [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go),
-   [`inbound.openOrder`](node/inbound.go), [`dropLog.drop`](node/inbound.go).
-7. **One order at a time**, once the clock's sources agree; the direct port hands its orders to the same function.
-   [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
-   [`node.directHandler`](node/direct.go).
-8. **The checks**, in order; the first failure refuses. [`wire.PeekOrder`](wire/order_id.go),
-   [`Node.check`](node/node.go), [`Revocations.Has`](node/revocations.go), [`Node.namedIn`](node/node.go),
-   [`Node.answerNotStored`](node/node.go); CONTRACT "Node checks".
+   [`inbound.openOrder`](node/inbound.go), [`node.openToken`](node/node.go), [`dropLog.drop`](node/inbound.go).
+7. **One order at a time**, once the clock's sources agree; the direct port, with its timeouts, hands its orders to the
+   same function. [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
+   [`node.directServer`](node/run.go), [`node.directHandler`](node/direct.go).
+8. **The checks**, in order; the first failure refuses. A refusal of an order issued more than 1230 s ago is not
+   stored: no later copy can pass check 8. [`wire.PeekOrder`](wire/order_id.go), [`Node.check`](node/node.go),
+   [`Revocations.Has`](node/revocations.go), [`Node.namedIn`](node/node.go), [`Node.answerNotStored`](node/node.go);
+   CONTRACT "Node checks".
 9. **Run**: `running.json` first, so a restart answers "interrupted" and never runs it again; then the shell, killed
    at the timeout. [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go),
    [`node.runShell`](node/exec_unix.go), [`node.runShell`](node/exec_windows.go), [`node.systemInfoText`](node/info.go).
 10. **Commit before sending**: the signed answer to `answers.jsonl`, then the journal. [`Node.commit`](node/node.go).
+    Every 10 minutes, once the clock's sources agree, the node drops the answers no copy of their order needs any more
+    and rewrites the file; it holds the newest journal entries for `GET /journal`. [`Node.pruneLoop`](node/node.go),
+    [`Node.pruneAnswers`](node/node.go), [`Store.rewriteAnswers`](node/state.go), [`node.appendJournal`](node/node.go).
 11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough.
     [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go), [`nostr.AnswerEvents`](nostr/channel.go),
     [`outbound.add`](node/outbound.go), [`outbound.flushLoop`](node/outbound.go),

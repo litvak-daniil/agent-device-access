@@ -53,7 +53,15 @@ asks first.
 
    For the owner key of a Mac, the Keychain item instead of the fresh one:
    `"$(security find-generic-password -s device-access -a owner-key -w)"`. `supabase secrets list` shows names and
-   digests only.
+   digests only. A missing secret answers every call with 500 `issuer misconfigured: <NAME> is not set`.
+   1. `OWNER_SEED`: b64url without padding of the 32-byte Ed25519 owner seed, the same text as the Keychain item
+      `owner-key`. Never logged or returned; whoever reads it can sign passes.
+   2. `ISSUER_ADMINS`: comma-separated Auth user ids of the owner. They may call the owner's routes, name any `sub` in
+      `/pass` and revoke any pass; with a verified second factor, only from a session that used it.
+   3. `PKARR_GATEWAYS`: comma-separated Pkarr gateway URLs, read before and after every revoke and written by it.
+   4. The runtime gives `SUPABASE_URL`, the project's API URL, and `SUPABASE_SECRET_KEYS`, its secret keys as JSON, of
+      which the function uses `default` toward PostgREST and Auth's admin API. Names starting with `SUPABASE_` are
+      reserved, so these two cannot be set by hand.
 9. An owner key that already signed records: before the first member, on the owner's computer, `device-access login
    <sign-in link>` (the link is `https://<ref>.supabase.co#<publishable key>`), then `device-access import`. It sends
    the last owner record and the ledger of granted passes, never the owner key, and publishes nothing.
@@ -71,43 +79,3 @@ Revocations and their room in the owner record: [`docs/issuer.md`](../docs/issue
 refusal, revocation, publication, invite, device and member change, and import is a row of the table `audit`; the
 function logs one line per call with the caller's id and `aal`, without secrets, tokens, passes or emails. How long to
 keep rows: [`docs/issuer.md`](../docs/issuer.md), "What the issuer keeps about a member" 6.
-
-### Updating a project of v0.8.0 to passes by rule only
-
-In this order, right after each other:
-
-1. In the SQL editor, `select node_key, count(*) from public.devices group by 1 having count(*) > 1` must return no
-   row, or the migration stops on its unique index and applies nothing.
-2. `supabase db push --remote` applies `20261201200000_issuer_rules_only.sql`.
-3. `supabase functions deploy issuer`. Between steps 2 and 3 the old function grants no pass and answers member
-   remove with 500; add no device then. Nothing is granted wrongly.
-
-No secret and no Auth setting changes. A member's CLI of v0.8.0 keeps working; a request outside the rule then exits 1.
-
-Rollback: a new migration that restores the old SQL functions (`issuer_request`, `issuer_approve`, `issuer_pending`
-from `20261128215654_issuer.sql`, `issuer_grant` with `p_request_id` from `20261130120000_issuer_live_pass_cap.sql`,
-`issuer_member_remove(uuid, uuid)` from `20261201120000_issuer_lab_members.sql`), then `supabase functions deploy
-issuer` from v0.8.0. The old function alone keeps failing as in step 3.
-
-### Updating a project of v0.9.0
-
-1. `supabase db push --remote` applies `20261202120000_issuer_retired_keys.sql`.
-2. `supabase functions deploy issuer`.
-
-No secret changes. The v0.9.0 function runs on the new schema, between the steps and after a rollback to it; there
-members still revoke their own passes. A CLI of v0.9.0 keeps working; its `logout` gets 403 from the new function,
-deletes its passes all the same and exits 1.
-
-## Secrets and settings the function reads
-
-A missing one answers every call with 500 `issuer misconfigured: <NAME> is not set`.
-
-1. `OWNER_SEED`: b64url without padding of the 32-byte Ed25519 owner seed, the same text as the Keychain item
-   `owner-key`. Never logged or returned; whoever reads it can sign passes.
-2. `ISSUER_ADMINS`: comma-separated Auth user ids of the owner. They may call the owner's routes, name any `sub` in
-   `/pass` and revoke any pass; with a verified second factor, only from a session that used it.
-3. `PKARR_GATEWAYS`: comma-separated Pkarr gateway URLs, read before and after every revoke and written by it.
-4. `SUPABASE_URL` (given by the runtime): the project's API URL.
-5. `SUPABASE_SECRET_KEYS` (given by the runtime): the project's secret keys as JSON; the function uses `default`
-   toward PostgREST and Auth's admin API. Names starting with `SUPABASE_` are reserved, so these two cannot be set by
-   hand.
