@@ -4,8 +4,8 @@ about: Something does not work as README.md or CONTRACT.md says
 labels: bug
 ---
 
-<!-- A security problem goes to SECURITY.md (private reporting), not here. Never paste a bundle, a seed, an invite,
-a short code or a pass: replace each with <bundle>, <seed>, <invite>, <code>, <pass>. -->
+<!-- A security problem goes to SECURITY.md (private reporting), not here. Never paste a bundle, a seed, an invite
+or a pass: replace each with <bundle>, <seed>, <invite>, <pass>. -->
 
 **What you ran** (the command, without secrets)
 

@@ -19,8 +19,7 @@ The owner starts with: add <device>, then member add <email> or pass <user> --de
 Every command in detail: docs/reference.md, https://github.com/litvak-daniil/agent-device-access
 
 owner (on the owner's computer):
-  add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds info,exec] [--relays wss://..] [--wait 10m]
-  enroll <device>                       pin a device that joined after add stopped waiting
+  add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds info,exec] [--wait 10m]
   remove <device>                       sign no new pass for the device
   pass <user> --devices a,b [--kinds info,exec] [--days 7]
   revoke <pass id>
@@ -46,7 +45,7 @@ issuer mode (without these and without a kept sign-in link: the local mode, the 
   DEVICE_ACCESS_ISSUER_KEY              its publishable key
   DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token instead of login (CI)
 device (as root, or Administrator on Windows):
-  join [<code>|<invite>|-] [--gateways URL,..]
+  join -                                the invite on stdin, as the line add prints pipes it
   check
   run [--env-file PATH]                 the node itself, what the service starts
   uninstall [--purge]
@@ -62,7 +61,6 @@ type command struct {
 
 var commands = map[string]command{
 	"add":       {"owner", runAdd},
-	"enroll":    {"owner", runEnroll},
 	"remove":    {"owner", runRemove},
 	"pass":      {"owner", runPass},
 	"revoke":    {"owner", runRevoke},

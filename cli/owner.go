@@ -10,7 +10,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +19,12 @@ import (
 )
 
 const (
-	inviteTTL = 24 * time.Hour
-	day       = 24 * time.Hour
+	// An invite expires when add stops waiting, plus inviteClockMargin: the device checks the expiry against its
+	// gateways' time, which may run some minutes ahead of the owner's clock, and must not refuse a line that add
+	// would still pin. maxWait caps add --wait, and so the invite, at a day.
+	maxWait           = 24 * time.Hour
+	inviteClockMargin = 5 * time.Minute
+	day               = 24 * time.Hour
 	// A node refuses a pass this long past its exp anyway, even with a clock a day behind.
 	revokedKeptAfterExpiry = day
 	pollEvery              = 5 * time.Second
@@ -73,14 +76,6 @@ func openOwner(e *env) *owner {
 	return o
 }
 
-func runEnroll(e *env, args []string) error {
-	device, _, err := positional(args, flag.NewFlagSet("enroll", flag.ContinueOnError))
-	if err != nil {
-		return err
-	}
-	return openOwner(e).enroll(device)
-}
-
 func runRevoke(e *env, args []string) error {
 	jti, _, err := positional(args, flag.NewFlagSet("revoke", flag.ContinueOnError))
 	if err != nil {
@@ -128,10 +123,9 @@ func runAdd(e *env, args []string) error {
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
 	kinds := flags.String("kinds", "info,exec", "")
-	relayList := flags.String("relays", strings.Join(relays(), ","), "")
 	wait := flags.Duration("wait", 10*time.Minute, "")
 	device, rest, err := positional(args, flags)
-	if err != nil || len(rest) > 0 {
+	if err != nil || len(rest) > 0 || *wait <= 0 {
 		return errUsage
 	}
 	target, err := findDeviceOS(*osName)
@@ -148,7 +142,7 @@ func runAdd(e *env, args []string) error {
 		return errors.New("--sha256 is the sha256 of one file: give it with --arch or --download-url")
 	}
 	return openOwner(e).add(addOptions{device: device, os: target, arch: *arch, downloadURL: *url, sha256: *sum,
-		kinds: wire.CommaList(*kinds), relays: wire.CommaList(*relayList), wait: *wait})
+		kinds: wire.CommaList(*kinds), wait: *wait})
 }
 
 func runPass(e *env, args []string) error {
@@ -178,23 +172,21 @@ type addOptions struct {
 	downloadURL string
 	sha256      string
 	kinds       []string
-	relays      []string
 	wait        time.Duration
 }
 
-func (opts addOptions) downloads() ([]download, string) {
+func (opts addOptions) downloads() []download {
 	if opts.downloadURL != "" {
-		return []download{{url: opts.downloadURL, sha256: opts.sha256}}, opts.downloadURL
+		return []download{{url: opts.downloadURL, sha256: opts.sha256}}
 	}
 	if opts.arch != "" {
-		url := releaseDownload(opts.os, opts.arch)
-		return []download{{url: url, sha256: opts.sha256}}, url
+		return []download{{url: releaseDownload(opts.os, opts.arch), sha256: opts.sha256}}
 	}
 	downloads := make([]download, 0, len(opts.os.archs))
 	for _, arch := range opts.os.archs {
 		downloads = append(downloads, download{url: releaseDownload(opts.os, arch.name), machines: arch.machines})
 	}
-	return downloads, downloads[0].url
+	return downloads
 }
 
 func readChecksums(downloads []download) error {
@@ -211,6 +203,8 @@ func readChecksums(downloads []download) error {
 	return nil
 }
 
+// add makes a new invite every time, which expires when add stops waiting: the invite of an earlier add is forgotten;
+// a device that ran its line runs the new one, and keeps its node key.
 func (o *owner) add(opts addOptions) error {
 	if !wire.NamePattern.MatchString(opts.device) {
 		return fmt.Errorf("%q is not a name: 1-64 letters, digits, - or _", opts.device)
@@ -224,26 +218,27 @@ func (o *owner) add(opts addOptions) error {
 	if err := wire.CheckKinds(opts.kinds); err != nil {
 		return err
 	}
-	if err := wire.CheckURLs("--relays", opts.relays, "ws://", "wss://"); err != nil {
+	if opts.wait > maxWait {
+		return fmt.Errorf("--wait %s is longer than an invite may live, %s", durationText(opts.wait), durationText(maxWait))
+	}
+	if err := wire.CheckURLs("DEVICE_ACCESS_RELAYS", relays(), "ws://", "wss://"); err != nil {
 		return err
 	}
-	downloads, shortURL := opts.downloads()
-	noSum := readChecksums(downloads)
+	downloads := opts.downloads()
+	if err := readChecksums(downloads); err != nil {
+		return fmt.Errorf("add prints no line without the download's sha256: %s; give --sha256 <hex of the file> with --arch or --download-url",
+			withoutControls(err.Error()))
+	}
 	if err := o.mode.ensureKey(); err != nil {
-		return err
-	}
-	if err := o.clearCode(opts.device); err != nil {
 		return err
 	}
 	ownerPub, err := o.mode.publicKey()
 	if err != nil {
 		return err
 	}
-	blob, inviteKey, err := o.invite(opts, ownerPub)
-	if err != nil {
-		return err
-	}
-	code, err := o.publishCode(opts.device, blob)
+	start, life := time.Now(), min(opts.wait+inviteClockMargin, maxWait)
+	exp, deadline := start.Add(life), start.Add(min(opts.wait, life))
+	blob, inviteKey, err := o.invite(opts, ownerPub, exp)
 	if err != nil {
 		return err
 	}
@@ -251,31 +246,14 @@ func (o *owner) add(opts addOptions) error {
 		// The kept sign-in link makes every owner command go to its group's issuer: say which one this device will trust.
 		o.out.say("this device will trust the owner key of %s: a pass works on it only when that issuer signed it", o.iss.identityText())
 	}
-	osName := opts.os.name
-	which := ""
-	if opts.downloadURL == "" && opts.arch == "" {
-		archs := opts.os.archNames()
-		which = fmt.Sprintf("for an %s device; add --arch %s for another", archs[0], strings.Join(archs[1:], "|"))
-	}
-	// The short lines stay beside the one line: a device with a screen but no copy-paste can only type them.
-	if noSum == nil {
-		o.out.say("on %s, %s:", opts.device, pasteWhere(osName))
-		o.out.print(oneLine(osName, downloads, blob))
-		o.out.say("no copy-paste there? type these two lines instead%s:", shortWhere(osName, true, which))
-	} else {
-		o.out.say("no one line to paste: %s; give --sha256 <hex of the download> with --arch or --download-url for it", withoutControls(noSum.Error()))
-		o.out.say("on %s, type these two lines%s:", opts.device, shortWhere(osName, false, which))
-	}
-	for _, line := range shortLines(osName, shortURL, code.code.String(), o.codeGateways()) {
-		o.out.print(line)
-	}
+	o.out.say("on %s, %s:", opts.device, pasteWhere(opts.os.name))
+	o.out.print(oneLine(opts.os.name, downloads, blob))
 	o.out.say("waiting up to %s for %s to join; its join must print the owner key %s", durationText(opts.wait), opts.device, wire.B64(ownerPub))
-	deadline := time.Now().Add(opts.wait)
-	record, err := o.waitForEnrollment(opts.device, inviteKey, deadline, func() error { return o.watchCode(code) })
+	record, err := o.waitForEnrollment(opts.device, inviteKey, deadline)
 	if err != nil {
 		return err
 	}
-	if err := o.pinAndUseUp(opts.device, record); err != nil {
+	if err := o.pinAndRegister(opts.device, record); err != nil {
 		return err
 	}
 	device, err := o.waitForDeviceRecord(record.DeviceKey, deadline)
@@ -290,62 +268,19 @@ func (o *owner) add(opts addOptions) error {
 	return nil
 }
 
-func (o *owner) codeGateways() string {
-	if slices.Equal(o.board.client.Gateways, wire.PublicGateways) {
-		return ""
-	}
-	return strings.Join(o.board.client.Gateways, ",")
-}
-
-func (o *owner) invite(opts addOptions, ownerPub ed25519.PublicKey) (string, ed25519.PublicKey, error) {
+// The invite's key lives only in this add: nothing is stored, so nothing can pin a device under it later.
+func (o *owner) invite(opts addOptions, ownerPub ed25519.PublicKey, exp time.Time) (string, ed25519.PublicKey, error) {
 	invitePub, invitePriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", nil, err
 	}
-	exp := time.Now().Add(inviteTTL).Unix()
-	if err := o.store.Write(inviteAccount(opts.device), fmt.Sprintf("%s:%d", wire.B64(invitePub), exp)); err != nil {
-		return "", nil, err
-	}
 	invite := wire.Invite{
 		V: wire.Version, Typ: "invite", Name: opts.device, OwnerKey: wire.B64(ownerPub),
-		InviteSeed: wire.B64(invitePriv.Seed()), Gateways: o.board.client.Gateways, Relays: opts.relays, Kinds: opts.kinds,
-		Exp: float64(exp),
+		InviteSeed: wire.B64(invitePriv.Seed()), Gateways: o.board.client.Gateways, Relays: relays(), Kinds: opts.kinds,
+		Exp: float64(exp.Unix()),
 	}
 	blob, err := o.mode.signInvite(invite)
 	return blob, invitePub, err
-}
-
-// enroll pins a device whose `add` stopped waiting before it joined.
-func (o *owner) enroll(device string) error {
-	invitePub, err := o.openInvite(device)
-	if err != nil {
-		return err
-	}
-	record, err := o.enrollment(device, invitePub)
-	if err != nil {
-		return err
-	}
-	if err := o.pinAndUseUp(device, record); err != nil {
-		return err
-	}
-	o.out.say("enrolled %s: node key %s; compare it with the key its join printed", device, record.DeviceKey)
-	return nil
-}
-
-func (o *owner) openInvite(device string) (ed25519.PublicKey, error) {
-	stored, found, err := o.store.Read(inviteAccount(device))
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, fmt.Errorf("no open invite for %s: run device-access add %s", device, device)
-	}
-	keyText, expText, _ := strings.Cut(stored, ":")
-	exp, err := strconv.ParseInt(expText, 10, 64)
-	if err != nil || exp <= time.Now().Unix() {
-		return nil, fmt.Errorf("the invite for %s expired; run device-access add %s again", device, device)
-	}
-	return wire.PublicKey(keyText)
 }
 
 var errNotJoined = errors.New("not joined yet")
@@ -354,8 +289,7 @@ var errNotJoined = errors.New("not joined yet")
 func (o *owner) enrollment(device string, invitePub ed25519.PublicKey) (records.Enrollment, error) {
 	packets, results := o.board.verified(invitePub)
 	if len(packets) == 0 {
-		return records.Enrollment{}, fmt.Errorf("%w: no gateway serves an enrollment record for %s (%s); run the line on the device; a record stays on the board about 2 hours, so after that run the same line again (it keeps the node key)",
-			errNotJoined, device, pkarr.ResultsText(results))
+		return records.Enrollment{}, fmt.Errorf("%w: no gateway serves an enrollment record for %s (%s)", errNotJoined, device, pkarr.ResultsText(results))
 	}
 	var found []records.Enrollment
 	for _, packet := range packets {
@@ -377,17 +311,23 @@ func (o *owner) enrollment(device string, invitePub ed25519.PublicKey) (records.
 	return found[0], nil
 }
 
-func (o *owner) waitForEnrollment(device string, invitePub ed25519.PublicKey, deadline time.Time, watch func() error) (records.Enrollment, error) {
+// A record read after the deadline is not taken: the deadline is never past the invite's expiry.
+func (o *owner) waitForEnrollment(device string, invitePub ed25519.PublicKey, deadline time.Time) (records.Enrollment, error) {
 	for {
 		record, err := o.enrollment(device, invitePub)
-		if !errors.Is(err, errNotJoined) {
-			return record, err
+		if err != nil && !errors.Is(err, errNotJoined) {
+			return records.Enrollment{}, err
 		}
 		if time.Now().After(deadline) {
-			return record, fmt.Errorf("%s did not join in time; the invite stays valid for %s: once the device ran the lines, run device-access enroll %s", device, durationText(inviteTTL), device)
+			why := "its enrollment record came after the wait"
+			if err != nil {
+				why = err.Error()
+			}
+			return records.Enrollment{}, fmt.Errorf("%s did not join in time (%s): run device-access add %s again and its new line on the device; a device that ran this line meanwhile joins again and keeps its node key",
+				device, why, device)
 		}
-		if err := watch(); err != nil {
-			return record, err
+		if err == nil {
+			return record, nil
 		}
 		time.Sleep(pollEvery)
 	}
@@ -413,26 +353,11 @@ func (o *owner) waitForDeviceRecord(deviceKey string, deadline time.Time) (recor
 	}
 }
 
-func (o *owner) pinAndUseUp(device string, record records.Enrollment) error {
-	pins, err := o.known.pinned()
-	if err != nil {
+func (o *owner) pinAndRegister(device string, record records.Enrollment) error {
+	if err := o.known.pin(device, record.DeviceKey); err != nil {
 		return err
 	}
-	if pinned, ok := pins[device]; ok && pinned != record.DeviceKey {
-		return fmt.Errorf("%s pins %s for %s, but the device that joined has %s; if it was reinstalled with --purge, compare the key its join printed and remove its line",
-			o.known.path, pinned, device, record.DeviceKey)
-	} else if !ok {
-		if err := o.known.pin(device, record.DeviceKey); err != nil {
-			return err
-		}
-	}
-	if err := o.mode.registerDevice(device, record.DeviceKey); err != nil {
-		return err
-	}
-	if err := o.store.Delete(inviteAccount(device)); err != nil {
-		return err
-	}
-	return o.clearCode(device)
+	return o.mode.registerDevice(device, record.DeviceKey)
 }
 
 func (o *owner) pass(user string, devices, kinds []string, days int) (string, wire.Token, error) {

@@ -12,7 +12,7 @@ from tests.flow.build import REPO
 from tests.smoke.device_smoke import DAY_S, token_of
 
 NODE_KEY = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
-# Nothing listens there: an add fails at the board, after it made the owner key.
+# Nothing listens there: an add makes the owner key, then waits for a join that no gateway can show.
 NO_GATEWAY = "http://127.0.0.1:9"
 
 

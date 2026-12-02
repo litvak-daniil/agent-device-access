@@ -1,4 +1,4 @@
-"""The flow of contract v3 on a Linux device with the one binary: add with a short code, orders through a reboot, a kill
+"""The flow of contract v3 on a Linux device with the one binary: add with the one line, orders through a reboot, a kill
 and a revocation, an impostor, and a clean uninstall.
 
 Device: the Lima VM `device-access-test`, created once with
@@ -7,8 +7,9 @@ Device: the Lima VM `device-access-test`, created once with
 `-m flow` uses the fakes of tests/fakes on the Mac's loopback; `-m live` the public gateways and relays, with an
 nftables table in the VM that passes only TCP 443 and DNS.
 
-  F1  the two short lines add prints, typed in the VM, exit 0; the unit is active and enabled.
-  F2  add says the device is ready; `devices` shows it online; `check` passes; a used or wrong code exits 1.
+  F1  the one line add prints, run in the VM, exits 0 and installs dist's binary; the unit is active and enabled.
+  F2  add says the device is ready; `devices` shows it online; `check` passes; `join` with the invite as an argument
+      exits 2 (it takes the invite only on stdin).
   F3  `info` returns the device's facts.
   F4  `exec` prints uname, df and the node's journal lines; a failing command's exit code comes back.
   F5  an info-only bundle is refused exec before the order goes out.
@@ -195,15 +196,15 @@ def purge_if_stopped_before_f9(t: Transcript) -> None:
         purge_device(t)
 
 
-def run_add(t: Transcript, args: list[str]) -> tuple[list[subprocess.CompletedProcess[str]], list[str], str]:
-    t.note(f"$ device-access {' '.join(args)}  (in the background; its two lines go to the device)")
+def run_add(t: Transcript, args: list[str]) -> tuple[subprocess.CompletedProcess[str], str, str]:
+    t.note(f"$ device-access {' '.join(args)}  (in the background; its one line goes to the device)")
     adding = subprocess.Popen([str(t.cli), *args], env=t.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     assert adding.stdout is not None
-    lines = [adding.stdout.readline().strip(), adding.stdout.readline().strip()]
-    typed = [t.device(f"cd ~ && {line}", timeout_s=300) for line in lines]
+    line = adding.stdout.readline().strip()
+    installed = t.device(f"cd ~ && {line}", timeout_s=300)
     rest, said = adding.communicate(timeout=360)
     t.note(f"add exited {adding.returncode}: {said.strip()} {rest.strip()}")
-    return typed, lines, f"exit {adding.returncode}: {said}"
+    return installed, line, f"exit {adding.returncode}: {said}"
 
 
 def f1_f2(flow: Flow) -> None:
@@ -211,20 +212,17 @@ def f1_f2(flow: Flow) -> None:
     binary = "device-access-linux-arm64"
     url, sha256 = flow.download.url(binary), sha256_of(DIST / binary)
     started = time.monotonic()
-    typed, lines, added = run_add(t, ["add", DEVICE, "--download-url", url, "--wait", "5m"])
+    installed, line, added = run_add(t, ["add", DEVICE, "--download-url", url, "--sha256", sha256, "--wait", "5m"])
     t.measured["add_wall_s"] = round(time.monotonic() - started, 2)
-    downloaded, installed = typed
     unit = t.device("systemctl is-active device-access-node; systemctl is-enabled device-access-node").stdout.split()
     joined = re.search(r"node key (\S+);", installed.stdout)
     enrolled = re.search(r"enrollment record published: (.*); the owner's add, while it waits", installed.stdout)
-    is_dist = sha256 in t.device("sha256sum ~/d").stdout
-    ok = lines[0] == f"curl -fLo d {url}"
-    ok = ok and lines[1].startswith("chmod +x d && printf %s ") and " | sudo ./d join" in lines[1]
-    ok = ok and downloaded.returncode == 0 and installed.returncode == 0 and is_dist and unit == ["active", "enabled"]
-    ok = ok and "read the invite under the code" in installed.stdout and joined is not None
+    is_dist = sha256 in t.device("sha256sum /usr/local/bin/device-access").stdout
+    ok = line.startswith(f'f=$(mktemp) && curl -fsSLo "$f" \'{url}\' && echo "{sha256}  $f" | sha256sum -c - ')
+    ok = ok and installed.returncode == 0 and is_dist and unit == ["active", "enabled"] and joined is not None
     ok = ok and enrolled is not None and re.search(r": 2\d\d", enrolled[1]) is not None
     shown = enrolled[1] if enrolled else None
-    t.record("F1", ok, f"lines exit {[d.returncode for d in typed]}; d is dist's: {is_dist}; unit {unit}; {shown}")
+    t.record("F1", ok, f"the line exit {installed.returncode}; installed is dist's: {is_dist}; unit {unit}; {shown}")
     assert joined is not None and ok, "F1 failed; nothing after it can run"
     flow.joined_key = joined[1]
     online_s = until(
@@ -233,15 +231,11 @@ def f1_f2(flow: Flow) -> None:
     ready = added.startswith("exit 0") and f"{DEVICE} is ready: node key {flow.joined_key}" in added
     checked = t.device("sudo device-access check")
     passed = checked.returncode == 0 and checked.stdout.count("PASS ") == 5 and "FAIL" not in checked.stdout
-    again = t.device(f"cd ~ && {lines[1]}")
-    used = again.returncode == 1 and "is used up" in again.stderr
-    gateways = f" --gateways {','.join(flow.gateways())}" if flow.fakes else ""
-    wrong = t.device(f"cd ~ && sudo ./d join 0000-0000-0000{gateways}")
-    refused = wrong.returncode == 1 and "no gateway serves a record under the code" in wrong.stderr
-    t.device("rm -f ~/d")
-    ok = ready and online_s is not None and passed and used and refused
+    argument = t.device("sudo device-access join eyJ2IjozfQ.c2ln")
+    refused = argument.returncode == 2 and "usage: device-access" in argument.stderr
+    ok = ready and online_s is not None and passed and refused
     detail = f"add {added[:120]}; online after {online_s} s; check exit {checked.returncode}; "
-    detail += f"the code again exit {again.returncode}; a wrong code exit {wrong.returncode}"
+    detail += f"join with an argument exit {argument.returncode}"
     t.record("F2", ok, detail)
     t.measured["binary_bytes"] = int(t.device("stat -c %s /usr/local/bin/device-access").stdout)
     t.measured["env_file_mode"] = t.device("sudo stat -c %a /etc/device-access/node.env").stdout.strip()

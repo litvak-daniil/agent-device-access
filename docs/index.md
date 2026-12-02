@@ -45,8 +45,8 @@ only the owner can revoke them.
 If your rule allows it (`device-access status` says "may add devices"), add a device under a new name of your choice:
 
 1. On your computer: `device-access add raspberry`. It prints one line and waits.
-2. On the device, in a terminal, as a user who may `sudo`: paste that line once. No copy-paste there? Type the two
-   short lines printed under it.
+2. On the device, in a terminal, as a user who may `sudo`: paste that line once. It downloads the binary, checks
+   its sha256 and installs it.
 3. Back on your computer, `add` says `raspberry is ready`.
 
 For a Mac, add `--os macos`. For a Windows PC, add `--os windows` and paste the line in PowerShell run as

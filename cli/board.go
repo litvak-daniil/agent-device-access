@@ -184,13 +184,24 @@ func (k knownDevices) pinned() (map[string]string, error) {
 	return pins, scanner.Err()
 }
 
-// pin and unpin hold the file's lock, so one never loses the other's change.
+// pin and unpin hold the file's lock, so one never loses the other's change. pin reads the pins inside the lock: a
+// name pinned already keeps its key, and another key for it is refused, so two adds for one name pin one device.
 func (k knownDevices) pin(device, key string) error {
 	unlock, err := lockBeside(k.path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	pins, err := k.pinned()
+	if err != nil {
+		return err
+	}
+	if pinned, found := pins[device]; found && pinned == key {
+		return nil
+	} else if found {
+		return fmt.Errorf("%s already pins %s for %s, but the device that joined has %s; if it was reinstalled with --purge, compare the key its join printed and remove its line",
+			k.path, pinned, device, key)
+	}
 	file, err := os.OpenFile(k.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

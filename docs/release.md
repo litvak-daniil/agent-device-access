@@ -43,7 +43,7 @@ The release serves its files as assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>`; GitHub answers these URLs with
 a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-<os>-<arch>` of its own release
 there and reads each `.sha256` for the one line, which checks that sha256 on the device before anything runs. To pin
-your own build, give `add --sha256` of the binary you built. The two short lines trust the HTTPS server alone.
+your own build, give `add --sha256` of the binary you built; without a sha256 `add` prints no line.
 
 ## Without a binary from the release
 

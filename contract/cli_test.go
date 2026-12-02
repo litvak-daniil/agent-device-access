@@ -21,7 +21,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
-	"github.com/litvak-daniil/agent-device-access/shortcode"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -71,7 +70,6 @@ func (c *cliStand) secret(account string) string {
 
 var (
 	inviteInLine = regexp.MustCompile(`^f=\$\(mktemp\) && curl -fsSLo "\$f" '[^']+' && echo "[0-9a-f]{64}  \$f" \| sha256sum -c - && chmod \+x "\$f" && printf '%s\\n' '([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)' \| sudo "\$f" join - && rm -f "\$f"$`)
-	codeInLine   = regexp.MustCompile(`^chmod \+x d && printf %s ([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}) \| sudo \./d join --gateways (\S+)$`)
 )
 
 func inviteOf(t *testing.T, printed string) string {
@@ -83,44 +81,6 @@ func inviteOf(t *testing.T, printed string) string {
 	}
 	t.Fatalf("no one line in %q", printed)
 	return ""
-}
-
-func codeOf(t *testing.T, line string) (shortcode.Code, []string) {
-	t.Helper()
-	match := codeInLine.FindStringSubmatch(strings.TrimSpace(line))
-	if match == nil {
-		t.Fatalf("no code in the line %q", line)
-	}
-	code, err := shortcode.Parse(match[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, wire.CommaList(match[2])
-}
-
-func codeRecord(t *testing.T, code shortcode.Code, gateways []string) *pkarr.Packet {
-	t.Helper()
-	pub := code.RecordKey().Public().(ed25519.PublicKey)
-	packet, _ := (&pkarr.Client{Gateways: gateways, HTTP: http.DefaultClient}).GetNewest(context.Background(), pub)
-	return packet
-}
-
-func inviteUnder(t *testing.T, line string) string {
-	t.Helper()
-	code, gateways := codeOf(t, line)
-	packet := codeRecord(t, code, gateways)
-	if packet == nil {
-		t.Fatalf("no record under the code %s", code)
-	}
-	sealed, err := records.ParseShortInvite(code.RecordKey().Public().(ed25519.PublicKey), *packet)
-	if err != nil || sealed == nil {
-		t.Fatalf("the record under the code: %v %v", sealed, err)
-	}
-	blob, err := code.Open(sealed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return blob
 }
 
 // join plays the device's half of `join`, which runs only on Linux with systemd.
@@ -145,7 +105,7 @@ func join(t *testing.T, blob string, nodeKey string, gateways []string, name str
 }
 
 func (c *cliStand) add(device string, joinAs func(printed []string)) ran {
-	return c.addWith([]string{device, "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "20s"}, 3, joinAs)
+	return c.addWith([]string{device, "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "20s"}, 1, joinAs)
 }
 
 func (c *cliStand) addWith(args []string, lines int, joinAs func(printed []string)) ran {
@@ -202,13 +162,7 @@ func newCLIStand(t *testing.T) *cliStand {
 			t.Log("node log:\n" + c.node.log())
 		}
 	})
-	added := c.add(nodeName, func(printed []string) {
-		blob := inviteUnder(t, printed[2])
-		if blob != inviteOf(t, printed[0]) {
-			t.Fatal("the code's record holds another invite than the one line")
-		}
-		join(t, blob, c.node.nodeKey, c.s.gatewayURLs(), "")
-	})
+	added := c.add(nodeName, func(printed []string) { join(t, inviteOf(t, printed[0]), c.node.nodeKey, c.s.gatewayURLs(), "") })
 	if added.code != 0 || !strings.Contains(added.stderr, nodeName+" is ready: node key "+c.node.nodeKey) {
 		t.Fatalf("add: %+v", added)
 	}
@@ -229,8 +183,8 @@ func with(bundle string) []string { return []string{"DEVICE_ACCESS_BUNDLE=" + bu
 func TestTheOwnerAddsADeviceAndTwoUsersReachIt(t *testing.T) {
 	c := newCLIStand(t)
 	known, _ := os.ReadFile(filepath.Join(c.home, "device-access", "known_devices"))
-	if string(known) != nodeName+" "+c.node.nodeKey+"\n" || c.secret("invite:"+nodeName) != "" {
-		t.Fatalf("known_devices %q; the invite is not used up", known)
+	if string(known) != nodeName+" "+c.node.nodeKey+"\n" {
+		t.Fatalf("known_devices %q", known)
 	}
 	alice, bob := c.bundle("alice", "info,exec"), c.bundle("bob", "info,exec")
 	first := c.run(with(alice), "exec", nodeName, "--", outErrExit3)
@@ -289,94 +243,62 @@ func TestAddAndPassPrintWhatTheyPromise(t *testing.T) {
 		{"add", "x", "--download-url", "https://x/a';rm", "--sha256", sha},
 		{"add", "x", "--download-url", "https://x/a?y=1", "--sha256", sha},
 		{"add", "x", "--download-url", "https://x/a", "--sha256", "abc"},
-		{"add", "x", "--download-url", "https://x/a", "--sha256", sha, "--relays", "https://r"},
 		{"pass", "dave", "--devices", "ghost"},
 	} {
 		if got := c.run(nil, args...); got.code != 1 || got.stdout != "" {
 			t.Fatalf("%v: %+v", args, got)
 		}
 	}
-	if got := c.run(nil, "add"); got.code != 2 {
-		t.Fatalf("add without a device: %+v", got)
+	if got := c.run([]string{"DEVICE_ACCESS_RELAYS=https://r"}, "add", "x", "--download-url", "https://x/a", "--sha256", sha); got.code != 1 || got.stdout != "" ||
+		!strings.Contains(got.stderr, `DEVICE_ACCESS_RELAYS: "https://r" is not a ws:// or wss:// URL`) {
+		t.Fatalf("add with a relay that is not ws(s): %+v", got)
+	}
+	for _, args := range [][]string{{"add"}, {"add", "x", "--download-url", "https://x/a", "--sha256", sha, "--relays", "wss://r"}} {
+		if got := c.run(nil, args...); got.code != 2 {
+			t.Fatalf("%v: %+v", args, got)
+		}
 	}
 	if got := c.secret("owner-key"); got != c.ownerSeed {
 		t.Fatalf("add replaced the owner key in the store: %q", got)
 	}
 }
 
-func TestTheShortCode(t *testing.T) {
+func TestAddPrintsTheOneLine(t *testing.T) {
 	c := newCLIStand(t)
-	printed := strings.Split(strings.TrimSpace(c.added.stdout), "\n")
-	code, gateways := codeOf(t, printed[2])
-	if len(printed) != 3 || printed[1] != "curl -fLo d https://downloads.example/device-access-linux-arm64" || strings.Join(gateways, ",") != strings.Join(c.s.gatewayURLs(), ",") {
-		t.Fatalf("add printed %q", printed)
-	}
 	owner, _ := wire.Seed(c.secret("owner-key"))
 	ownerKey := wire.B64(owner.Public().(ed25519.PublicKey))
-	if !strings.Contains(c.added.stderr, "on "+nodeName+", in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):\n") ||
-		!strings.Contains(c.added.stderr, "no copy-paste there? type these two lines instead (they do not check the download):\n") ||
-		!strings.Contains(c.added.stderr, "its join must print the owner key "+ownerKey+"\n") ||
-		!strings.Contains(c.added.stderr, "the short code "+code.String()+" reads as used now") {
-		t.Fatalf("add said %q", c.added.stderr)
+	if strings.Count(c.added.stdout, "\n") != 1 ||
+		!strings.Contains(c.added.stderr, "on "+nodeName+", in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):\n") ||
+		!strings.Contains(c.added.stderr, "its join must print the owner key "+ownerKey+"\n") {
+		t.Fatalf("add printed %q and said %q", c.added.stdout, c.added.stderr)
 	}
-	packet := codeRecord(t, code, gateways)
-	if packet == nil {
-		t.Fatal("no record under the used code")
-	}
-	if sealed, err := records.ParseShortInvite(code.RecordKey().Public().(ed25519.PublicKey), *packet); err != nil || sealed != nil || c.secret("short-code:"+nodeName) != "" {
-		t.Fatalf("the code is not used up: %v %v", sealed, err)
-	}
-
-	for _, byDefault := range []struct {
+	for _, byArch := range []struct {
 		args []string
 		url  string
 	}{
 		{[]string{"box-a", "--arch", "arm64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/" + cli.ReleaseTag + "/device-access-linux-arm64"},
 		{[]string{"box-b", "--arch", "amd64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/" + cli.ReleaseTag + "/device-access-linux-amd64"},
 	} {
-		got := c.addWith(byDefault.args, 3, func(printed []string) {
-			if !strings.Contains(printed[0], " '"+byDefault.url+"' ") || printed[1] != "curl -fLo d "+byDefault.url {
-				t.Errorf("%v printed %q", byDefault.args, printed)
+		got := c.addWith(byArch.args, 1, func(printed []string) {
+			if !strings.Contains(printed[0], " '"+byArch.url+"' ") {
+				t.Errorf("%v printed %q", byArch.args, printed)
 			}
 		})
-		if got.code != 1 || strings.Count(got.stdout, "\n") != 3 || !strings.Contains(got.stderr, "did not join in time") {
-			t.Fatalf("%v: %+v", byDefault.args, got)
+		if got.code != 1 || strings.Count(got.stdout, "\n") != 1 || !strings.Contains(got.stderr, "did not join in time") ||
+			!strings.Contains(got.stderr, "run device-access add "+byArch.args[0]+" again") {
+			t.Fatalf("%v: %+v", byArch.args, got)
 		}
 	}
-	boxC := []string{"add", "box-c", "--download-url", "http://downloads.example/device-access-linux-arm64", "--wait", "1s"}
-	first, _ := codeOf(t, strings.Split(c.run(nil, boxC...).stdout, "\n")[1])
-	again := c.run(nil, boxC...)
-	second, _ := codeOf(t, strings.Split(again.stdout, "\n")[1])
-	firstRecord := codeRecord(t, first, c.s.gatewayURLs())
-	if firstRecord == nil || !strings.Contains(again.stderr, "the short code "+first.String()+" reads as used now") || first == second {
-		t.Fatalf("add again: %+v", again)
-	}
-	if strings.Count(again.stdout, "\n") != 2 || !strings.Contains(again.stderr, "no one line to paste: the download URL is not https") {
-		t.Fatalf("add of an http download without --sha256: %+v", again)
-	}
-	if sealed, err := records.ParseShortInvite(first.RecordKey().Public().(ed25519.PublicKey), *firstRecord); err != nil || sealed != nil {
-		t.Fatalf("the first code still holds an invite: %v", err)
+	httpWithoutSum := c.run(nil, "add", "box-c", "--download-url", "http://downloads.example/device-access-linux-arm64", "--wait", "1s")
+	if httpWithoutSum.code != 1 || httpWithoutSum.stdout != "" ||
+		!strings.Contains(httpWithoutSum.stderr, "add prints no line without the download's sha256: the download URL is not https") {
+		t.Fatalf("add of an http download without --sha256: %+v", httpWithoutSum)
 	}
 	for _, args := range [][]string{{"add", "x", "--arch", "arm"}, {"add", "x", "--arch", "amd64", "--download-url", "https://x/a"},
 		{"add", "x", "--sha256", sha}, {"add", "x", "--os", "darwin"}, {"add", "x", "--os", "windows", "--arch", "armv7"}} {
 		if got := c.run(nil, args...); got.code != 1 || got.stdout != "" {
 			t.Fatalf("%v: %+v", args, got)
 		}
-	}
-
-	_, stranger, _ := ed25519.GenerateKey(rand.Reader)
-	hijacked := c.addWith([]string{"hijacked-box", "--download-url", "http://downloads.example/d", "--wait", "40s"}, 2, func(printed []string) {
-		code, gateways := codeOf(t, printed[1])
-		other, _ := wire.Sign(stranger, wire.Invite{V: wire.Version, Typ: "invite", Name: "hijacked-box", OwnerKey: wire.B64(stranger.Public().(ed25519.PublicKey)),
-			InviteSeed: wire.B64(stranger.Seed()), Gateways: gateways, Relays: c.s.relayURLs(), Kinds: []string{"exec"}, Exp: float64(time.Now().Add(time.Hour).Unix())})
-		sealed, _ := code.Seal(other)
-		key := code.RecordKey()
-		v, _ := pkarr.BuildRecord(key.Public().(ed25519.PublicKey), records.ShortInviteEntries(sealed))
-		packet, _ := pkarr.Sign(key, uint64(time.Now().Add(time.Second).UnixMicro()), v)
-		(&pkarr.Client{Gateways: gateways, HTTP: http.DefaultClient}).PutAll(context.Background(), key.Public().(ed25519.PublicKey), packet)
-	})
-	if hijacked.code != 1 || !strings.Contains(hijacked.stderr, "someone else who knows the code") {
-		t.Fatalf("a record of someone else under the code: %+v", hijacked)
 	}
 }
 
@@ -426,41 +348,25 @@ func TestOrdersAndTheirRefusals(t *testing.T) {
 	}
 }
 
-func TestEnrollRefusesWhatItCannotTrust(t *testing.T) {
+func TestAddRefusesWhatItCannotTrust(t *testing.T) {
 	c := newCLIStand(t)
 	timedOut := c.add("late-box", func([]string) {})
 	if timedOut.code != 1 || !strings.Contains(timedOut.stderr, "did not join in time") {
 		t.Fatalf("add without a join: %+v", timedOut)
 	}
+	// The device ran the first line after add stopped waiting: add again pins it once it runs the new line.
 	join(t, inviteOf(t, timedOut.stdout), c.node.nodeKey, c.s.gatewayURLs(), "")
-	if got := c.run(nil, "enroll", "late-box"); got.code != 0 || !strings.Contains(got.stderr, "enrolled late-box") || !strings.Contains(got.stderr, "reads as used now") {
-		t.Fatalf("enroll after the join: %+v", got)
+	late := c.add("late-box", func(printed []string) { join(t, inviteOf(t, printed[0]), c.node.nodeKey, c.s.gatewayURLs(), "") })
+	if late.code != 0 || !strings.Contains(late.stderr, "late-box is ready: node key "+c.node.nodeKey) {
+		t.Fatalf("add again after a late join: %+v", late)
 	}
 	renamed := c.add("named-box", func(printed []string) { join(t, inviteOf(t, printed[0]), c.node.nodeKey, c.s.gatewayURLs(), "other") })
 	if renamed.code != 1 || !strings.Contains(renamed.stderr, `names "other"`) {
 		t.Fatalf("a record for another name: %+v", renamed)
 	}
-	_, stranger, _ := ed25519.GenerateKey(rand.Reader)
-	// add stops waiting before either record exists, so enroll's one read sees both: a poll between the joins
-	// could pin the first.
-	raced := c.addWith([]string{"raced-box", "--download-url", "https://downloads.example/device-access-linux-arm64", "--sha256", sha, "--wait", "1s"}, 3, func([]string) {})
-	if raced.code != 1 || !strings.Contains(raced.stderr, "did not join in time") {
-		t.Fatalf("add for the raced box: %+v", raced)
-	}
-	racedInvite := inviteOf(t, raced.stdout)
-	join(t, racedInvite, c.node.nodeKey, c.s.gatewayURLs()[:1], "")
-	join(t, racedInvite, wire.B64(stranger.Public().(ed25519.PublicKey)), c.s.gatewayURLs()[1:], "")
-	if got := c.run(nil, "enroll", "raced-box"); got.code != 1 || !strings.Contains(got.stderr, "for different devices") {
-		t.Fatalf("two different records: %+v", got)
-	}
 	known, _ := os.ReadFile(filepath.Join(c.home, "device-access", "known_devices"))
-	if strings.Contains(string(known), "named-box") || strings.Contains(string(known), "raced-box") {
+	if strings.Contains(string(known), "named-box") {
 		t.Fatalf("pinned what it could not trust: %s", known)
-	}
-	expired := filepath.Join(c.home, "device-access", "secrets", "invite_old-box")
-	_ = os.WriteFile(expired, []byte(wire.B64(make([]byte, 32))+":1\n"), 0o600)
-	if got := c.run(nil, "enroll", "old-box"); got.code != 1 || !strings.Contains(got.stderr, "the invite for old-box expired") {
-		t.Fatalf("an expired invite: %+v", got)
 	}
 }
 

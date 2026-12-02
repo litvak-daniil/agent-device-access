@@ -322,9 +322,10 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.admin, f.rule, f.joinOnSign = false, everyDevice(), true })
+	fakeGitHubRelease(t)
 	code, stdout, stderr := runMain("add", "pi-7", "--wait", "1m")
 	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
-	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") ||
+	if code != 0 || !strings.Contains(stdout, `| sudo "$f" join -`) ||
 		!strings.Contains(stderr, "this device will trust the owner key of the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER): a pass works on it only when that issuer signed it\n") ||
 		!strings.Contains(stderr, "its join must print the owner key "+ownerKey+"\n") ||
 		!strings.Contains(stderr, "pi-7 is ready") || !strings.Contains(stderr, "; next: device-access exec pi-7 -- uname -a\n") {
@@ -345,6 +346,7 @@ func TestRemoveTakesADeviceOffTheList(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.joinOnSign = true })
+	fakeGitHubRelease(t)
 	if code, _, stderr := runMain("add", "pi-7", "--wait", "1m"); code != 0 {
 		t.Fatalf("add exit %d: %s", code, stderr)
 	}

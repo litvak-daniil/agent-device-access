@@ -1,5 +1,5 @@
 """The Quick start of docs/reference.md, read from that section and run as written on this Mac and a fresh Lima VM
-`device-access-test`, with the local fakes and `--download-url` of a file server on dist/.
+`device-access-test`, with the local fakes and `--download-url`, `--sha256` of a file server on dist/.
 
 Run: uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1
 """
@@ -32,17 +32,12 @@ from tests.flow.vm import (
 
 QUICK_START = REPO / "docs" / "reference.md"
 QUICK_START_HEADING = "## Quick start: one device, two users"
-QUICK_START_URL = (
-    "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.11.0/device-access-linux-arm64"
-)
-QUICK_START_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = (
     "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on raspberry."
 )
 
 BUILD_LINE = "go build"
 ADD_LINE = "bin/device-access add"
-DEVICE_LINES = ("curl -fLo d", "chmod +x d")
 CHECK_LINE = "sudo device-access check"
 BUNDLE_LINE = "bin/device-access pass"
 USER_LINES = ("DEVICE_ACCESS_BUNDLE=", "bin/device-access use")
@@ -63,13 +58,11 @@ def reference_holds_agent_sentence() -> bool:
 
 def test_the_quick_start_holds_the_lines_the_vm_test_runs() -> None:
     lines = quick_start_lines()
-    device = lines_starting(lines, *DEVICE_LINES)
     users = lines_starting(lines, *USER_LINES)
     named = [line.split()[2] for line in lines_starting(lines, BUNDLE_LINE)]
     assert len(lines_starting(lines, BUILD_LINE)) == 1, lines
     assert len(lines_starting(lines, ADD_LINE)) == 1, lines
     assert len(lines_starting(lines, CHECK_LINE)) == 1, lines
-    assert len(device) == 2 and QUICK_START_URL in device[0] and QUICK_START_CODE in device[1], device
     assert len(users) == 2 and "<bundle>" in users[0] and " use - " in users[1], users
     assert len(set(named)) == 2, named
     assert reference_holds_agent_sentence()
@@ -118,34 +111,28 @@ def steps(t: Transcript, lines: list[str], download: DownloadServer) -> None:
     t.record("Q1", len(once) == 1 and all(d.returncode == 0 for d in done), f"{len(once)} lines")
     assert all(d.returncode == 0 for d in done), "Q1 failed; nothing after it can run"
     binary = build("linux", "arm64", "v3-quick-start")
-    url = download.url(binary.name)
-    t.note(f"the binary for the device, built from this tree: {binary.name} sha256 {sha256_of(DIST / binary.name)}")
+    url, sha256 = download.url(binary.name), sha256_of(DIST / binary.name)
+    t.note(f"the binary for the device, built from this tree: {binary.name} sha256 {sha256}")
 
     (add_line,) = lines_starting(lines, ADD_LINE)
-    add_line = f"{add_line} --download-url {url}"
-    t.note(f"$ {add_line}  (in the background; its two lines go to the device)")
+    add_line = f"{add_line} --download-url {url} --sha256 {sha256}"
+    t.note(f"$ {add_line}  (in the background; its one line goes to the device)")
     adding = subprocess.Popen(["/bin/sh", "-c", add_line], cwd=REPO, env=t.env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True)  # fmt: skip
     assert adding.stdout is not None
-    printed = [adding.stdout.readline().strip(), adding.stdout.readline().strip()]
-    code = re.search(r" printf %s (\S+) ", printed[1])
-    gateways = " --gateways " + t.env["DEVICE_ACCESS_GATEWAYS"]
-    documented = lines_starting(lines, *DEVICE_LINES)
-    expected = [
-        documented[0].replace(QUICK_START_URL, url),
-        documented[1].replace(QUICK_START_CODE, code[1] if code else "") + gateways,
-    ]
-    typed = [t.device(f"cd ~ && {line}", timeout_s=300) for line in printed]
+    printed = adding.stdout.readline().strip()
+    head = f'f=$(mktemp) && curl -fsSLo "$f" \'{url}\' && echo "{sha256}  $f" | sha256sum -c - '
+    one_line = printed.startswith(head)
+    pasted = t.device(f"cd ~ && {printed}", timeout_s=300)
     _, said = adding.communicate(timeout=360)
     t.note(f"add exited {adding.returncode}: {said.strip()}")
     (check_line,) = lines_starting(lines, CHECK_LINE)
     checked = t.device(check_line)
     active = t.device("systemctl is-active device-access-node").stdout.strip()
-    t.device("rm -f ~/d")
-    ok = len(documented) == 2 and printed == expected and all(d.returncode == 0 for d in typed)
+    ok = one_line and pasted.returncode == 0
     ok = ok and adding.returncode == 0 and "raspberry is ready" in said
     ok = ok and checked.returncode == 0 and "FAIL" not in checked.stdout and active == "active"
-    detail = f"lines as the Quick start's: {printed == expected}; exits {[d.returncode for d in typed]}; "
+    detail = f"the one line for the download: {one_line}; its exit {pasted.returncode}; "
     detail += f"check exit {checked.returncode}; {active}; add: {said.strip()[-120:]}"
     t.record("Q2", ok, detail)
 

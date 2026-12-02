@@ -43,12 +43,11 @@ func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
 		{[]string{"check", "now"}, 2, usageStart},
 		{[]string{"uninstall", "--bogus"}, 2, usageStart},
 		{[]string{"uninstall", "--purge", "now"}, 2, usageStart},
+		{[]string{"join"}, 2, usageStart},
 		{[]string{"join", "--nope"}, 2, usageStart},
-		{[]string{"join", "--gateways", "http://gateway.test", "now"}, 2, usageStart},
-		{[]string{"join", "--gateways", "ftp://gateway.test"}, 1, `device-access: --gateways: "ftp://gateway.test" is not a http:// or https:// URL`},
+		{[]string{"join", "eyJ2IjozfQ.c2ln"}, 2, usageStart},
 		{[]string{"join", "-", "now"}, 2, usageStart},
-		{[]string{"join", "-", "--nope"}, 2, usageStart},
-		{[]string{"join", "-", "--gateways", "ftp://gateway.test"}, 1, `device-access: --gateways: "ftp://gateway.test" is not a http:// or https:// URL`},
+		{[]string{"join", "-", "--gateways", "https://gateway.test"}, 2, usageStart},
 	})
 }
 
