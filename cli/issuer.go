@@ -381,6 +381,15 @@ func (c *issuer) revoke(jti string) (int, revokeAnswer, error) {
 	return status, answer, nil
 }
 
+// release frees the pass's place under the cap without publishing anything, unlike revoke.
+func (c *issuer) release(jti string) error {
+	var answer struct {
+		Released string `json:"released"`
+	}
+	_, err := c.call(http.MethodPost, "/release", map[string]string{"jti": jti}, &answer)
+	return err
+}
+
 type importBody struct {
 	RevSeq      int64            `json:"rev_seq"`
 	TimestampUs uint64           `json:"timestamp_us"`

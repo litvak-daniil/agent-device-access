@@ -19,18 +19,19 @@ pass from the issuer".
    order it checks the pass with the issuer ("Renewal"). A device your rule does not cover stops the command with the
    `member add` to ask the owner for. A bundle (`DEVICE_ACCESS_BUNDLE`, or one kept with `use`) is never replaced.
 3. `device-access add <device>`, for a member who may add devices (`member add`'s default), works as the owner's `add`
-   ([README](../README.md), "Set it up" 1), for new names only. `device-access remove <device>` takes a device the
-   member added off the issuer's list.
+   ([README](../README.md), "Set it up" 1), for new names only. Your rule covers the devices you added, with its kinds
+   and days. `device-access remove <device>` takes a device the member added off the issuer's list; its node key
+   comes back only through the owner or the member who added it.
 4. `device-access status`: the issuer, your rule, your pass, when it renews itself, and whether each device is online.
    `device-access devices`: the devices your rule covers.
 5. `device-access request <device>,.. [--kinds info] [--days 1] [--agent NAME]` gets a pass by your rule now and
    makes it the default user: for an agent name of its own (`--agent claude` makes its own key and pass,
    `<name>_claude` on the devices, used with `exec --sender <name>_claude` and revoked apart from yours), or narrower
    than the rule (`--kinds info`). A request outside your rule exits 1 with the `member add` that would widen it.
-6. `device-access logout` revokes every live pass this machine got from the issuer and deletes them and the session
-   here. A user holds at most 8 live passes over all machines: `logout` on a machine you no longer use frees its
-   places. A pass the issuer could not revoke is named with its expiry, and logout exits 1: `device-access revoke
-   <jti>` revokes it later. The sign-in link stays; delete it to go back to the local mode.
+6. `device-access logout` releases every live pass this machine got from the issuer, then deletes them, this
+   machine's keys and the session here. A user holds at most 8 live passes over all machines; a released one no longer
+   counts. Nothing is published: a pass stays valid until it expires, useless without its key; the owner revokes the
+   pass of a leaked key. The next pass is for a new key. The sign-in link stays; delete it to go back to the local mode.
 
 `DEVICE_ACCESS_ISSUER` and `DEVICE_ACCESS_ISSUER_KEY`, when set, win over the kept link
 ([`reference.md`](reference.md), "Configuration, all explicit").
@@ -44,7 +45,8 @@ pass from the issuer".
    narrower rule revokes the member's live passes it no longer covers and names them.
 2. `device-access member list` shows the members and their rules. `device-access member remove <email>` deletes the
    rule and takes the devices the member added off the list, then revokes every live pass of the member. When it
-   cannot publish, it exits 1 saying which passes stay valid until when: run it again. Passes you signed yourself
+   cannot publish, or has no room for every released pass, it exits 1 saying which passes stay valid until when: run
+   it again. Passes you signed yourself
    with `pass` for the member's name are listed with their revoke command, not revoked. To delete the user too, run
    `member remove` first, then delete them under Authentication, Users in the dashboard.
 3. **A pass that grants `exec` is root on the device.** `--kinds info` gives a member read-only facts.
@@ -89,7 +91,7 @@ under the lock `renewal.lock` in the config dir. A bundle never renews.
 What a pass was asked for is kept in the store item `renewal:<name>` (the file `renewal_<name>` in the file store;
 b64 of JSON: `jti`, `sender_key`, `devices`, `kinds`, `days`, `agent`, `granted`, `failed_at`, `failure`; no secret).
 Every pass the issuer granted to this machine is listed in `issuer-passes` (b64 of JSON `{jti: {"exp", "sub"}}`)
-until it expires, so that `logout` revokes a replaced pass too.
+until it expires, so that `logout` releases a replaced pass too.
 
 ## Why Google sign-in reaches the user the owner added
 
@@ -108,7 +110,7 @@ The issuer is the owner's own Supabase project; nothing goes to the authors of t
 
 1. Supabase Auth: the email and, after a Google sign-in, the address, name and picture link Google returns.
 2. The tables: the member's rule (`rules`), every pass signed for them (`passes`: id, public key, devices, kinds,
-   expiry, issue and revoke times, how it was granted, the email at the grant) and one `audit` row per step.
+   expiry, issue, release and revoke times, how it was granted, the email at the grant) and one `audit` row per step.
 3. Never: the member's private key, the commands and their output (encrypted between the member and the device).
 4. Only the owner (the dashboard) and the function `issuer` read the rows: row level security without policies.
 5. `member remove` deletes the rule; the Auth user, the passes and the audit rows stay until the owner deletes them.

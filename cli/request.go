@@ -153,11 +153,12 @@ func coverErr(me meAnswer, device string) error {
 		return fmt.Errorf("no pass of yours names %s, and %s has no rule in this group: ask the owner to run device-access member add %s", device, who, who)
 	}
 	rule := *me.Rule
-	if !rule.covers(device) {
+	registered := registeredNames(me)
+	// registered also holds the member's own devices, which rule.Devices does not name.
+	if !rule.covers(device) && !slices.Contains(registered, device) {
 		return fmt.Errorf("no pass of yours names %s, and your rule covers only %s: a pass comes only from your rule, so ask the owner to widen it: %s",
 			device, withoutControls(devicesText(rule.Devices)), widenCommand(who, rule, device))
 	}
-	registered := registeredNames(me)
 	if !slices.Contains(registered, device) {
 		return fmt.Errorf("the issuer has no device %s (it holds %s): check the name with device-access devices", device, withoutControls(strings.Join(registered, ",")))
 	}
@@ -228,7 +229,7 @@ func passFor(store Store, iss *issuer, wanted passRequest, me meAnswer) (identit
 }
 
 // getPass asks the issuer for the pass `asked` on this machine's key of asked.Agent and keeps it: listed in
-// issuer-passes first (logout revokes it from then on), then its renewal item (a pass is never stored without the
+// issuer-passes first (logout releases it from then on), then its renewal item (a pass is never stored without the
 // request that renews it), then the pass as sender:<name>. The one way a pass from the issuer reaches the store, for
 // request, firstPass and checkedPass alike; the caller holds the renewal lock and makes it the default user or not.
 func getPass(store Store, iss *issuer, asked passRequest) (identity, error) {
@@ -254,9 +255,12 @@ func getPass(store Store, iss *issuer, asked passRequest) (identity, error) {
 	return id, storePass(store, id)
 }
 
-// requestKey is the user's own key for the agent name: made on the first pass and kept in the store, so that a fresh
-// pass keeps the key.
+// requestKey is the user's own key for the agent name: made on the first pass and kept in the store until logout, so
+// that a fresh pass keeps the key.
 func requestKey(store Store, agent string) (ed25519.PrivateKey, error) {
+	if err := listAgent(store, agent); err != nil {
+		return nil, err
+	}
 	account := requestKeyAccount(agent)
 	seed, found, err := store.Read(account)
 	if err != nil {
@@ -274,4 +278,17 @@ func requestKey(store Store, agent string) (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	return key, store.Write(account, wire.B64(key.Seed()))
+}
+
+// listAgent lists the agent before its key is used: no store lists its items, and logout must find the key.
+func listAgent(store Store, agent string) error {
+	if agent == "" {
+		return nil
+	}
+	listed, err := readJSON[map[string]bool](store, requestAgentsAccount)
+	if err != nil || listed[agent] {
+		return err
+	}
+	listed[agent] = true
+	return writeJSON(store, requestAgentsAccount, listed)
 }

@@ -13,8 +13,8 @@ or a declaration that is not there.
    (`invite:<device>`, `short-code:<device>`), the ledger of passes (`passes`) and the revocations (`revocations`);
    the pinned devices in `known_devices`. In issuer mode the issuer holds the key, the ledger and the revocations.
 2. **User**: its seed and the pass that names its public key, together the bundle (`DEVICE_ACCESS_BUNDLE`, or the
-   store item `sender:<name>`). From the issuer also `renewal:<name>`, `request-key[:<agent>]`, `issuer-passes` and
-   `issuer-session`, and the file `<config dir>/sign-in-link`.
+   store item `sender:<name>`). From the issuer also `renewal:<name>`, `request-key[:<agent>]`, `request-agents`,
+   `issuer-passes` and `issuer-session`, and the file `<config dir>/sign-in-link`.
 3. **Device**: the node, a service of the OS. `node.env` holds its name, the owner's key, the gateways, the relays and
    the allowed kinds; the state directory its key (`node-key.txt`), the answers (`answers.jsonl`), the journal and the
    newest owner record. Paths per OS: `node/paths_<os>.go`.
@@ -121,9 +121,10 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    ([`docs/issuer.md`](docs/issuer.md), "Renewal"). [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
    [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go).
 7. **`use`** keeps a bundle under the same lock. [`cli.use`](cli/user.go).
-8. **`logout`** revokes this machine's passes from the issuer, then deletes them and the session.
-   [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go), [`issuer.revoke`](cli/issuer.go),
-   [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts).
+8. **`logout`** releases this machine's passes at the issuer (nothing is published), then deletes them, the request
+   keys and the session. [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go),
+   [`cli.deleteRequestKeys`](cli/logout.go), [`issuer.release`](cli/issuer.go),
+   [`handlers.releaseRoute`](supabase/functions/issuer/handlers.ts).
 
 ## Run a command
 

@@ -736,10 +736,10 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	for _, entry := range entries {
 		files = append(files, entry.Name())
 	}
-	if want := []string{"default-sender", "issuer-passes", "issuer-session", "renewal_anna_claude", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
+	if want := []string{"default-sender", "issuer-passes", "issuer-session", "renewal_anna_claude", "request-agents", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
 		t.Fatalf("the store holds %v, want %v", files, want)
 	}
-	for _, account := range []string{"renewal:anna_claude", "issuer-passes"} {
+	for _, account := range []string{"renewal:anna_claude", "issuer-passes", "request-agents"} {
 		if value, _, _ := store.Read(account); !safeText.MatchString(value) {
 			t.Fatalf("%s has characters the Keychain store refuses: %q", account, value)
 		}

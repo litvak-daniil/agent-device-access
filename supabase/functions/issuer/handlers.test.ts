@@ -81,7 +81,7 @@ const ENV = {
 
 // ---- the fake database: the SQL functions' semantics, in memory
 
-type PassRow = NewPass & { revoked: boolean; issuedAt: number };
+type PassRow = NewPass & { revoked: boolean; released: boolean; issuedAt: number };
 type ImportedPassRow = { exp: number; revoked: boolean };
 
 function fakeDb(clock: { nowMs: number }) {
@@ -89,6 +89,7 @@ function fakeDb(clock: { nowMs: number }) {
     rules: new Map<string, Rule>(),
     devices: new Map<string, string>([["jetson", JETSON_KEY], ["pi-2", PI_KEY]]),
     addedBy: new Map<string, string>(), // devices.added_by: a member's device (issuer_add_device)
+    retired: new Map<string, string | null>(), // retired_keys: node key -> who had added it
     passes: new Map<string, PassRow>(),
     imported: new Map<string, number>(), // imported_revocations: jti -> exp
     importedPasses: new Map<string, ImportedPassRow>(),
@@ -100,6 +101,10 @@ function fakeDb(clock: { nowMs: number }) {
   const nowS = () => Math.floor(clock.nowMs / 1000);
   const cutoff = () => nowS() - DAY_S;
   const isLive = (pass: PassRow) => !pass.revoked && pass.exp > nowS();
+  /** The trigger devices_retire_key: a key that leaves the list is remembered. */
+  function retire(name: string): void {
+    state.retired.set(state.devices.get(name) as string, state.addedBy.get(name) ?? null);
+  }
   /** issuer_listed: revoked and exp later than a day ago, from the three tables. */
   function listed(): Set<string> {
     const out = new Set<string>();
@@ -108,12 +113,12 @@ function fakeDb(clock: { nowMs: number }) {
     for (const [id, exp] of state.imported) if (exp > cutoff()) out.add(id);
     return out;
   }
-  /** issuer_rule_covers for a stored pass: its devices, kinds and whole days. */
-  function covers(rule: Rule | undefined, pass: PassRow): boolean {
+  /** issuer_rule_covers for a stored pass: its devices (the rule's, or added by userId), kinds and whole days. */
+  function covers(rule: Rule | undefined, userId: string | null, pass: PassRow): boolean {
     if (rule === undefined) return false;
     const names = pass.hosts.map((host) => host.name);
     const days = Math.round((pass.exp - pass.issuedAt) / DAY_S);
-    return (rule.devices[0] === "*" || names.every((name) => rule.devices.includes(name))) &&
+    return (rule.devices[0] === "*" || names.every((name) => rule.devices.includes(name) || state.addedBy.get(name) === userId)) &&
       pass.kinds.every((kind) => rule.kinds.includes(kind)) && days <= rule.maxDays;
   }
   /** issuer_member_ids: the Auth user, and every user a pass of that email (not via owner) names. */
@@ -129,7 +134,10 @@ function fakeDb(clock: { nowMs: number }) {
   }
   const db: Db = {
     async rule(userId) {
-      return state.rules.get(userId) ?? null;
+      const rule = state.rules.get(userId);
+      if (rule === undefined) return null;
+      const added = [...state.addedBy].filter(([, adder]) => adder === userId).map(([name]) => name).sort();
+      return { ...rule, added };
     },
     async devices(names) {
       return names.filter((name) => state.devices.has(name)).map((name) => ({
@@ -145,13 +153,19 @@ function fakeDb(clock: { nowMs: number }) {
       return { ...state.owner };
     },
     async grant(pass) {
-      const row: PassRow = { ...pass, email: pass.email?.toLowerCase() ?? null, revoked: false, issuedAt: nowS() };
+      const row: PassRow = {
+        ...pass,
+        email: pass.email?.toLowerCase() ?? null,
+        revoked: false,
+        released: false,
+        issuedAt: nowS(),
+      };
       if (pass.via === "rule") {
         const rule = state.rules.get(pass.userId);
         if (rule === undefined) return "no_rule";
-        if (pass.sub.split("_")[0] !== rule.sub || !covers(rule, row)) return "outside_rule";
+        if (pass.sub.split("_")[0] !== rule.sub || !covers(rule, pass.userId, row)) return "outside_rule";
         const live = [...state.passes.values()].filter((other) => other.userId === pass.userId && other.via !== "owner")
-          .filter(isLive);
+          .filter((other) => isLive(other) && !other.released);
         if (live.length >= MAX_LIVE_PASSES_PER_USER) return "too_many_passes";
       }
       state.passes.set(pass.jti, row);
@@ -175,11 +189,21 @@ function fakeDb(clock: { nowMs: number }) {
       state.audit.push({ userId: by, action: "revoke", detail: { jti, by_owner: byOwner } });
       return { outcome: "revoked", ...state.owner, jtis: [...jtis].sort() };
     },
+    async release(jti, by) {
+      const pass = state.passes.get(jti);
+      if (pass === undefined || pass.userId !== by) return "not_yours";
+      if (!pass.released) state.audit.push({ userId: by, action: "release", detail: { jti } });
+      pass.released = true;
+      return "released";
+    },
     async upsertDevice(by, name, nodeKey): Promise<DeviceOutcome> {
       const holder = [...state.devices].find(([other, key]) => key === nodeKey && other !== name)?.[0];
       if (holder !== undefined) return { outcome: "key_taken", holder };
       if (!state.devices.has(name) && state.devices.size >= MAX_DEVICES) return { outcome: "full" };
-      if (state.devices.get(name) !== nodeKey) state.addedBy.delete(name); // a re-pin makes it the owner's
+      if (state.devices.has(name) && state.devices.get(name) !== nodeKey) {
+        retire(name);
+        state.addedBy.delete(name); // a re-pin makes it the owner's
+      }
       state.devices.set(name, nodeKey);
       state.audit.push({ userId: by, action: "device", detail: { name, by_owner: true } });
       return { outcome: "stored" };
@@ -229,7 +253,7 @@ function fakeDb(clock: { nowMs: number }) {
       state.rules.set(member.userId, { sub, ...fields });
       const outcome = rule === undefined ? "added" : "updated";
       const uncovered = memberPasses(new Set([member.userId]))
-        .filter(([, pass]) => isLive(pass) && !covers(state.rules.get(member.userId), pass)).length;
+        .filter(([, pass]) => isLive(pass) && !covers(state.rules.get(member.userId), member.userId, pass)).length;
       state.audit.push({ userId: member.by, action: "member_add", detail: { user_id: member.userId, outcome, sub, uncovered } });
       return { outcome, sub, uncovered };
     },
@@ -238,7 +262,7 @@ function fakeDb(clock: { nowMs: number }) {
         .sort((a, b) => a.sub < b.sub ? -1 : 1);
     },
     async livePasses(userId) {
-      return [...state.passes].filter(([, pass]) => pass.userId === userId && isLive(pass))
+      return [...state.passes].filter(([, pass]) => pass.userId === userId && isLive(pass) && !pass.released)
         .map(([jti, pass]) => ({ jti, exp: pass.exp }))
         .sort((a, b) => a.exp - b.exp || (a.jti < b.jti ? -1 : 1));
     },
@@ -248,6 +272,7 @@ function fakeDb(clock: { nowMs: number }) {
       const ruleDeleted = userId !== null && state.rules.delete(userId);
       const devicesRemoved = [...state.addedBy].filter(([, adder]) => ids.has(adder)).map(([name]) => name).sort();
       for (const name of devicesRemoved) {
+        retire(name);
         state.devices.delete(name);
         state.addedBy.delete(name);
       }
@@ -270,31 +295,41 @@ function fakeDb(clock: { nowMs: number }) {
       const ids = memberIds(userId, email);
       const rule = userId === null ? undefined : state.rules.get(userId);
       const mine = memberPasses(ids);
-      const live = mine.filter(([, pass]) => isLive(pass) && !covers(rule, pass));
+      const byExp = ([a, x]: [string, PassRow], [b, y]: [string, PassRow]) => x.exp - y.exp || (a < b ? -1 : 1);
+      const uncovered = mine.filter(([, pass]) => isLive(pass) && !covers(rule, userId, pass)).sort(byExp);
+      const live = uncovered.filter(([, pass]) => !pass.released);
+      const released = uncovered.filter(([, pass]) => pass.released)
+        .sort(([a, x], [b, y]) => y.exp - x.exp || (a < b ? -1 : 1)); // the latest to expire first
       const mineListed = mine.filter(([, pass]) => pass.revoked && pass.exp > cutoff()).length;
-      if (live.length === 0 && mineListed === 0) return { outcome: "nothing" };
+      if (uncovered.length === 0 && mineListed === 0) return { outcome: "nothing" };
       const jtis = listed();
       for (const [jti] of live) jtis.add(jti);
       const limit = remove ? MAX_REVOKED_IN_RECORD : MAX_LISTED_BY_REVOKE;
-      if (jtis.size > limit) {
+      const fit = released.slice(0, Math.max(0, limit - jtis.size));
+      if (jtis.size > limit || (live.length + fit.length === 0 && mineListed === 0)) {
         return {
           outcome: "too_many",
-          count: jtis.size,
+          count: jtis.size + released.length,
           limit,
-          live: live.map(([jti, pass]) => ({ jti, exp: pass.exp })),
+          live: uncovered.map(([jti, pass]) => ({ jti, exp: pass.exp })),
         };
       }
-      for (const [, pass] of live) pass.revoked = true;
+      for (const [jti, pass] of [...live, ...fit]) {
+        pass.revoked = true;
+        jtis.add(jti);
+      }
       nextState();
-      const revoked = live.map(([jti]) => jti).sort();
+      const revoked = [...live, ...fit].map(([jti]) => jti).sort();
+      const left = released.slice(fit.length).sort(byExp).map(([jti, pass]) => ({ jti, exp: pass.exp }));
       state.audit.push({ userId: by, action: "revoke", detail: { member: userId, revoked, by_owner: true } });
-      return { outcome: "revoked", revoked, ...state.owner, jtis: [...jtis].sort() };
+      return { outcome: "revoked", revoked, left, ...state.owner, jtis: [...jtis].sort() };
     },
     async addDevice(by, name, nodeKey): Promise<DeviceOutcome> {
       const held = state.devices.get(name);
-      if (held !== undefined && held !== nodeKey) return { outcome: "taken" };
+      if (held !== undefined && held !== nodeKey) return { outcome: "taken", retired: false };
       if (held === undefined) {
         if ([...state.devices.values()].includes(nodeKey)) return { outcome: "key_taken", holder: null };
+        if (state.retired.has(nodeKey) && state.retired.get(nodeKey) !== by) return { outcome: "taken", retired: true };
         if (state.devices.size >= MAX_DEVICES) return { outcome: "full" };
         state.devices.set(name, nodeKey);
         state.addedBy.set(name, by);
@@ -305,6 +340,7 @@ function fakeDb(clock: { nowMs: number }) {
     async removeDevice(by, name, byOwner) {
       if (!state.devices.has(name)) return "unknown";
       if (!byOwner && state.addedBy.get(name) !== by) return "not_yours";
+      retire(name);
       state.devices.delete(name);
       state.addedBy.delete(name);
       state.audit.push({ userId: by, action: "device_remove", detail: { name, by_owner: byOwner } });
@@ -545,6 +581,31 @@ test("review 2 B1: a user holds at most 8 live passes; the 9th is 409 and stored
   assert.equal((await w.call("POST", "/pass", passBody(), "t-owner")).status, 409, "the ninth by rule");
 });
 
+test("release: the user's own pass leaves his live passes and the cap with nothing published; again, or revoked, is 200", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  const jtis: string[] = [];
+  for (let i = 0; i < MAX_LIVE_PASSES_PER_USER; i++) jtis.push((await w.call("POST", "/pass", passBody())).body.jti);
+  assert.equal((await w.call("POST", "/pass", passBody())).status, 409, "at the cap");
+  assert.deepEqual(await w.call("POST", "/release", { jti: jtis[0] }), { status: 200, body: { released: jtis[0] } });
+  assert.deepEqual([w.puts.length, w.gets.length, w.state.owner.revSeq], [0, 0, 0], "the board is neither read nor written");
+  assert.ok(!(await w.call("GET", "/me")).body.live.includes(jtis[0]), "no longer live");
+  assert.equal((await w.call("POST", "/pass", passBody())).status, 200, "its place is free");
+  assert.equal((await w.call("POST", "/release", { jti: jtis[0] })).status, 200, "released again");
+  assert.equal((await w.call("POST", "/revoke", { jti: jtis[1] })).status, 200);
+  assert.equal((await w.call("POST", "/release", { jti: jtis[1] })).status, 200, "a revoked pass");
+  assert.deepEqual(w.state.audit.filter((row) => row.action === "release").map((row) => row.detail.jti), [jtis[0], jtis[1]]);
+  const notYours = { status: 404, body: { error: `${jtis[2]} is not a pass of yours` } };
+  assert.deepEqual(await w.call("POST", "/release", { jti: jtis[2] }, "t-bob"), notYours);
+  assert.deepEqual(await w.call("POST", "/release", { jti: jtis[2] }, "t-owner"), notYours, "the owner revokes instead");
+  assert.equal((await w.call("POST", "/release", { jti: "f".repeat(32) })).status, 404);
+  assert.equal((await w.call("POST", "/release", { jti: "nope" })).status, 400);
+  assert.equal(w.state.passes.get(jtis[2])?.released, false);
+  // The pass stays valid on the devices until its exp, so member remove revokes it as any other.
+  const removed = await w.call("POST", "/member-remove", { email: ANNA.email }, "t-owner");
+  assert.ok(removed.body.revoked.includes(jtis[0]), JSON.stringify(removed.body));
+});
+
 test("the 409 at the cap says when the first live pass expires, not the first granted, and that logout frees them", async () => {
   const w = world();
   w.state.rules.set(ANNA.id, ANNA_RULE);
@@ -556,7 +617,7 @@ test("the 409 at the cap says when the first live pass expires, not the first gr
     status: 409,
     body: {
       error: "you hold 8 live passes, the most one user may hold: the first of them expires at 2026-11-29 22:06:40 UTC " +
-        "and frees a place; device-access logout on a machine you no longer use revokes the passes it holds and frees " +
+        "and frees a place; device-access logout on a machine you no longer use releases the passes it holds and frees " +
         "their places now",
     },
   });
@@ -569,7 +630,7 @@ test("the 409 at the cap says when the first live pass expires, not the first gr
   assert.equal(
     raced.body.error,
     "you hold 8 live passes, the most one user may hold: one of them ran out or was revoked a moment ago, so request " +
-      "again; device-access logout on a machine you no longer use revokes the passes it holds and frees their places now",
+      "again; device-access logout on a machine you no longer use releases the passes it holds and frees their places now",
   );
 });
 
@@ -1486,6 +1547,25 @@ test("member-remove: the rule and the member's devices go first; his live passes
   assert.equal((await w.call("POST", "/member-remove", { email: "nobody@example.test" }, "t-owner")).status, 404);
 });
 
+test("member-remove revokes the unreleased passes, then released ones while room remains, and names the rest", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, ANNA_RULE);
+  const released: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    released.push((await w.call("POST", "/pass", passBody())).body.jti);
+    w.clock.nowMs += 1000;
+  }
+  for (const jti of released) assert.equal((await w.call("POST", "/release", { jti })).status, 200);
+  const live: string[] = [];
+  for (let i = 0; i < MAX_LIVE_PASSES_PER_USER; i++) live.push((await w.call("POST", "/pass", passBody())).body.jti);
+  for (let i = 0; i < 15; i++) w.state.imported.set(i.toString(16).padStart(32, "e"), NOW_S + DAY_S);
+  const removed = await w.call("POST", "/member-remove", { email: ANNA.email }, "t-owner");
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(removed.body.revoked, [...live, released[2]].sort(), "15 listed and 8 leave room for one");
+  const left = released.slice(0, 2).map((jti) => ({ jti, exp: w.state.passes.get(jti)!.exp }));
+  assert.deepEqual(removed.body.not_revoked, left);
+});
+
 test("member-remove that did not publish publishes when run again (review: it answered removed, published nothing)", async () => {
   let fail = true;
   const w = world({ gateway: (call, board) => (fail && call.method === "PUT" ? new Response("down", { status: 503 }) : board(call)) });
@@ -1626,6 +1706,21 @@ test("device-remove: the owner removes any device, a member who may add devices 
   assert.deepEqual((await openPass(all.body.pass)).hosts, [{ name: "pi-2", key: PI_KEY }]);
 });
 
+test("a node key the issuer held is not a member's to register again unless he added it; the owner re-pins it", async () => {
+  const w = world();
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol", mayAddDevices: true });
+  w.state.rules.set(ANNA.id, { ...ANNA_RULE, mayAddDevices: true });
+  assert.equal((await w.call("POST", "/device-remove", { name: "pi-2" }, "t-owner")).status, 200);
+  const retired = { status: 409, body: { error: "that node key was registered before: only the owner re-pins a device" } };
+  assert.deepEqual(await w.call("POST", "/devices", { name: "carols-pi", key: PI_KEY }, "t-carol"), retired);
+  const key = b64(new Uint8Array(32).fill(5));
+  assert.equal((await w.call("POST", "/devices", { name: "pi-9", key }, "t-carol")).status, 200);
+  assert.equal((await w.call("POST", "/device-remove", { name: "pi-9" }, "t-carol")).status, 200);
+  assert.deepEqual(await w.call("POST", "/devices", { name: "annas-pi", key }), retired, "anna did not add it");
+  assert.equal((await w.call("POST", "/devices", { name: "pi-9", key }, "t-carol")).status, 200, "carol did");
+  assert.equal((await w.call("POST", "/devices", { name: "pi-2", key: PI_KEY }, "t-owner")).status, 200, "the owner");
+});
+
 test("a rule of every device (*) covers a device registered after the rule was written", async () => {
   const w = world();
   w.state.rules.set(ANNA.id, { ...ANNA_RULE, devices: ["*"] });
@@ -1636,6 +1731,28 @@ test("a rule of every device (*) covers a device registered after the rule was w
   assert.equal(granted.status, 200);
   assert.equal(granted.body.via, "rule");
   assert.deepEqual((await openPass(granted.body.pass)).hosts, [{ name: "nas", key }, { name: "jetson", key: JETSON_KEY }]);
+});
+
+test("a member's rule covers the devices he added besides its list; kinds and days stay the rule's", async () => {
+  const w = world();
+  w.state.rules.set(ANNA.id, { ...ANNA_RULE, kinds: ["info"], mayAddDevices: true });
+  w.state.rules.set(CAROL.id, { ...ANNA_RULE, sub: "carol" });
+  const key = b64(new Uint8Array(32).fill(3));
+  assert.equal((await w.call("POST", "/devices", { name: "pi-7", key })).status, 200);
+  const jetson = { name: "jetson", node_key: JETSON_KEY };
+  assert.deepEqual((await w.call("GET", "/me")).body.registered, [jetson, { name: "pi-7", node_key: key }]);
+  assert.deepEqual((await w.call("GET", "/me", undefined, "t-carol")).body.registered, [jetson], "not another member's");
+  const own = await w.call("POST", "/pass", passBody({ devices: ["pi-7"] }));
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  const all = await w.call("POST", "/pass", passBody({ devices: ["*"] }));
+  assert.deepEqual((await openPass(all.body.pass)).hosts, [{ name: "jetson", key: JETSON_KEY }, { name: "pi-7", key }]);
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["pi-7"], kinds: ["exec"] }))).status, 403, "kinds");
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["pi-7"], days: 4 }))).status, 403, "days");
+  assert.equal((await w.call("POST", "/pass", passBody({ devices: ["pi-7"] }), "t-carol")).status, 403, "carol's rule");
+  // A narrowed rule revokes the pass that names jetson, not the one for pi-7 alone.
+  const narrowed = await w.call("POST", "/member-add", memberBody(ANNA.email!, { devices: ["pi-2"], kinds: ["info"] }), "t-owner");
+  assert.deepEqual([narrowed.status, narrowed.body.revoked], [200, [all.body.jti]]);
+  assert.equal(w.state.passes.get(own.body.jti)?.revoked, false);
 });
 
 test("a request for * gets exactly the registered devices, by name; none registered is 404, over 64 a 400", async () => {
@@ -1828,6 +1945,7 @@ test("the real deps read the user's factors, create a user through Auth's admin 
     "rpc/issuer_add_device": { outcome: "key_taken" },
     "rpc/issuer_upsert_device": { outcome: "key_taken", name: "jetson" },
     "rpc/issuer_remove_device": { outcome: "not_yours" },
+    "rpc/issuer_release": { outcome: "released" },
   };
   const db = postgrestDb(ENV, async (url, init) => {
     const path = url.replace("https://ref.supabase.test/rest/v1/", "");
@@ -1855,8 +1973,19 @@ test("the real deps read the user's factors, create a user through Auth's admin 
   assert.deepEqual(await db.addDevice(CAROL.id, "pi-7", JETSON_KEY), { outcome: "key_taken", holder: null });
   assert.deepEqual(await db.upsertDevice(OWNER.id, "pi-7", JETSON_KEY), { outcome: "key_taken", holder: "jetson" });
   assert.equal(await db.removeDevice(CAROL.id, "jetson", false), "not_yours");
+  assert.equal(await db.release("d".repeat(32), CAROL.id), "released");
   answers.passes = [{ jti: "d".repeat(32), exp: NOW_S + 60 }];
   assert.deepEqual(await db.livePasses(CAROL.id, NOW_S), [{ jti: "d".repeat(32), exp: NOW_S + 60 }]);
+  answers.rules = [{ sub: "carol", devices: ["jetson"], kinds: ["info"], max_days: 3, may_add_devices: true }];
+  answers.devices = [{ name: "pi-7" }];
+  assert.deepEqual(await db.rule(CAROL.id), {
+    sub: "carol",
+    devices: ["jetson"],
+    kinds: ["info"],
+    maxDays: 3,
+    mayAddDevices: true,
+    added: ["pi-7"],
+  });
   assert.deepEqual(calls.map((call) => [call.path, call.body]), [
     ["rpc/issuer_user_id", { p_email: "carol@example.test" }],
     ["rpc/issuer_member_add", {
@@ -1868,6 +1997,25 @@ test("the real deps read the user's factors, create a user through Auth's admin 
     ["rpc/issuer_add_device", { p_by: CAROL.id, p_name: "pi-7", p_key: JETSON_KEY }],
     ["rpc/issuer_upsert_device", { p_by: OWNER.id, p_name: "pi-7", p_key: JETSON_KEY }],
     ["rpc/issuer_remove_device", { p_by: CAROL.id, p_name: "jetson", p_by_owner: false }],
-    [`passes?select=jti,exp&user_id=eq.${CAROL.id}&revoked_at=is.null&exp=gt.${NOW_S}&order=exp.asc,jti.asc`, undefined],
+    ["rpc/issuer_release", { p_jti: "d".repeat(32), p_by: CAROL.id }],
+    [
+      `passes?select=jti,exp&user_id=eq.${CAROL.id}&revoked_at=is.null&released_at=is.null&exp=gt.${NOW_S}` +
+      "&order=exp.asc,jti.asc",
+      undefined,
+    ],
+    [`rules?select=sub,devices,kinds,max_days,may_add_devices&user_id=eq.${CAROL.id}`, undefined],
+    [`devices?select=name&added_by=eq.${CAROL.id}&order=name.asc`, undefined],
   ]);
+  const left = [{ jti: "e".repeat(32), exp: 9 }];
+  answers["rpc/issuer_revoke_member"] = { outcome: "revoked", revoked: ["d".repeat(32)], left, rev_seq: 5, timestamp_us: 50, jtis: ["d".repeat(32)] };
+  assert.deepEqual(await db.revokeMember(OWNER.id, CAROL.id, "carol@example.test", true), {
+    outcome: "revoked",
+    revoked: ["d".repeat(32)],
+    left,
+    revSeq: 5,
+    timestampUs: 50,
+    jtis: ["d".repeat(32)],
+  });
+  answers["rpc/issuer_add_device"] = { outcome: "taken", retired: true };
+  assert.deepEqual(await db.addDevice(CAROL.id, "pi-7", JETSON_KEY), { outcome: "taken", retired: true });
 });

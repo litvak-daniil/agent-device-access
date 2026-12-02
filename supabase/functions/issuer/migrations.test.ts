@@ -25,8 +25,10 @@ function migration(name: string): string {
 
 const ISSUER_SQL = migration("20261128215654_issuer.sql");
 const LAB_MEMBERS_SQL = migration("20261201120000_issuer_lab_members.sql");
-// issuer_grant, revoke_and_next, issuer_import, issuer_revoke_member and the device functions as they run now.
+// revoke_and_next, issuer_import, issuer_revoke_member and the device functions as they run now.
 const RULES_ONLY_SQL = migration("20261201200000_issuer_rules_only.sql");
+// issuer_rule_covers and issuer_grant as they run now.
+const OWN_DEVICES_RELEASE_SQL = migration("20261202120000_issuer_own_devices_release.sql");
 
 /** The text after `<name> constant integer :=` in every function that declares the constant. */
 function sqlConstants(sql: string, name: string): string[] {
@@ -53,10 +55,23 @@ test("issuer_revoke_member lets member remove list as many revoked passes as one
 });
 
 test("issuer_grant caps a user's live passes at 8, the places between the revokes' 16 and the record's 24", () => {
-  const values = sqlConstants(RULES_ONLY_SQL, "c_max_live_passes");
+  const values = sqlConstants(OWN_DEVICES_RELEASE_SQL, "c_max_live_passes");
   assert.equal(values.length, 1, "c_max_live_passes is declared in issuer_grant");
   assert.equal(sqlNumber(values[0]), MAX_LIVE_PASSES_PER_USER);
   assert.equal(MAX_LIVE_PASSES_PER_USER, MAX_REVOKED_IN_RECORD - MAX_LISTED_BY_REVOKE);
+});
+
+test("issuer_revoke_member and issuer_add_device as *_own_devices_release.sql replaces them keep their limits", () => {
+  const limits: Array<[string, number]> = [
+    ["c_max_listed", MAX_REVOKED_IN_RECORD],
+    ["c_max_listed_by_revoke", MAX_LISTED_BY_REVOKE],
+    ["c_max_devices", MAX_DEVICES],
+  ];
+  for (const [name, value] of limits) {
+    const values = sqlConstants(OWN_DEVICES_RELEASE_SQL, name);
+    assert.equal(values.length, 1, name);
+    assert.equal(sqlNumber(values[0]), value, name);
+  }
 });
 
 test("issuer_import takes an exp at most as far ahead as POST /import does", () => {
@@ -92,7 +107,7 @@ test("<rule sub>_<agent> fits the passes' sub check: a sub of 1-40 without _, an
 
 test("a rule's devices {*} is the ALL_DEVICES of lib.ts, and a sub base leaves room for the suffix the SQL adds", () => {
   assert.match(LAB_MEMBERS_SQL, new RegExp(`devices = '\\{\\${ALL_DEVICES}\\}'::text\\[\\]`));
-  assert.match(RULES_ONLY_SQL, new RegExp(`p_rule.devices = '\\{\\${ALL_DEVICES}\\}'::text\\[\\]`));
+  assert.match(OWN_DEVICES_RELEASE_SQL, new RegExp(`p_rule.devices = '\\{\\${ALL_DEVICES}\\}'::text\\[\\]`));
   // issuer_member_add appends "-<n>" to the base; the rules table takes a sub of at most 40 characters.
   assert.match(ISSUER_SQL, /sub text not null unique check \(sub ~ '\^\[A-Za-z0-9-\]\{1,40\}\$'\)/);
   assert.ok(SUB_BASE_MAX + "-9999".length <= 40);

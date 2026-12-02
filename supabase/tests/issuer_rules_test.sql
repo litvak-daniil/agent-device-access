@@ -3,13 +3,14 @@
 -- keeps what it held. The function's tests (supabase/functions/issuer/*.test.ts) run against an in-memory fake of these
 -- functions; this file checks their real semantics: the approval path gone, the grant against the rule and at the cap,
 -- the revoke limits, member remove and its reserve in the owner record, a narrowed rule, a member whose Auth user was
--- deleted, and the devices' keys and count. Setup steps run in DO blocks, so that only TAP lines are printed.
+-- deleted, the devices' keys and count, the devices a member added, and release. Setup steps run in DO blocks, so that
+-- only TAP lines are printed.
 -- Run: supabase start, then supabase test db (CONTRIBUTING.md, "The issuer's SQL on a local Supabase").
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(52);
+select plan(81);
 
 -- ---- a clean slate in this transaction: the scenarios count every listed revoked pass of the database
 
@@ -29,7 +30,12 @@ insert into t_user values
   ('dave', '00000000-0000-4000-8000-0000510000d0', 'sql-dave@example.test'),
   ('erin', '00000000-0000-4000-8000-0000510000e0', 'sql-erin@example.test'),
   ('frank', '00000000-0000-4000-8000-0000510000f0', 'sql-frank@example.test'),
-  ('gina', '00000000-0000-4000-8000-000051000090', 'sql-gina@example.test');
+  ('gina', '00000000-0000-4000-8000-000051000090', 'sql-gina@example.test'),
+  ('hana', '00000000-0000-4000-8000-0000510000a2', 'sql-hana@example.test'),
+  ('ivan', '00000000-0000-4000-8000-0000510000a3', 'sql-ivan@example.test'),
+  ('jack', '00000000-0000-4000-8000-0000510000a4', 'sql-jack@example.test'),
+  ('kim', '00000000-0000-4000-8000-0000510000a5', 'sql-kim@example.test'),
+  ('lena', '00000000-0000-4000-8000-0000510000a6', 'sql-lena@example.test');
 insert into auth.users (id, email) select id, email from t_user;
 
 create function pg_temp.uid(p_name text) returns uuid language sql as $$
@@ -282,6 +288,136 @@ select is(public.issuer_add_device(pg_temp.uid('gina'), 'one-more', pg_temp.key(
           'a member''s 65th too');
 select is(public.issuer_upsert_device(pg_temp.uid('owner'), 'jetson', pg_temp.key('jetson-2')) ->> 'outcome', 'stored',
           'a re-pin at 64 is taken: the count does not grow');
+
+-- ---- 13. a rule covers the devices its member added besides its list; kinds and days stay the rule's
+
+do $$ begin perform pg_temp.rule('hana', '{jetson}', '{info}', 2); end $$;
+insert into public.devices (name, node_key, added_by) values ('hana-box', pg_temp.key('hana-box'), pg_temp.uid('hana'));
+create temp table t_hana on commit drop as
+select 'both' as label, pg_temp.give('hana', 'hana', '{jetson,hana-box}', '{info}', 2) as answer
+union all select 'own', pg_temp.give('hana', 'hana', '{hana-box}', '{info}', 1);
+select is((select array_agg(answer ->> 'outcome' order by label) from t_hana), '{granted,granted}',
+          'a device hana added is inside her rule, alone or with the rule''s own');
+select is(pg_temp.give('hana', 'hana', '{hana-box}', '{exec}', 1) ->> 'outcome', 'outside_rule',
+          'the kinds stay the rule''s');
+select is(pg_temp.give('hana', 'hana', '{hana-box}', '{info}', 3) ->> 'outcome', 'outside_rule',
+          'and so do the days');
+select is(pg_temp.give('bob', 'bob', '{hana-box}', '{info}', 1) ->> 'outcome', 'outside_rule',
+          'another member''s rule does not cover it');
+select is(pg_temp.rule('hana', '{pi-2}', '{info}', 2) ->> 'uncovered', '1',
+          'narrowed to pi-2: the pass that names jetson is wider, the one for hana-box is not');
+select is(public.issuer_revoke_member(pg_temp.uid('owner'), pg_temp.uid('hana'), pg_temp.email('hana'), false)
+            -> 'revoked', (select jsonb_agg(answer -> 'jti') from t_hana where label = 'both'),
+          'only that one is revoked');
+select is(public.issuer_member_remove(pg_temp.uid('owner'), pg_temp.uid('hana'), pg_temp.email('hana'))
+            -> 'devices_removed', '["hana-box"]'::jsonb, 'member remove takes hana-box off the list');
+select is(public.issuer_revoke_member(pg_temp.uid('owner'), pg_temp.uid('hana'), pg_temp.email('hana'), true)
+            -> 'revoked', (select jsonb_agg(answer -> 'jti') from t_hana where label = 'own'),
+          'and revokes the pass for it');
+
+-- ---- 14. release (logout): out of the cap and of the live passes, nothing listed; member remove still revokes it
+
+do $$
+begin
+  perform pg_temp.rule('ivan', '{jetson}', '{info}', 1);
+  perform pg_temp.give('ivan', 'ivan', '{jetson}', '{info}', 1) from generate_series(1, 8);
+end
+$$;
+create temp table t_ivan on commit drop as
+select (select jti from public.passes where user_id = pg_temp.uid('ivan') order by jti limit 1) as jti,
+       pg_temp.listed() as listed, (select rev_seq from public.owner_record) as rev_seq;
+select is(pg_temp.give('ivan', 'ivan', '{jetson}', '{info}', 1) ->> 'outcome', 'too_many_passes', 'ivan is at the cap');
+select is(public.issuer_release((select jti from t_ivan), pg_temp.uid('ivan')), '{"outcome": "released"}'::jsonb,
+          'ivan releases his pass');
+select is(public.issuer_release((select jti from t_ivan), pg_temp.uid('ivan')) ->> 'outcome', 'released',
+          'released again: the same answer');
+select is((select count(*)::integer from public.audit where action = 'release' and user_id = pg_temp.uid('ivan')), 1,
+          'one audit row');
+select is(public.issuer_release((select jti from t_ivan), pg_temp.uid('bob')) ->> 'outcome', 'not_yours',
+          'another user may not release it');
+select is(public.issuer_release(md5('no such pass'), pg_temp.uid('ivan')) ->> 'outcome', 'not_yours',
+          'an unknown jti is not his');
+select is((select pg_temp.listed() || ' ' || rev_seq from public.owner_record),
+          (select listed || ' ' || rev_seq from t_ivan), 'nothing is listed or stored for the board');
+select is(pg_temp.give('ivan', 'ivan', '{jetson}', '{info}', 1) ->> 'outcome', 'granted',
+          'the place is free: a ninth pass is granted');
+do $$ begin perform public.issuer_member_remove(pg_temp.uid('owner'), pg_temp.uid('ivan'), pg_temp.email('ivan')); end $$;
+select is(public.issuer_revoke_member(pg_temp.uid('owner'), pg_temp.uid('ivan'), pg_temp.email('ivan'), true)
+            -> 'revoked' ? (select jti from t_ivan), true, 'member remove revokes the released pass too');
+
+-- ---- 15. member remove: the unreleased passes always fit; released ones take the room left, the latest first
+
+update public.passes set exp = extract(epoch from now())::bigint - 2 * 86400 where revoked_at is not null;
+delete from public.imported_revocations;
+do $$
+begin
+  perform pg_temp.rule('jack', '{jetson}', '{info}', 1);
+  perform pg_temp.give('jack', 'jack', '{jetson}', '{info}', 1) from generate_series(1, 4);
+end
+$$;
+create temp table t_jack on commit drop as
+select jti, row_number() over (order by jti) as n from public.passes where user_id = pg_temp.uid('jack');
+update public.passes as p set exp = extract(epoch from now())::bigint + 3600 * t.n from t_jack as t where p.jti = t.jti;
+do $$
+begin
+  perform public.issuer_release(jti, pg_temp.uid('jack')) from t_jack;
+  perform pg_temp.give('jack', 'jack', '{jetson}', '{info}', 1) from generate_series(1, 8);
+  perform public.issuer_member_remove(pg_temp.uid('owner'), pg_temp.uid('jack'), pg_temp.email('jack'));
+end
+$$;
+insert into public.imported_revocations (jti, exp)
+select md5('room-' || n), extract(epoch from now())::bigint + 3600 from generate_series(1, 14 - pg_temp.listed()) as n;
+create temp table t_jack_removed on commit drop as
+select public.issuer_revoke_member(pg_temp.uid('owner'), pg_temp.uid('jack'), pg_temp.email('jack'), true) as answer;
+select is((select jsonb_array_length(answer -> 'revoked') from t_jack_removed), 10,
+          'with 14 listed, 8 unreleased and 2 released passes are revoked');
+select is((select answer -> 'left' from t_jack_removed),
+          (select jsonb_agg(jsonb_build_object('jti', p.jti, 'exp', p.exp) order by p.exp)
+             from public.passes as p join t_jack as t using (jti) where t.n <= 2),
+          'the two released passes that expire first are left, with their exp');
+select is((select count(*)::integer from public.passes
+            where user_id = pg_temp.uid('jack') and revoked_at is null and released_at is null), 0,
+          'no unreleased pass of jack stays');
+select is(public.issuer_revoke_member(pg_temp.uid('owner'), pg_temp.uid('jack'), pg_temp.email('jack'), true)
+            - 'rev_seq' - 'timestamp_us' - 'jtis',
+          jsonb_build_object('outcome', 'revoked', 'revoked', '[]'::jsonb,
+                             'left', (select answer -> 'left' from t_jack_removed)),
+          'run again with no room: it republishes and names the same two');
+
+-- ---- 16. every node key the issuer held: a member cannot register one held for someone else
+
+delete from public.devices where name like 'filler-%';
+do $$
+begin
+  perform pg_temp.rule('kim', '{jetson}', '{info}', 1);
+  perform pg_temp.rule('lena', '{jetson}', '{info}', 1);
+  perform public.issuer_upsert_device(pg_temp.uid('owner'), 'old-box', pg_temp.key('old-box'));
+  perform public.issuer_remove_device(pg_temp.uid('owner'), 'old-box', true);
+end
+$$;
+select is(public.issuer_add_device(pg_temp.uid('kim'), 'kim-new', pg_temp.key('old-box')),
+          '{"outcome": "taken", "retired": true}'::jsonb, 'a removed device''s key is not a member''s to register');
+select is(public.issuer_add_device(pg_temp.uid('kim'), 'kim-box', pg_temp.key('kim-box')) ->> 'outcome', 'stored',
+          'kim adds her device');
+select is(public.issuer_remove_device(pg_temp.uid('kim'), 'kim-box', false) ->> 'outcome', 'removed',
+          'and removes it');
+select is(public.issuer_add_device(pg_temp.uid('lena'), 'lena-box', pg_temp.key('kim-box')) ->> 'outcome', 'taken',
+          'lena cannot register its key');
+select is(public.issuer_add_device(pg_temp.uid('kim'), 'kim-box', pg_temp.key('kim-box')) ->> 'outcome', 'stored',
+          'kim can: she added it');
+do $$ begin perform public.issuer_member_remove(pg_temp.uid('owner'), pg_temp.uid('kim'), pg_temp.email('kim')); end $$;
+select is(public.issuer_add_device(pg_temp.uid('lena'), 'lena-box', pg_temp.key('kim-box')) ->> 'outcome', 'taken',
+          'member remove retires the keys of kim''s devices');
+do $$
+begin
+  perform public.issuer_upsert_device(pg_temp.uid('owner'), 'pin-box', pg_temp.key('pin-box'));
+  perform public.issuer_upsert_device(pg_temp.uid('owner'), 'pin-box', pg_temp.key('pin-box-2'));
+end
+$$;
+select is(public.issuer_add_device(pg_temp.uid('lena'), 'lena-2', pg_temp.key('pin-box')) ->> 'outcome', 'taken',
+          'a re-pin retires the replaced key');
+select is(public.issuer_upsert_device(pg_temp.uid('owner'), 'old-box', pg_temp.key('old-box')) ->> 'outcome', 'stored',
+          'the owner re-pins a retired key');
 
 select * from finish();
 rollback;

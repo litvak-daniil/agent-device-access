@@ -77,9 +77,9 @@ user (a person or an agent, on macOS, Linux or Windows):
   mfa enroll                            issuer mode: add a TOTP second factor: prints its otpauth URI and secret
                                         for an authenticator app, asks one code; from then on the owner's
                                         commands need a login with its code
-  logout                                revoke the passes this machine got from the issuer, then delete them
-                                        and that session from the store (Supabase Auth ends the session only
-                                        when its tokens expire); a kept sign-in link stays
+  logout                                release the passes this machine got from the issuer, then delete them,
+                                        this machine's keys and that session from the store (Supabase Auth
+                                        ends the session only when its tokens expire); a kept sign-in link stays
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: get a pass by your rule now, for this machine's own key
                                         (one per agent name: --agent gets <you>_<agent> a key and pass of its
