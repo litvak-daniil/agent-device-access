@@ -27,7 +27,7 @@ const (
 	pollEvery              = 5 * time.Second
 	// The issuer's MAX_DAYS (supabase/functions/issuer/lib.ts); a longer local pass would block import (31 days max).
 	maxPassDays       = 30
-	revokeTakesEffect = "devices refuse it within 5 min"
+	revokeTakesEffect ="devices refuse it within 5 min; one offline for over 2 hours may miss it: run revoke again when it is back"
 )
 
 func checkDays(days int) error {

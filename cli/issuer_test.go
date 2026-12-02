@@ -1076,7 +1076,8 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 	plantLocalOwnerItems(t, store, localOwnerItems)
 	jti := strings.Repeat("e", 32)
 	code, stdout, stderr := runMain("revoke", jti)
-	if code != 0 || stdout != "https://pkarr.pubky.app  503  unavailable\nhttps://relay.pkarr.org  204  \n" || stderr != "revoked "+jti+": devices refuse it within 5 min\n" {
+	if code != 0 || stdout != "https://pkarr.pubky.app  503  unavailable\nhttps://relay.pkarr.org  204  \n" || stderr != "revoked "+jti+": "+revokeTakesEffect+"\n" ||
+		!strings.Contains(revokeTakesEffect, "one offline for over 2 hours may miss it: run revoke again when it is back") {
 		t.Fatalf("revoke exit %d: %q %s", code, stdout, stderr)
 	}
 	f.with(func() { f.revokeStatus = http.StatusBadGateway })
@@ -1188,7 +1189,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if err != nil || wire.Open(ownerKey.Public().(ed25519.PublicKey), id.pass, &wire.Token{}) != nil {
 		t.Fatalf("the pass is not signed by the local owner key: %v", err)
 	}
-	if code, _, stderr := runMain("revoke", id.token.Jti); code != 0 || stderr != "revoked "+id.token.Jti+": devices refuse it within 5 min\n" {
+	if code, _, stderr := runMain("revoke", id.token.Jti); code != 0 || stderr != "revoked "+id.token.Jti+": devices refuse it within 5 min; one offline for over 2 hours may miss it: run revoke again when it is back\n" {
 		t.Fatalf("revoke exit %d: %s", code, stderr)
 	}
 	state, err := readJSON[revocations](store, revocationsAccount)
