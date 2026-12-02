@@ -18,9 +18,11 @@ const (
 	repeatAnswerEvery = 5 * time.Second
 	// No sender waits longer than the order's window plus the longest patience (exec timeout_s + 30 s).
 	repeatAnswerFor = (maxOrderAgeS + execMaxTimeoutS + 30) * time.Second
-	// A refusal that is not stored (Node checks 1-4, an order issued more than repeatAnswerFor ago) is never a repeat,
+	// A refusal that is not stored (Node checks 2-4, an order issued more than repeatAnswerFor ago) is never a repeat,
 	// so the limit above does not hold it: anyone who recorded an order event can wrap it again and again. The channel
-	// publishes refusalBurst of them at once, then one per refusalEvery; a sender's next copy, 10 s on, gets one.
+	// publishes refusalBurst of them at once, then one per refusalEvery; a sender's next copy, 10 s on, gets one. The
+	// refusals of orders issued more than repeatAnswerFor ago, which anyone can replay, have a budget of their own,
+	// so that they cannot use up the one the answers of checks 2-4 to a sender need.
 	refusalBurst = 3
 	refusalEvery = 5 * time.Second
 )
@@ -36,8 +38,9 @@ type Link struct {
 	drops dropLog
 
 	// Touched by workLoop only.
-	repeated map[string]time.Time
-	refusals refusalBudget
+	repeated      map[string]time.Time
+	refusals      refusalBudget
+	staleRefusals refusalBudget
 }
 
 // refusalBudget holds up to refusalBurst refusals and gains one every refusalEvery.
@@ -95,9 +98,13 @@ func (l *Link) workLoop() {
 			l.in.done(handled.orderID)
 			continue // Handle logged the refusal
 		}
-		if handled.notStored && !l.refusals.take(time.Now()) {
+		budget, what := &l.refusals, "a refusal that is not stored"
+		if handled.stale {
+			budget, what = &l.staleRefusals, fmt.Sprintf("a refusal of an order issued more than %v ago", repeatAnswerFor)
+		}
+		if handled.notStored && !budget.take(time.Now()) {
 			l.in.done(handled.orderID)
-			l.drops.drop(item.relay, fmt.Sprintf("a refusal that is not stored, over %d at once and one per %v", refusalBurst, refusalEvery))
+			l.drops.drop(item.relay, fmt.Sprintf("%s, over %d at once and one per %v", what, refusalBurst, refusalEvery))
 			continue
 		}
 		if handled.repeat {

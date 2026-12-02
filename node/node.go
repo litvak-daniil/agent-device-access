@@ -131,6 +131,7 @@ type handledOrder struct {
 	orderID   string
 	send      bool
 	notStored bool // a refusal no later copy finds in the store: the channel limits how many it publishes
+	stale     bool // the refused order was issued more than repeatAnswerFor ago
 	reply     string
 	repeat    bool
 	issuedAt  float64
@@ -168,7 +169,7 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 		// No sender seed is needed to reach the refusals at checks 1-4, so they are not stored.
 		answer.Decision, answer.Reason = "refused", reason
 		signed, err := n.answerNotStored(answer, peeked.Kind, path)
-		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, notStored: true, reply: peeked.Reply}, err
+		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, notStored: true, stale: stale, reply: peeked.Reply}, err
 	}
 	result := refused(reason)
 	if reason == "" {

@@ -186,9 +186,34 @@ func TestRefusalsThatAreNotStoredArePublishedWithinABudget(t *testing.T) {
 	link.work <- workItem{msg: orderMessage(r.token(nil), r.order("accepted", nil)), route: route{nostr: "aa", event: "accepted"}}
 	close(link.work)
 	<-done
-	budget := refusalBurst + int(time.Since(started)/refusalEvery)
-	if head := link.out.pending[len(link.out.pending)-1]; len(link.out.pending) > budget+1 || head.orderID != testID("accepted") {
-		t.Fatalf("%d answers to publish for 200 refusals and an accepted order; want at most %d refusals and the accepted answer", len(link.out.pending), budget)
+	budget := refusalBurst + int(time.Since(started)/refusalEvery) // each kind has its own
+	if head := link.out.pending[len(link.out.pending)-1]; len(link.out.pending) > 2*budget+1 || head.orderID != testID("accepted") {
+		t.Fatalf("%d answers to publish for 200 refusals and an accepted order; want at most %d of each kind and the accepted answer", len(link.out.pending), budget)
+	}
+}
+
+func TestStaleCopiesDoNotStarveTheRefusalOfAnExpiredPass(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node)
+	done := make(chan struct{})
+	go func() { link.workLoop(); close(done) }()
+	expired := orderMessage(r.token(map[string]any{"exp": testNow - 60}), r.order("expired", nil))
+	for i := range 30 { // a stranger's rewrapped copies of recorded orders issued two hours ago, 10 a second
+		stale := orderMessage(r.token(nil), r.order(fmt.Sprint("stale ", i), map[string]any{"issued_at": testNow - 7200}))
+		link.work <- workItem{msg: stale, route: route{nostr: "aa", event: fmt.Sprint(i)}}
+		if i == 25 { // a sender whose pass expired: the contract answers it "token expired"
+			link.work <- workItem{msg: expired, route: route{nostr: "bb", event: "expired"}}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	close(link.work)
+	<-done
+	answered := false
+	for _, pending := range link.out.pending {
+		answered = answered || pending.orderID == testID("expired")
+	}
+	if !answered {
+		t.Fatalf("%d answers to publish, none to the sender whose pass expired", len(link.out.pending))
 	}
 }
 
