@@ -52,6 +52,7 @@ func runNode() {
 	}
 	link := newLink(node)
 	link.start()
+	go node.pruneLoop()
 	go board.run()
 	log.Printf("node %s %s, key %s, nostr %s, direct port %s, gateways %v, relays %v, kinds %v", cfg.Name, Version,
 		wire.B64(node.pub), nostr.PubKeyHex(node.transport.Nostr), cfg.DirectAddr, cfg.Gateways, cfg.Relays, cfg.kindList())

@@ -23,6 +23,10 @@ const (
 	maxOrderAgeS    = 600
 	maxOrderFutureS = 60
 	maxSleepS       = 3600 // the contract sets none; a typo must not block the node for days
+
+	answersPrunedEvery = 10 * time.Minute
+	// journalKept bounds the journal held for GET /journal, its only reader; journal.jsonl keeps every entry.
+	journalKept = 1000
 )
 
 type outcome struct {
@@ -51,6 +55,8 @@ type storedAnswer struct {
 	answer    string
 	reply     string
 	orderHash string
+	issuedAt  *float64      // the order's issued_at; nil for an answer of v0.10.0
+	keptSince time.Duration // Clock.Monotonic when it was written or loaded
 }
 
 func orderHash(signedOrder string) string {
@@ -80,7 +86,7 @@ func newNode(cfg Config, priv ed25519.PrivateKey, store *Store, clk *clock.Clock
 	if err != nil {
 		return nil, err
 	}
-	handled, err := store.loadAnswers()
+	handled, err := store.loadAnswers(clk.Monotonic())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", answersFile, err)
 	}
@@ -149,8 +155,11 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 
 	sender, order, verified, reason := n.check(msg)
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: peeked.ID, Host: n.cfg.Name, Sender: sender}
-	if !verified {
-		// No sender seed is needed to reach these refusals, so they are not stored.
+	// An order issued more than repeatAnswerFor ago may be a recorded copy of one whose answer pruneAnswers dropped,
+	// sent again: storing its refusal would write a line for every such copy. No later copy can pass check 8.
+	stale := reason != "" && n.now()-peeked.IssuedAt > repeatAnswerFor.Seconds()
+	if !verified || stale {
+		// No sender seed is needed to reach the refusals at checks 1-4, so they are not stored.
 		answer.Decision, answer.Reason = "refused", reason
 		signed, err := n.answerNotStored(answer, peeked.Kind, path)
 		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, reply: peeked.Reply}, err
@@ -164,7 +173,7 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 		result = n.execute(order)
 	}
 	answer.Decision, answer.Reason, answer.Output, answer.ExitCode = result.decision, result.reason, result.output, result.exitCode
-	signed, err := n.commit(answer, peeked.Kind, path, peeked.Reply, orderHash(msg.Order))
+	signed, err := n.commit(answer, peeked.Kind, path, peeked.Reply, orderHash(msg.Order), peeked.IssuedAt)
 	return handledOrder{answer: signed, orderID: peeked.ID, send: true, reply: peeked.Reply}, err
 }
 
@@ -190,16 +199,16 @@ func senderName(sender *string) string {
 }
 
 // Answer, then journal, then running.json removal, all before anything is sent. Needs n.mu or startup.
-func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string) (string, error) {
+func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string, issuedAt float64) (string, error) {
 	signed, err := wire.Sign(n.priv, answer)
 	if err != nil {
 		return "", err
 	}
 	entry := JournalEntry{At: n.now(), OrderID: answer.OrderID, Sender: answer.Sender, Kind: kind, Decision: answer.Decision, Reason: answer.Reason, Path: path}
-	if err := n.store.appendLine(answersFile, answerRecord{OrderID: answer.OrderID, Answer: signed, Reply: reply, OrderHash: hash}); err != nil {
+	if err := n.store.appendLine(answersFile, answerRecord{OrderID: answer.OrderID, Answer: signed, Reply: reply, OrderHash: hash, IssuedAt: &issuedAt}); err != nil {
 		return "", err
 	}
-	n.handled[answer.OrderID] = storedAnswer{answer: signed, reply: reply, orderHash: hash}
+	n.handled[answer.OrderID] = storedAnswer{answer: signed, reply: reply, orderHash: hash, issuedAt: &issuedAt, keptSince: n.clock.Monotonic()}
 	if err := n.store.appendLine(journalFile, entry); err != nil {
 		return "", err
 	}
@@ -231,8 +240,61 @@ func (n *Node) recoverRunning() error {
 		log.Printf("order %q was running when the node stopped, and its payload has no valid id, kind and reply key: the answer is kept, never sent", run.OrderID)
 	}
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: run.OrderID, Host: n.cfg.Name, Decision: "interrupted", Reason: "node restarted while running", Sender: sender}
-	_, err = n.commit(answer, peeked.Kind, run.Path, peeked.Reply, orderHash(run.Message.Order))
+	_, err = n.commit(answer, peeked.Kind, run.Path, peeked.Reply, orderHash(run.Message.Order), peeked.IssuedAt)
 	return err
+}
+
+// pruneLoop starts once the clock's sources agree: pruneAnswers keeps the answer of an order dated ahead until the
+// corrected time reaches it, and a local clock ahead would drop it early.
+func (n *Node) pruneLoop() {
+	n.clock.WaitSettled()
+	for {
+		if err := n.pruneAnswers(); err != nil {
+			log.Printf("%s: cannot drop the old answers, trying again in %v: %v", answersFile, answersPrunedEvery, err)
+		}
+		time.Sleep(answersPrunedEvery)
+	}
+}
+
+// pruneAnswers drops the answers no copy of their order needs any more, from memory and from answers.jsonl, so that
+// neither grows with every order handled.
+func (n *Node) pruneAnswers() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	now, steady := n.now(), n.clock.Monotonic()
+	kept := map[string]storedAnswer{}
+	for id, stored := range n.handled {
+		if stored.needed(now, steady) {
+			kept[id] = stored
+		}
+	}
+	if len(kept) == len(n.handled) {
+		return nil
+	}
+	if err := n.store.rewriteAnswers(kept); err != nil {
+		return err
+	}
+	log.Printf("%s: dropped the answers of %d orders issued more than %v ago, kept %d", answersFile, len(n.handled)-len(kept), repeatAnswerFor, len(kept))
+	n.handled = kept
+	return nil
+}
+
+// needed is false once the answer was kept repeatAnswerFor on the steady clock, which no time source moves, and its
+// order was issued more than repeatAnswerFor ago on the corrected one. A copy of such an order cannot run: if it ran,
+// it passed check 8 when it was handled, so it was issued at most maxOrderFutureS after that, and check 8 now refuses
+// an order issued more than maxOrderAgeS ago; Handle does not store that refusal either.
+func (stored storedAnswer) needed(now float64, steady time.Duration) bool {
+	if steady-stored.keptSince <= repeatAnswerFor {
+		return true
+	}
+	if stored.issuedAt != nil {
+		return now-*stored.issuedAt <= repeatAnswerFor.Seconds() // an order dated ahead was refused; it keeps its answer until then
+	}
+	// v0.10.0 wrote no issued_at. An order that ran was issued at most maxOrderFutureS after it was handled, which was
+	// before the answer was loaded: being kept repeatAnswerFor is enough. A refusal is kept, since it is small and its
+	// order may be dated ahead (Node checks 9: it must never run after the sender was told it was refused).
+	var answer wire.Answer
+	return wire.Peek(stored.answer, &answer) != nil || answer.Decision == "refused"
 }
 
 func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, verified bool, reason string) {
@@ -327,11 +389,22 @@ func (n *Node) execute(order wire.Order) outcome {
 func (n *Node) addJournal(entry JournalEntry) {
 	n.journalMu.Lock()
 	defer n.journalMu.Unlock()
-	n.journal = append(n.journal, entry)
+	n.journal = appendJournal(n.journal, entry)
 }
 
+// The newest journalKept entries, oldest first.
 func (n *Node) journalCopy() []JournalEntry {
 	n.journalMu.Lock()
 	defer n.journalMu.Unlock()
-	return append([]JournalEntry{}, n.journal...)
+	return append([]JournalEntry{}, n.journal[max(0, len(n.journal)-journalKept):]...)
+}
+
+// appendJournal holds at most twice journalKept entries: it drops the older half only then, so that a start that reads
+// a long journal.jsonl copies each entry at most once more.
+func appendJournal(entries []JournalEntry, entry JournalEntry) []JournalEntry {
+	entries = append(entries, entry)
+	if len(entries) == 2*journalKept {
+		entries = slices.Clone(entries[journalKept:])
+	}
+	return entries
 }
