@@ -133,6 +133,10 @@ from the store and never checked again. The numbers stay as the other documents 
    checks 5–8 is answered, journaled and remembered: its sender signed it under a valid pass, and a later copy could
    pass the check that refused it (an order from the future comes into the window; a join changes the name or
    `ALLOWED_KINDS`; the corrected time moves), so the order must never run after the sender was told it was refused.
+   **(v3, E30)** This holds while the refusal is kept, until the corrected time is 1230 s past the order's `issued_at`
+   or its token's `exp`, whichever comes first (State on disk 2): an order refused as `order from the future` under a
+   token that expires before the order's time can afterwards run, if its own sender sends the same signed order again
+   under a new token for the same key.
    An order refused at checks 0–4 is answered and logged, not journaled, not stored and not remembered (a later copy
    under the same id is checked again): its signature is not checked yet, so anyone who holds an owner-signed token,
    even an expired or revoked one, or no token at all, could fill the disk with such orders; a later copy of the same
@@ -141,7 +145,7 @@ from the store and never checked again. The numbers stay as the other documents 
    issued more than 1230 s ago is not journaled or stored either: no later copy can pass check 8. **(v3, E16, E30)** The
    channel runs checks 0 and 1 when an order arrives, before it takes a place in the queue, and drops an order that
    fails them without an answer (Channel 7.1); the direct port answers it. The channel publishes the refusals that are
-   not stored from a budget (Channel 7.2).
+   not stored within a budget (Channel 7.1).
 10. `bad args`: the kind's arguments are missing or of the wrong type.
 
 The journal entry of every order handled (not repeats, not the refusals that are not stored) carries `sender` = the
@@ -262,7 +266,10 @@ redirect of the websocket upgrade: it fails like a refused upgrade.
       answer on the channel at most once per 5 s per order id (half the sender's 10 s, so a sender's copy is never the
       one dropped), and not at all once its `issued_at` is more than 1230 s behind the corrected time (600 s of the
       order window plus 630 s, the longest patience, Senders 4); a repeat not answered is dropped and logged as a drop.
-      The direct port answers every repeat whose answer is still kept (State on disk 2).
+      **(v3, E30)** A refusal that is not stored is never a repeat, so the channel publishes it only within one of two
+      budgets, each 3 at once and one more every 5 s, up to 3: one for refusals of orders issued more than 1230 s
+      before the corrected time, one for refusals at Node checks 2–4; a refusal over its budget is dropped and logged
+      as a drop. The direct port answers every repeat whose answer is still kept (State on disk 2) and every refusal.
    2. Orders run one at a time (across the channel and the direct port), with the checks above, then the answer events
       are published to every connected relay at once; an answer is delivered when one relay took every event of it
       (`["OK", <id>, true, ...]`). **(v3, E25)** The node then goes on to the next answer without waiting for the
@@ -271,10 +278,7 @@ redirect of the websocket upgrade: it fails like a refused upgrade.
       with `rate-limited...` is skipped for 10 s, one with `banned...` for 5 minutes (D5). An answer no relay took
       waits in memory and is sent again when a relay connects or after 5 s; after 10 minutes, or when 256 wait, the
       oldest is dropped and logged (E4). The answer itself is in `answers.jsonl` for at least 1230 s (State on disk 2):
-      the sender's next copy of the order gets it as a repeat. **(v3, E30)** A refusal that is not stored (Node checks
-      1–4, or an order issued more than 1230 s before the corrected time) is published only from a budget of 3 that
-      gains one every 5 s, up to 3; one over the budget is dropped and logged as a drop. This extends E24 to the
-      refusals no repeat finds. The direct port answers every such refusal.
+      the sender's next copy of the order gets it as a repeat.
 8. Sender: subscribes `{"kinds":[25802],"#p":[<own Nostr pubkey>],"limit":0}` on every relay of the device record and
    waits for EOSE (at least one relay must take it, else it fails loud), then publishes the order event to every
    relay that took the subscription (at least one must take the first copy, else it fails loud); **(v3, E25)** the
@@ -588,22 +592,27 @@ Taken while implementing (E1-E30), each the smallest option that keeps the trust
     and nothing on the Mac acts on its answer: the sha256 goes into the line, where the device checks the download
     against it. A sha256 read from the release catches a download other than the release's file, not a release
     that is not the owner's build; `--sha256` pins his own.
-30. E30 The channel runs Node checks 0 and 1 before an order takes a place in the queue, lets orders under a token
-    that does not name this node fill at most half of it, and publishes refusals that are not stored from a budget of
-    3, one more every 5 s; `answers.jsonl` keeps an answer for at least 1230 s, then drops it once the corrected time
-    is 1230 s past its order's `issued_at` or its token's `exp`, and a refusal of an order issued more than 1230 s ago
-    is not stored; `GET /journal` serves the newest 1000 entries; the direct port closes a connection that does not
-    send its request within 10 s for the header and 30 s in all. Reason: anyone who reads the device record can seal
-    an order to the node, and 64 junk envelopes, or orders under any pass the owner signed for another device, filled
-    the queue while an order ran, so every other order was dropped; anyone who recorded an order event could wrap it
-    again and again once its answer was dropped, or its pass expired or was revoked, and each copy was refused and
-    published, which gets a node rate-limited or banned (E24); every answer stayed in memory and was read at every
-    start, so a few thousand answers with 64 KiB of output each exhaust a 512 MB board, and the service restarting it
-    runs out of memory again; a connection that sent half a header held a file descriptor of a root process for ever.
-    Check 6 is not a drop, since its refusal is answered (also to a token that names this device under an old name).
-    1230 s is the order window (600 s) plus the longest patience of a sender (630 s, Senders 4), as in E24: a sender's
-    own copies come within it, and after it check 8 refuses any copy; a refusal of an order dated ahead is kept until
-    then, or until its token expires and check 2 refuses every copy. Its cost: once an answer is dropped, only check 8
-    keeps a recorded copy from running again, so most time sources moving the corrected time back by more than 630 s
-    together could make it run again while its pass is valid (docs/reference.md, "Known limits" 3). A node of v0.10.0
+30. E30 The channel runs Node checks 0 and 1 before an order takes a place in the queue, lets orders under a token that
+    does not name this node fill at most half of it, and publishes refusals that are not stored within two budgets of 3,
+    one more every 5 s, one for stale orders and one for checks 2–4; `answers.jsonl` keeps an answer for at least
+    1230 s, then drops it once the corrected time is 1230 s past its order's `issued_at` or its token's `exp`, and a
+    refusal of an order issued more than 1230 s ago is not stored; `GET /journal` serves the newest 1000 entries; the
+    direct port closes a connection that does not send its request within 10 s for the header and 30 s in all. Reason:
+    anyone who reads the device record can seal an order to the node, and 64 junk envelopes, or orders under any pass
+    the owner signed for another device, filled the queue while an order ran, so every other order was dropped; anyone
+    who recorded an order event could wrap it again and again once its answer was dropped, or its pass expired or was
+    revoked, and each copy was refused and published, which gets a node rate-limited or banned (E24), and a separate
+    budget keeps such stale copies from using up the answer a sender with an expired or revoked pass gets; every answer
+    stayed in memory and was read at every start, so a few thousand answers with 64 KiB of output each exhaust a 512 MB
+    board, and the service restarting it runs out of memory again; a connection that sent half a header held a file
+    descriptor of a root process for ever. Check 6 is not a drop, since its refusal is answered (also to a token that
+    names this device under an old name). 1230 s is the order window (600 s) plus the longest patience of a sender
+    (630 s, Senders 4), as in E24: a sender's own copies come within it, and after it check 8 refuses any copy; a
+    refusal of an order dated ahead is kept until then, or until its token expires and check 2 refuses every copy under
+    that token. Its costs: once an answer is dropped, only check 8 keeps a recorded copy from running again, so most
+    time sources moving the corrected time back by more than 630 s together could make it run again while its pass is
+    valid (docs/reference.md, "Known limits" 3); and E23 holds for the token the order came with: an order refused as
+    `order from the future` whose refusal was dropped at its token's `exp` + 1230 s can run once its time comes, if its
+    sender sends the same signed order again under a new token for the same key. Only that sender can: it takes the
+    signed order, which only the sender and the device have, and a valid token for the sender's key. A node of v0.10.0
     reads the new lines, as JSON ignores unknown fields.

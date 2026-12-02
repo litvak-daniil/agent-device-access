@@ -147,7 +147,8 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
     and rewrites the file; it holds the newest journal entries for `GET /journal`. [`Node.pruneLoop`](node/node.go),
     [`Node.pruneAnswers`](node/node.go), [`Store.rewriteAnswers`](node/state.go), [`node.appendJournal`](node/node.go).
 11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough. A refusal
-    that is not stored goes out only from a budget of 3, one more every 5 s. [`refusalBudget.take`](node/link.go),
+    that is not stored goes out only within a budget of 3, one more every 5 s, kept apart for stale orders and for
+    checks 2-4. [`refusalBudget.take`](node/link.go),
     [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go), [`nostr.AnswerEvents`](nostr/channel.go),
     [`outbound.add`](node/outbound.go), [`outbound.flushLoop`](node/outbound.go),
     [`relayPool.publishEverywhere`](node/relays.go), [`relayPool.pauseIfAsked`](node/relays.go).
