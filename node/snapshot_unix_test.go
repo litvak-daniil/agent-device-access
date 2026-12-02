@@ -16,7 +16,7 @@ func TestASnapshotRefusesALink(t *testing.T) {
 	if err := os.Symlink("/etc/passwd", filepath.Join(i.state, "link")); err != nil {
 		t.Fatal(err)
 	}
-	err := takeSnapshot(filepath.Join(t.TempDir(), "state.prev"), i.owned(), "16b7710", time.Now())
+	err := takeSnapshot(filepath.Join(t.TempDir(), "state.prev"), i.owned(), "v-old", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "is neither a regular file nor a directory") {
 		t.Fatalf("a link in the state: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestAFailedSnapshotKeepsThePreviousOne(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
 	prev := filepath.Join(t.TempDir(), "state.prev")
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Now()); err != nil {
+	if err := takeSnapshot(prev, i.owned(), "v-old", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	before := tree(t, prev)
@@ -37,7 +37,7 @@ func TestAFailedSnapshotKeepsThePreviousOne(t *testing.T) {
 		t.Fatal("a snapshot of an install with a link succeeded")
 	}
 	sameTree(t, "the snapshot after the failed one", tree(t, prev), before)
-	if m, err := readManifest(prev); err != nil || m.Version != "16b7710" {
+	if m, err := readManifest(prev); err != nil || m.Version != "v-old" {
 		t.Fatalf("the manifest: %+v %v", m, err)
 	}
 	if _, err := os.Lstat(prev + ".new"); !os.IsNotExist(err) {
@@ -49,11 +49,11 @@ func TestAFailedRestoreOfADirectoryLeavesItAsItWas(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
 	prev := filepath.Join(t.TempDir(), "state.prev")
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Now()); err != nil {
+	if err := takeSnapshot(prev, i.owned(), "v-old", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	i.installNew(t, "the new node")
-	if err := os.Symlink("/etc/passwd", filepath.Join(prev, "3", "zz-link")); err != nil {
+	if err := os.Symlink("/etc/passwd", filepath.Join(prev, "2", "zz-link")); err != nil {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(i.config, "extra"), "added by the new node", 0o600)

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -318,7 +319,7 @@ func (r *Relay) event(from *websocket.Conn, e nostr.Event, size int) {
 	mode, limit := r.Mode, r.MaxEventBytes
 	r.mu.Unlock()
 	if limit > 0 && size > limit {
-		r.send(from, []any{"OK", e.ID, false, "invalid: event too large: " + itoa(size)})
+		r.send(from, []any{"OK", e.ID, false, "invalid: event too large: " + strconv.Itoa(size)})
 		return
 	}
 	if mode == RateLimited {
@@ -407,30 +408,9 @@ func matches(f filter, e nostr.Event) bool {
 		return false
 	}
 	for name, wanted := range map[string][]string{"p": f.P, "e": f.E} {
-		if wanted != nil && !containsString(wanted, first(e.Tag(name))) {
+		if tag := e.Tag(name); wanted != nil && (len(tag) == 0 || !slices.Contains(wanted, tag[0])) {
 			return false
 		}
 	}
 	return true
-}
-
-func containsString(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
-}
-
-func first(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
-}
-
-func itoa(n int) string {
-	raw, _ := json.Marshal(n)
-	return string(raw)
 }

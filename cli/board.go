@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
+	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
@@ -117,11 +118,11 @@ func lockBeside(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(lock); err != nil {
+	if err := filelock.Lock(lock); err != nil {
 		lock.Close()
 		return nil, err
 	}
-	return func() { unlockFile(lock); lock.Close() }, nil
+	return func() { filelock.Unlock(lock); lock.Close() }, nil
 }
 
 func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
@@ -154,9 +155,6 @@ func (b *board) raiseFloor(name string, timestamp uint64) (uint64, error) {
 type knownDevices struct{ path string }
 
 func openKnownDevices() (knownDevices, error) {
-	if path := os.Getenv("DEVICE_ACCESS_KNOWN_DEVICES"); path != "" {
-		return knownDevices{path: path}, nil
-	}
 	dir, err := configDir()
 	return knownDevices{path: filepath.Join(dir, "known_devices")}, err
 }

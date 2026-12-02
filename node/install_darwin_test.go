@@ -50,7 +50,7 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 
 func TestTheMacOSPaths(t *testing.T) {
 	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
-		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/db/device-access" || installed.earlier != "" {
+		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/db/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
 	if !strings.Contains(envText(testInvite()), "\nNODE_STATE_DIR=/var/db/device-access\n") {

@@ -65,7 +65,7 @@ func TestTheUpdateLinesOfEachOS(t *testing.T) {
 	}
 	linux, windows := fakeFiles(t, "linux"), fakeFiles(t, "windows")
 	for got, want := range map[string]string{
-		rollbackScript("linux", linux):                  `b='/usr/local/bin/device-access'; [ -x "$b" ] || b='/var/lib/device-access.upgrade/supervisor'; "$b" upgrade --rollback --detach`,
+		rollbackScript("linux", linux):                  `'/usr/local/bin/device-access' upgrade --rollback --detach`,
 		rollbackScript("windows", windows):              `"%ProgramFiles%\device-access\device-access.exe" upgrade --rollback --detach`,
 		readScript("linux", linux.Status):               `cat '/var/lib/device-access.upgrade/status.json'`,
 		readScript("macos", fakeFiles(t, "darwin").Log): `cat '/var/db/device-access.upgrade/upgrade.log'`,
@@ -131,12 +131,12 @@ func testUpdater(device deviceOrders) (updater, *bytes.Buffer) {
 
 var (
 	runningStatus = strings.ReplaceAll(`{"status":"running","action":"upgrade","from":"","to":"TAG","started":"2026-12-01T10:00:00Z"}`, "TAG", ReleaseTag)
-	okStatus      = strings.ReplaceAll(`{"status":"ok","action":"upgrade","from":"16b7710","to":"TAG","started":"2026-12-01T10:00:00Z","finished":"2026-12-01T10:01:00Z","detail":"node TAG runs"}`, "TAG", ReleaseTag)
+	okStatus      = strings.ReplaceAll(`{"status":"ok","action":"upgrade","from":"v0.9.0","to":"TAG","started":"2026-12-01T10:00:00Z","finished":"2026-12-01T10:01:00Z","detail":"node TAG runs"}`, "TAG", ReleaseTag)
 )
 
 func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	fakeGitHubRelease(t)
-	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710", ReleaseTag}, statuses: []string{runningStatus, "", runningStatus, okStatus}}
+	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"v0.9.0", ReleaseTag}, statuses: []string{runningStatus, "", runningStatus, okStatus}}
 	u, stderr := testUpdater(device)
 	target, err := newUpdateTarget("", "", "")
 	if err != nil {
@@ -151,7 +151,7 @@ func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 	}
 	said := stderr.String()
 	for _, line := range []string{
-		"jetson-1: linux arm64, node 16b7710; updating it from " + ReleaseURL + asset,
+		"jetson-1: linux arm64, node v0.9.0; updating it from " + ReleaseURL + asset,
 		"jetson-1: upgrade to " + ReleaseTag + " started outside the node's service",
 		"jetson-1: upgrade to " + ReleaseTag + ": running",
 		"jetson-1: no status (the node may be restarting): no answer within 50s",
@@ -167,15 +167,15 @@ func TestUpdateFromTheReleaseWaitsUntilTheDeviceSaysOK(t *testing.T) {
 }
 
 func TestUpdateSaysRolledBackWithTheDevicesLog(t *testing.T) {
-	rolledBack := `{"status":"rolled-back","action":"upgrade","from":"16b7710","to":"broken","detail":"the upgrade to broken did not take; node 16b7710 runs again"}`
+	rolledBack := `{"status":"rolled-back","action":"upgrade","from":"v0.9.0","to":"broken","detail":"the upgrade to broken did not take; node v0.9.0 runs again"}`
 	logLines := make([]string, 0, 50)
 	for i := range 50 {
 		logLines = append(logLines, "2026-12-01T10:00:00Z line "+string(rune('a'+i%26)))
 	}
-	device := &upgradingDevice{os: "linux", arch: "x86_64", versions: []string{"16b7710"}, statuses: []string{runningStatus, rolledBack}, log: strings.Join(logLines, "\n") + "\n"}
+	device := &upgradingDevice{os: "linux", arch: "x86_64", versions: []string{"v0.9.0"}, statuses: []string{runningStatus, rolledBack}, log: strings.Join(logLines, "\n") + "\n"}
 	u, stderr := testUpdater(device)
 	err := u.update(updateTarget{downloadURL: "http://127.0.0.1:8000/broken", sha256: strings.Repeat("ab", 32)})
-	if err == nil || err.Error() != "jetson-1 rolled back: the upgrade to broken did not take; node 16b7710 runs again" {
+	if err == nil || err.Error() != "jetson-1 rolled back: the upgrade to broken did not take; node v0.9.0 runs again" {
 		t.Fatalf("update: %v", err)
 	}
 	if said := stderr.String(); !strings.Contains(said, "the last 40 lines of /var/lib/device-access.upgrade/upgrade.log:\n  "+logLines[10]+"\n") || !strings.HasSuffix(said, logLines[49]+"\n") {
@@ -187,7 +187,7 @@ func TestUpdateSaysRolledBackWithTheDevicesLog(t *testing.T) {
 }
 
 func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
-	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710"}, statuses: []string{runningStatus}, log: "the last line\n"}
+	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"v0.9.0"}, statuses: []string{runningStatus}, log: "the last line\n"}
 	u, stderr := testUpdater(device)
 	u.wait = 0
 	err := u.update(updateTarget{downloadURL: "https://dl.example/d", sha256: strings.Repeat("ab", 32)})
@@ -202,7 +202,7 @@ func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 func TestUpdateRefusesAReleaseBinaryOfAnotherVersion(t *testing.T) {
 	fakeGitHubRelease(t)
 	other := strings.ReplaceAll(okStatus, `"to":"`+ReleaseTag+`"`, `"to":"v0.0.1-other"`)
-	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"16b7710"}, statuses: []string{other}}
+	device := &upgradingDevice{os: "linux", arch: "aarch64", versions: []string{"v0.9.0"}, statuses: []string{other}}
 	u, _ := testUpdater(device)
 	err := u.update(updateTarget{version: ReleaseTag})
 	if err == nil || err.Error() != "jetson-1 installed node v0.0.1-other, which is not "+ReleaseTag+": the release's binary says another version" {

@@ -28,8 +28,7 @@ WantedBy=multi-user.target
 
 func TestTheLinuxPaths(t *testing.T) {
 	if installed.binary != "/usr/local/bin/device-access" || installed.configDir != "/etc/device-access" ||
-		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/lib/device-access" ||
-		installed.earlier != "/usr/local/bin/device-access-node" {
+		installed.envFile != "/etc/device-access/node.env" || installed.stateDir != "/var/lib/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
 	if !strings.Contains(envText(testInvite()), "\nNODE_STATE_DIR=/var/lib/device-access\n") {
@@ -37,8 +36,8 @@ func TestTheLinuxPaths(t *testing.T) {
 	}
 }
 
-func TestAnUpgradeSnapshotsBothLinuxLayouts(t *testing.T) {
-	want := "/usr/local/bin/device-access|/usr/local/bin/device-access-node|/etc/systemd/system/device-access-node.service|/etc/device-access|/var/lib/device-access"
+func TestAnUpgradeSnapshotsTheLinuxInstall(t *testing.T) {
+	want := "/usr/local/bin/device-access|/etc/systemd/system/device-access-node.service|/etc/device-access|/var/lib/device-access"
 	if owned := strings.Join(installed.owned, "|"); owned != want {
 		t.Fatalf("an upgrade snapshots %s", owned)
 	}

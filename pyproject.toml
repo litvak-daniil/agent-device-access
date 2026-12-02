@@ -17,14 +17,14 @@ testpaths = ["tests"]
 # Every test here drives the Lima VM `device-access-test` (minutes, reboots it): `-m flow` (local fakes), `-m live`
 # (the public gateways and relays, under a TCP 443 firewall in the VM), `-m quickstart` (the Quick start of
 # docs/reference.md), `-m issuer` (the live Supabase issuer test project; its variables are in
-# tests/flow/test_issuer.py), `-m update` (update and rollback from the layout of 16b7710 and from v0.7.0).
+# tests/flow/test_issuer.py), `-m update` (update and rollback from v0.7.0).
 addopts = "-m 'not flow and not live and not quickstart and not issuer and not update'"
 markers = [
     "flow: the flow on the Lima VM device-access-test with local fakes; uv run pytest -m flow tests/flow --flow-run N",
     "live: the flow on the VM against the public gateways and relays; uv run pytest -m live tests/flow --flow-run N",
     "quickstart: the Quick start of docs/reference.md on a fresh VM, two users; uv run pytest -m quickstart tests/flow --flow-run N",
     "issuer: the flow on the VM with the live Supabase issuer test project and the public gateways and relays; uv run pytest -m issuer tests/flow --flow-run N",
-    "update: update and rollback on the VM, from the layout of 16b7710 and from v0.7.0; uv run pytest -m update tests/flow --flow-run N --old-node <binary>",
+    "update: update and rollback on the VM from v0.7.0; uv run pytest -m update tests/flow --flow-run N",
 ]
 
 [tool.ruff]
