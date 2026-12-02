@@ -319,7 +319,7 @@ func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, v
 	if order.Host != n.cfg.Name {
 		return sender, order, true, "wrong host"
 	}
-	if !n.namedIn(token.Hosts) {
+	if !slices.Contains(token.Hosts, n.self()) {
 		return sender, order, true, "host not in token"
 	}
 	if !slices.Contains(token.Kinds, order.Kind) {
@@ -346,15 +346,9 @@ func openToken(ownerKey ed25519.PublicKey, blob string) (wire.Token, bool) {
 	return token, true
 }
 
-// An entry with this name and another key names another device.
-func (n *Node) namedIn(hosts []wire.HostEntry) bool {
-	own := wire.B64(n.pub)
-	for _, host := range hosts {
-		if host.Name == n.cfg.Name && host.Key == own {
-			return true
-		}
-	}
-	return false
+// self is this node as a token's hosts name it: an entry with this name and another key names another device.
+func (n *Node) self() wire.HostEntry {
+	return wire.HostEntry{Name: n.cfg.Name, Key: wire.B64(n.pub)}
 }
 
 func (n *Node) execute(order wire.Order) outcome {

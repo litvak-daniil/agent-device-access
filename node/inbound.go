@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,6 +37,7 @@ type inbound struct {
 	ownNostr string
 	x25519   *ecdh.PrivateKey
 	ownerKey ed25519.PublicKey
+	self     wire.HostEntry
 	work     chan<- workItem
 	drops    *dropLog
 
@@ -45,9 +47,9 @@ type inbound struct {
 	inFlight map[string]bool
 }
 
-func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, ownerKey ed25519.PublicKey, work chan<- workItem, drops *dropLog) *inbound {
+func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, ownerKey ed25519.PublicKey, self wire.HostEntry, work chan<- workItem, drops *dropLog) *inbound {
 	return &inbound{
-		ownNostr: ownNostr, x25519: x25519, ownerKey: ownerKey, work: work, drops: drops,
+		ownNostr: ownNostr, x25519: x25519, ownerKey: ownerKey, self: self, work: work, drops: drops,
 		seen: newSeenSet(seenEventsKept), inFlight: map[string]bool{},
 	}
 }
@@ -77,8 +79,17 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.drops.drop(relay, "an order without a valid id, kind and reply key")
 		return
 	}
-	if _, signed := openToken(in.ownerKey, msg.Token); !signed {
+	token, signed := openToken(in.ownerKey, msg.Token)
+	if !signed {
 		in.drops.drop(relay, "a token the owner key did not sign")
+		return
+	}
+	// Check 6 needs no clock either, but its refusal is answered ("host not in token", also to a pass that names this
+	// device under an old name), so an order under a pass that does not name this node is not dropped: it may take at
+	// most half of the queue, so that a pass of another device (an expired one will do) cannot crowd out this
+	// device's orders. The read loops of several relays may pass this test at once: the half grows by one per relay.
+	if !slices.Contains(token.Hosts, in.self) && len(in.work) >= ordersQueued/2 {
+		in.drops.drop(relay, fmt.Sprintf("an order under a pass for another device, with %d orders waiting", ordersQueued/2))
 		return
 	}
 	// The id is unverified, used only to spot a copy still in flight.

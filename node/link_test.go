@@ -149,6 +149,26 @@ func TestJunkEnvelopesDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
 	}
 }
 
+func TestPassesOfAnotherDeviceDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+	other := newParty(t)
+	otherPass := r.sign(r.owner.priv, map[string]any{"v": 3, "typ": "token", "sub": "mallory", "sender_key": wire.B64(r.sender.pub),
+		"hosts": []map[string]string{{"name": "other", "key": wire.B64(other.pub)}}, "kinds": []string{"echo"}, "exp": testNow - 86400, "jti": testID("other")})
+	for i := range ordersQueued + 8 { // a pass of another device the owner once signed, even an expired one
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(otherPass, r.order(fmt.Sprint("other ", i), nil))))
+	}
+	legit := r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("legit", nil)))
+	link.in.deliver("wss://b", legit)
+	queued, found := len(link.work), false
+	for len(link.work) > 0 {
+		found = found || (<-link.work).route.event == legit.ID
+	}
+	if !found || queued > ordersQueued/2+1 {
+		t.Fatalf("%d orders queued, the owner's among them: %v; want at most %d under the other device's pass and the owner's", queued, found, ordersQueued/2)
+	}
+}
+
 func TestRefusalsThatAreNotStoredArePublishedWithinABudget(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
