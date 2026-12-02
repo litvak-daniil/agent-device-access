@@ -1,0 +1,9 @@
+# GitHub Pages builds the site from this folder (Settings, Pages: Deploy from a branch, main, /docs) with its Jekyll.
+title: agent-device-access
+description: Run shell commands on your own computers from anywhere, yourself or through an AI agent.
+theme: jekyll-theme-primer
+# A link to another .md file here becomes a link to its page; on by default on GitHub Pages, named to be explicit.
+plugins:
+  - jekyll-relative-links
+relative_links:
+  enabled: true
