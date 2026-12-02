@@ -6,8 +6,9 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 
 1. `update <device> --rollback` replaces `rollback <device>`; `--rollback` takes no `--version`, `--download-url` or
    `--sha256`.
-2. `logout` finds this machine's passes and keys through `issuer-passes` and `request-agents` alone, as v0.10.0 and
-   later write them.
+2. `logout` finds this machine's passes and keys through `issuer-passes`, `request-agents` and the new `issuer-names`
+   (every name a pass from the issuer was kept under), so an expired agent pass goes after `use` too; it no longer
+   reads stores of CLIs before v0.10.0.
 
 ## 0.11.0 (2026-12-02)
 

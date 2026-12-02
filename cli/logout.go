@@ -15,10 +15,21 @@ type issuedPass struct {
 	Sub string `json:"sub"` // the user it names: the <name> of sender:<name>
 }
 
-// recordIssued adds a pass the issuer just granted to issuer-passes and drops the entries that expired. getPass calls
-// it under the renewal lock as soon as the pass is checked, before anything else is stored, so that logout knows every
-// pass of this machine that counts against the user's cap, whether it was kept or not.
+// recordIssued adds a pass the issuer just granted to issuer-passes, dropping the entries that expired, and its name to
+// issuer-names. getPass calls it under the renewal lock as soon as the pass is checked, before anything else is
+// stored, so that logout knows every pass of this machine that counts against the user's cap, whether it was kept or
+// not, and every sender:<name> it may have stored, whether its pass expired or not.
 func recordIssued(store Store, id identity) error {
+	names, err := readJSON[map[string]bool](store, issuerNamesAccount)
+	if err != nil {
+		return err
+	}
+	if !names[id.name] {
+		names[id.name] = true
+		if err := writeJSON(store, issuerNamesAccount, names); err != nil {
+			return err
+		}
+	}
 	held, err := readJSON[map[string]issuedPass](store, issuerPassesAccount)
 	if err != nil {
 		return err
@@ -94,16 +105,19 @@ func deleteHeld(store Store, account string) (bool, error) {
 }
 
 // heldPasses is every live pass this machine got from the issuer, by jti: the unexpired entries of issuer-passes, and
-// the pass in sender:<name> when it came from the issuer (issuerPassOf), for each name there, in default-sender, or
-// <user>_<agent> of such a user and an agent of request-agents. ours is those names, sorted: the items logout deletes.
-// No store lists its items, so a name none of these gives is not found.
+// the pass in sender:<name> when it came from the issuer (issuerPassOf), for each name in issuer-names, issuer-passes
+// or default-sender, or <user>_<agent> of such a user and an agent of request-agents. ours is those names, sorted: the
+// items logout deletes. No store lists its items, so a name none of these gives is not found.
 func heldPasses(store Store, agents map[string]bool) (held map[string]issuedPass, ours []string, err error) {
 	if held, err = readJSON[map[string]issuedPass](store, issuerPassesAccount); err != nil {
 		return nil, nil, err
 	}
 	now := time.Now().Unix()
 	maps.DeleteFunc(held, func(_ string, pass issuedPass) bool { return pass.Exp <= now })
-	names := map[string]bool{}
+	names, err := readJSON[map[string]bool](store, issuerNamesAccount)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, pass := range held {
 		names[pass.Sub] = true
 	}
@@ -114,7 +128,8 @@ func heldPasses(store Store, agents map[string]bool) (held map[string]issuedPass
 	if found {
 		names[defaultName] = true
 	}
-	// issuer-passes drops a pass once it expires, so an agent's last pass is found by its name only.
+	// v0.10.0 and v0.11.0 kept no issuer-names: an agent's pass that left issuer-passes when it expired is found by
+	// <user>_<agent> only.
 	for name := range maps.Clone(names) {
 		sub, _, _ := strings.Cut(name, "_")
 		names[sub] = true
@@ -159,8 +174,8 @@ func issuerPassOf(store Store, name string) (identity, bool, error) {
 }
 
 // deletePasses deletes the items of the passes logout found: sender:<name> and renewal:<name> of each
-// name, default-sender when it names one of them, and last issuer-passes, so that a delete that fails before it leaves
-// the list for the next logout.
+// name, default-sender when it names one of them, and last issuer-passes and issuer-names, so that a delete that fails
+// before them leaves the lists for the next logout.
 func deletePasses(store Store, names []string) error {
 	defaultName, _, err := store.Read(defaultSenderAccount)
 	if err != nil {
@@ -173,7 +188,7 @@ func deletePasses(store Store, names []string) error {
 	if slices.Contains(names, defaultName) {
 		accounts = append(accounts, defaultSenderAccount)
 	}
-	for _, account := range append(accounts, issuerPassesAccount) {
+	for _, account := range append(accounts, issuerPassesAccount, issuerNamesAccount) {
 		if err := store.Delete(account); err != nil {
 			return err
 		}

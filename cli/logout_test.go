@@ -202,3 +202,23 @@ func TestALogoutThatFailsMidwayLeavesEveryKeyForTheNextOne(t *testing.T) {
 		t.Fatalf("the store holds %v after the second logout", files)
 	}
 }
+
+// A user whose default user is another's bundle (use) and whose agent's passes all expired: logout finds the agent's
+// pass by issuer-names, as neither issuer-passes nor default-sender names the user.
+func TestLogoutFindsAnExpiredAgentPassAfterUse(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.devices["jetson-1"] = randomKey() })
+	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
+	keepOwnersBundle(t)
+	// As after the passes of anna_claude expired.
+	if err := writeJSON(store, issuerPassesAccount, map[string]issuedPass{}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted from "+store.dir+": the passes of anna_claude; ") {
+		t.Fatalf("logout exit %d: %s", code, stderr)
+	}
+	if files, want := storeFiles(t, store), []string{"default-sender", "sender_bob"}; !slices.Equal(files, want) {
+		t.Fatalf("the store holds %v, want %v", files, want)
+	}
+}

@@ -24,6 +24,9 @@ const (
 	// issuerPassesAccount: b64 of JSON {jti: {"exp","sub"}}, every pass this machine got from the issuer for its own
 	// key (request, a pass by the rule, a renewal) until it expires, which logout deletes (cli/logout.go).
 	issuerPassesAccount = "issuer-passes"
+	// issuerNamesAccount: b64 of JSON {"<name>": true}, every <name> whose sender:<name> got a pass from the issuer,
+	// kept until logout (an expired pass leaves issuer-passes, its sender:<name> stays), which deletes them.
+	issuerNamesAccount = "issuer-names"
 	// requestAgentsAccount: b64 of JSON {"<agent>": true}, every agent name with a request-key:<agent>, for logout.
 	requestAgentsAccount = "request-agents"
 )
