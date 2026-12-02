@@ -106,16 +106,6 @@ func runLink(e *env, args []string) error {
 	return printLink(e.iss, e.out)
 }
 
-func runImport(e *env, args []string) error {
-	if len(args) != 0 {
-		return errUsage
-	}
-	if e.iss == nil {
-		return needIssuer("import")
-	}
-	return importLedger(e.iss, e.store, e.out)
-}
-
 func runAdd(e *env, args []string) error {
 	flags := flag.NewFlagSet("add", flag.ContinueOnError)
 	osName := flags.String("os", "linux", "")
@@ -450,15 +440,11 @@ func (o *owner) localDevices() error {
 
 func (o *owner) issuerDevices() error {
 	me, err := o.iss.me()
-	if errors.Is(err, errNoMe) {
-		o.out.say("device-access: %v; these are the devices enrolled on this machine", err)
-		return o.localDevices()
-	}
 	if err != nil {
 		return err
 	}
 	shown, whose := me.Registered, "that your rule covers"
-	if me.Admin && me.AllDevices != nil {
+	if me.Admin {
 		shown, whose = me.AllDevices, "(you are the owner: every device)"
 	}
 	if len(shown) == 0 {

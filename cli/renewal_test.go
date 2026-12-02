@@ -385,14 +385,14 @@ func TestAnIssuerThatIsDownLeavesTheValidPassInUse(t *testing.T) {
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
 	down := downIssuerURL(t)
 	refused := refusal(t, down)
-	t.Setenv(issuerEnv, down)
+	t.Setenv(issuerEnv, issuerLink(down))
 	code, stdout, stderr := runMain("info", "jetson-1")
 	if code != 0 || stdout != "ran with pass "+old.token.Jti+"\n" || strings.Count(stderr, "\n") != 1 ||
 		!strings.Contains(stderr, "device-access: the pass of anna was not checked with the issuer (GET /me failed: ") || !strings.Contains(stderr, refused) ||
 		!strings.Contains(stderr, "using it as it is, valid until "+passExpiry(old.token.Exp)) {
 		t.Fatalf("info with the issuer down: exit %d %q %q", code, stdout, stderr)
 	}
-	t.Setenv(issuerEnv, f.url)
+	t.Setenv(issuerEnv, issuerLink(f.url))
 	code, stdout, stderr = runMain("info", "jetson-1")
 	renewed, _ := loadIdentity(store, "anna")
 	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna")) {
@@ -453,7 +453,7 @@ func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) 
 	old := requestGranted(t, f, store, 25*time.Hour, "jetson-1")
 	down := downIssuerURL(t)
 	refused := refusal(t, down)
-	t.Setenv(issuerEnv, down)
+	t.Setenv(issuerEnv, issuerLink(down))
 	for _, args := range [][]string{{"info", "jetson-1"}, {"exec", "jetson-1", "--", "true"}} {
 		code, stdout, stderr := runMain(args...)
 		wantCode := map[string]int{"info": 1, "exec": 255}[args[0]]
@@ -463,7 +463,7 @@ func TestARunOutPassWhoseRenewalFailsStopsWithTheFailureAndTheFix(t *testing.T) 
 		}
 	}
 	f.with(func() { f.passStatus = http.StatusServiceUnavailable })
-	t.Setenv(issuerEnv, f.url)
+	t.Setenv(issuerEnv, issuerLink(f.url))
 	code, _, stderr := runMain("info", "jetson-1")
 	if code != 1 || !strings.Contains(stderr, "the pass of anna cannot carry this order (it ran out at "+passExpiry(old.token.Exp)+"), and the issuer gave no new one: the issuer answered 503 to POST /pass") ||
 		!strings.Contains(stderr, "; run device-access login if the issuer session is gone\n") {
@@ -676,7 +676,7 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 		t.Fatal("use wrote a renewal item")
 	}
 
-	t.Setenv(issuerEnv, f.url)
+	t.Setenv(issuerEnv, issuerLink(f.url))
 	f.loggedIn(t, store)
 	requestGranted(t, f, store, 13*time.Hour, "jetson-1")
 	code, ownerBundle, stderr := runMain("pass", "anna", "--devices", "jetson-1", "--kinds", "info")

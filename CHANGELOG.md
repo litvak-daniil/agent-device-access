@@ -15,7 +15,12 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 4. `enroll` is gone: when `add` stopped waiting, run `add` again and its new line on the device, which keeps its node
    key. An invite expires 5 minutes after its `add` stops waiting (was 1 day); `--wait` is more than 0 and at most 1
    day. `add --relays` is gone (`DEVICE_ACCESS_RELAYS` sets the relays).
-5. The node drops an order its pass's sender key did not sign before it takes a place in the queue, and gives orders
+5. `DEVICE_ACCESS_ISSUER` takes the sign-in link `<project URL>#<publishable key>`; `DEVICE_ACCESS_ISSUER_KEY`,
+   `import`, `login --provider` and `member add --devices all` (use `'*'`) are gone.
+6. Upgrade a project: `supabase db push --remote` applies `20261202180000_issuer_cleanup.sql` (drops `issuer_import`,
+   the table `requests` and unused functions; `revoke_and_next` loses `p_by_owner`, kept as an overload for the
+   v0.10.0 and v0.11.0 functions), then `supabase functions deploy issuer`. The answers lose `via` and `read_back`.
+7. The node drops an order its pass's sender key did not sign before it takes a place in the queue, and gives orders
    under a revoked or expired pass, or issued outside the order window, at most half of it, as those under another
    device's pass.
 

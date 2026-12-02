@@ -116,16 +116,13 @@ func runLogin(e *env, args []string) error {
 	}
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	provider := flags.String("provider", "google", "")
 	password := flags.Bool("password", false, "")
 	email := flags.String("email", "", "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
-	given := map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	if (*password && given["provider"]) || (!*password && given["email"]) {
-		return errors.New("give --provider for the browser's login, or --password with --email, not both")
+	if !*password && *email != "" {
+		return errors.New("--email goes with --password; the browser's login asks Google for the email")
 	}
 	if link != "" {
 		var err error
@@ -139,7 +136,7 @@ func runLogin(e *env, args []string) error {
 	if *password {
 		return loginPassword(iss, *email, newPrompt(e.out))
 	}
-	return login(iss, *provider, newPrompt(e.out))
+	return login(iss, newPrompt(e.out))
 }
 
 func runRequest(e *env, args []string) error {

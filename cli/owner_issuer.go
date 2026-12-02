@@ -3,13 +3,12 @@ package cli
 import (
 	"crypto/ed25519"
 	"fmt"
-	"math"
 	"net/http"
 
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// issuerMode never reads the local owner key; only import reads the passes and revocations items, once.
+// issuerMode never reads the local owner key or the local ledger: the issuer holds both.
 type issuerMode struct {
 	issuer *issuer
 	out    *output
@@ -65,39 +64,6 @@ func (m *issuerMode) revoke(jti string) error {
 	}
 	m.out.say("revoked %s: %s", jti, revokeTakesEffect)
 	return nil
-}
-
-// An exp is rounded up to whole seconds, so a revoked pass stays listed no shorter than the Mac listed it.
-func importLedger(iss *issuer, store Store, out *output) error {
-	passes, err := readJSON[map[string]float64](store, passesAccount)
-	if err != nil {
-		return err
-	}
-	state, err := readJSON[revocations](store, revocationsAccount)
-	if err != nil {
-		return err
-	}
-	if len(passes) == 0 && len(state.Revoked) == 0 && state.TimestampUs == 0 {
-		return fmt.Errorf("%s holds no %s and no %s: nothing to import; run import on the Mac that held the owner key, with its store", store.Where(), passesAccount, revocationsAccount)
-	}
-	body := importBody{RevSeq: state.RevSeq, TimestampUs: state.TimestampUs, Revoked: wholeSeconds(state.Revoked), Passes: wholeSeconds(passes)}
-	answer, err := iss.importLedger(body)
-	if err != nil {
-		return err
-	}
-	out.print(answer)
-	out.say("sent %d passes and %d revoked passes of owner record rev_seq %d (timestamp %d) from %s; the line above is the issuer's answer",
-		len(body.Passes), len(body.Revoked), body.RevSeq, body.TimestampUs, store.Where())
-	return nil
-}
-
-// wholeSeconds is never nil, so that it is sent as {}.
-func wholeSeconds(exps map[string]float64) map[string]int64 {
-	whole := make(map[string]int64, len(exps))
-	for jti, exp := range exps {
-		whole[jti] = int64(math.Ceil(exp))
-	}
-	return whole
 }
 
 func (m *issuerMode) removeDevice(device string, _ bool) error {

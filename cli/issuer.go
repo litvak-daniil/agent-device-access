@@ -17,10 +17,10 @@ import (
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// Issuer mode (DEVICE_ACCESS_ISSUER or a kept sign-in link): owner signing goes through it, never the local key.
+// Issuer mode (DEVICE_ACCESS_ISSUER or a kept sign-in link, both <url>#<publishable key>): owner signing goes through
+// it, never the local key.
 const (
 	issuerEnv      = "DEVICE_ACCESS_ISSUER"
-	issuerKeyEnv   = "DEVICE_ACCESS_ISSUER_KEY"
 	issuerTokenEnv = "DEVICE_ACCESS_ISSUER_TOKEN" // overrides the stored session (tests, CI)
 )
 
@@ -58,22 +58,24 @@ func (c *issuer) identityText() string {
 	return fmt.Sprintf("the issuer %s (from %s)", c.base, c.source)
 }
 
-// openIssuer: DEVICE_ACCESS_ISSUER wins over the kept sign-in link; nil means the local mode.
+// openIssuer: DEVICE_ACCESS_ISSUER, a sign-in link, wins over the kept one; nil means the local mode.
 func openIssuer(store Store) (*issuer, error) {
-	base := strings.TrimRight(os.Getenv(issuerEnv), "/")
-	if base == "" {
+	link := os.Getenv(issuerEnv)
+	if link == "" {
 		linkBase, linkKey, path, found, err := storedSignInLink()
 		if err != nil || !found {
 			return nil, err
 		}
 		return newIssuer(linkBase, linkKey, "the sign-in link in "+path, false, store), nil
 	}
-	if err := checkIssuerURL(base, issuerEnv); err != nil {
-		return nil, err
+	if !strings.Contains(link, "#") {
+		// The configuration up to v0.11.0: the project URL here and its key in DEVICE_ACCESS_ISSUER_KEY.
+		return nil, fmt.Errorf("%s is %q, a URL without its key: %s is now the sign-in link <project URL>#<publishable key> (the key DEVICE_ACCESS_ISSUER_KEY held goes after #), as device-access link prints it",
+			issuerEnv, link, issuerEnv)
 	}
-	key := os.Getenv(issuerKeyEnv)
-	if key == "" {
-		return nil, fmt.Errorf("%s is set, but %s is not: set it to the project's publishable key", issuerEnv, issuerKeyEnv)
+	base, key, err := parseSignInLink(link)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", issuerEnv, err)
 	}
 	return newIssuer(base, key, issuerEnv, true, store), nil
 }
@@ -84,8 +86,8 @@ func isLoopback(host string) bool {
 }
 
 func needIssuer(command string) error {
-	return fmt.Errorf("%s works only in the issuer mode: run device-access login <sign-in link> (the owner's device-access link prints it), or set %s to the project URL and %s to its publishable key",
-		command, issuerEnv, issuerKeyEnv)
+	return fmt.Errorf("%s works only in the issuer mode: run device-access login <sign-in link> (the owner's device-access link prints it), or set %s to it",
+		command, issuerEnv)
 }
 
 func (c *issuer) loggedIn() (bool, error) {
@@ -379,24 +381,4 @@ func (c *issuer) revoke(jti string) (int, revokeAnswer, error) {
 		return status, answer, fmt.Errorf("the issuer answered %d to POST /revoke: %s", status, errorText(raw))
 	}
 	return status, answer, nil
-}
-
-type importBody struct {
-	RevSeq      int64            `json:"rev_seq"`
-	TimestampUs uint64           `json:"timestamp_us"`
-	Revoked     map[string]int64 `json:"revoked"`
-	Passes      map[string]int64 `json:"passes"`
-}
-
-// The answer has no fixed shape, so the CLI shows it as compact JSON with sorted keys.
-func (c *issuer) importLedger(body importBody) (string, error) {
-	var answer map[string]json.RawMessage
-	if _, err := c.call(http.MethodPost, "/import", body, &answer); err != nil {
-		return "", err
-	}
-	if answer == nil {
-		return "", errors.New("the issuer answered POST /import without a JSON object")
-	}
-	shown, err := json.Marshal(answer)
-	return string(shown), err
 }

@@ -24,8 +24,7 @@ owner (on the owner's computer):
   pass <user> --devices a,b [--kinds info,exec] [--days 7]
   revoke <pass id>
   devices
-  import                                issuer mode, once: send this machine's passes and revocations
-  member add <email> [--devices all|a,b] [--kinds info,exec] [--days 1] [--no-add]
+  member add <email> [--devices '*'|a,b] [--kinds info,exec] [--days 1] [--no-add]
   member list
   member remove <email>
   link                                  print the sign-in link for the members
@@ -35,14 +34,13 @@ user (a person or an agent):
   info <device> [--sender NAME]
   exec <device> [--timeout-s 60] [--sender NAME] -- <command>
   update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m] [--sender NAME]
-  login [<sign-in link>] [--provider google|github]
+  login [<sign-in link>]                sign in with Google in the browser
   login [<sign-in link>] --password [--email E]
   mfa enroll                            add a second factor (TOTP)
   logout                                delete this machine's passes, keys and session
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
 issuer mode (without these and without a kept sign-in link: the local mode, the owner key on this machine):
-  DEVICE_ACCESS_ISSUER                  the project URL https://<ref>.supabase.co
-  DEVICE_ACCESS_ISSUER_KEY              its publishable key
+  DEVICE_ACCESS_ISSUER                  the sign-in link https://<ref>.supabase.co#<publishable key>
   DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token instead of login (CI)
 device (as root, or Administrator on Windows):
   join -                                the invite on stdin, as the line add prints pipes it
@@ -65,7 +63,6 @@ var commands = map[string]command{
 	"pass":      {"owner", runPass},
 	"revoke":    {"owner", runRevoke},
 	"devices":   {"owner", runDevices},
-	"import":    {"owner", runImport},
 	"member":    {"owner", runMember},
 	"link":      {"owner", runLink},
 	"use":       {"user", runUse},

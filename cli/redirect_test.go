@@ -19,8 +19,7 @@ func TestTheCLIFollowsNoRedirectOfAGatewayOrTheIssuer(t *testing.T) {
 	}))
 	defer redirector.Close()
 
-	t.Setenv(issuerEnv, redirector.URL)
-	t.Setenv(issuerKeyEnv, "sb_publishable_test")
+	t.Setenv(issuerEnv, issuerLink(redirector.URL))
 	iss, err := openIssuer(nil)
 	if err != nil {
 		t.Fatal(err)

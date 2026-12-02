@@ -157,9 +157,9 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       }) as SqlAnswer;
       return outcomeOf("issuer_grant", answer, ["granted", "too_many_passes", "no_rule", "outside_rule"]);
     },
-    async revokeAndNext(jti, by, byOwner) {
-      const answer = await rpc("revoke_and_next", { p_jti: jti, p_by: by, p_by_owner: byOwner }) as SqlAnswer;
-      const outcome = outcomeOf("revoke_and_next", answer, ["revoked", "too_many", "unknown", "not_yours"]);
+    async revokeAndNext(jti, by) {
+      const answer = await rpc("revoke_and_next", { p_jti: jti, p_by: by }) as SqlAnswer;
+      const outcome = outcomeOf("revoke_and_next", answer, ["revoked", "too_many", "unknown"]);
       if (outcome === "revoked") {
         return {
           outcome,
@@ -174,25 +174,6 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     async upsertDevice(by, name, nodeKey) {
       const answer = await rpc("issuer_upsert_device", { p_by: by, p_name: name, p_key: nodeKey }) as SqlAnswer;
       return deviceOutcome("issuer_upsert_device", answer, ["stored", "key_taken", "full"]);
-    },
-    async importOwnerRecord(by, revSeq, timestampUs, revoked, passes) {
-      const answer = await rpc("issuer_import", {
-        p_by: by,
-        p_rev_seq: revSeq,
-        p_timestamp_us: timestampUs,
-        p_revoked: revoked,
-        p_passes: passes,
-      }) as SqlAnswer;
-      const outcome = outcomeOf("issuer_import", answer, ["imported", "too_many"]);
-      if (outcome === "too_many") return { outcome, count: answer.count as number, limit: answer.limit as number };
-      return {
-        outcome,
-        applied: answer.applied as boolean,
-        revSeq: answer.rev_seq as number,
-        timestampUs: answer.timestamp_us as number,
-        revokedStored: answer.revoked_stored as number,
-        passesStored: answer.passes_stored as number,
-      };
     },
     async audit(userId, action, detail) {
       await rpc("issuer_audit", { p_user_id: userId, p_action: action, p_detail: detail });

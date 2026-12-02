@@ -1,16 +1,16 @@
 """The pass issuer on Supabase, live: the owner's commands and second factor, add through the issuer, passes by the
-owner's rule only, revocation, the import of the Mac's ledger, and an audit that holds every step and no secret.
+owner's rule only, revocation, and an audit that holds every step and no secret.
 Stand: the test project of supabase/README.md or a local stack (CONTRIBUTING.md), the public gateways and relays, and
 the Lima VM `device-access-test`.
 
 Configuration, all required; a missing one fails the test with its name:
-  DEVICE_ACCESS_ISSUER                     the project URL https://<ref>.supabase.co, or http://127.0.0.1:54321 locally
-  DEVICE_ACCESS_ISSUER_KEY                 its publishable key (public)
+  DEVICE_ACCESS_ISSUER                     the sign-in link <project URL>#<publishable key> (device-access link):
+                                           https://<ref>.supabase.co#sb_publishable_..., or http://127.0.0.1:54321#...
   DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE  a 0600 file with the project's secret key sb_secret_..., for the test only
   DEVICE_ACCESS_TEST_ADMIN_EMAIL           the admin user, listed in ISSUER_ADMINS
   DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE   a 0600 file with the admin's password
 
-Steps, in the order I8, I1 to I6, I9, I7:
+Steps, in the order I8, I1 to I7:
   I1  the owner adds device-access-test through the issuer; its devices and audit rows name the node key.
   I2  A's request within his rule gets a pass whose rows hold no seed; 10 execs with it succeed.
   I3  A's request over max_days exits 1 with the 403 that names the member add that would widen his rule.
@@ -19,7 +19,6 @@ Steps, in the order I8, I1 to I6, I9, I7:
   I6  the owner revokes A's I2 pass: the device refuses it within 360 s, and A's CLI gets a fresh pass by the rule.
   I7  this run's audit rows hold every step and no secret.
   I8  owner commands work at aal1 until a factor is enrolled, then need aal2; an expired session refreshes once.
-  I9  `import` of the Mac's ledger; A's revoke of an imported pass gets 403, the owner's goes through.
 
 Run: uv run pytest -m issuer tests/flow --flow-run 1
 """
@@ -80,8 +79,6 @@ ISSUER_CALL_TIMEOUT_S = 180.0  # over the CLI's issuerTimeout of 160 s, so its o
 HTTP_TIMEOUT_S = 30.0
 RETURN_ROWS = "return=representation"
 FORBIDDEN_FIELD_WORDS = ("seed", "token", "pass")
-# Field names that hold a forbidden word and no secret: issuer_import's audit row counts the passes it stored.
-NOT_SECRET_FIELDS = frozenset({"passes_stored"})
 AUDIT_REASON_CHARS = 200  # handlers.ts shortText
 NO_RULE = (
     "you have no rule in this group, so no pass: ask the owner to add you with device-access member add <your email>"
@@ -99,9 +96,6 @@ TOTP_DIGITS = 6
 TOTP_URI_PARAMETERS = {"algorithm": "SHA1", "digits": str(TOTP_DIGITS), "period": str(TOTP_STEP_S)}
 TOTP_MARGIN_S = 5  # a step with less left is not typed in: the code may be stale when Auth checks it
 NO_CODE_YET = 0
-# I9; rev_seq and timestamp_us are the stored owner record's, not the Mac's.
-IMPORT_ANSWER = {"applied": False, "revoked_stored": 0, "passes_stored": 1}
-GATEWAY_LINE = re.compile(r"^(\S+)  (\d+)  ", re.MULTILINE)  # cli/owner_issuer.go revoke: gateway, status, detail
 JTI_TO_REVOKE = re.compile(r"device-access revoke ([0-9a-f]{32})")
 
 
@@ -115,7 +109,10 @@ class IssuerSetup:
 
 
 def issuer_setup() -> IssuerSetup:
-    url = required("DEVICE_ACCESS_ISSUER").rstrip("/")
+    url, hash_mark, publishable_key = required("DEVICE_ACCESS_ISSUER").strip().partition("#")
+    url = url.rstrip("/")
+    if hash_mark == "" or publishable_key == "":
+        pytest.fail("DEVICE_ACCESS_ISSUER is not a sign-in link <project URL>#<publishable key>")
     if not url.startswith("https://") and not is_loopback_http(url):
         pytest.fail(
             f"DEVICE_ACCESS_ISSUER {url!r} is not the project URL https://<ref>.supabase.co (http:// only on the "
@@ -126,7 +123,7 @@ def issuer_setup() -> IssuerSetup:
         pytest.fail("DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE does not hold a secret key sb_secret_...")
     return IssuerSetup(
         url=url,
-        publishable_key=required("DEVICE_ACCESS_ISSUER_KEY"),
+        publishable_key=publishable_key,
         secret_key=secret_key,
         admin_email=required("DEVICE_ACCESS_TEST_ADMIN_EMAIL"),
         admin_password=owner_only_file_text("DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE"),
@@ -494,10 +491,10 @@ def test_issuer(request: pytest.FixtureRequest) -> None:
         start_device(t)
         cleanup.callback(purge_device, t)
         tunnel.start()
-        for step in (i1_add, i2_rule_grant, i3_outside_rule, i4_no_rule, i5_owner_only, i6_revoke, i9_import, i7_audit):
+        for step in (i1_add, i2_rule_grant, i3_outside_rule, i4_no_rule, i5_owner_only, i6_revoke, i7_audit):
             step(run)
     failed = {name: c.detail for name, c in t.criteria.items() if not c.passed}
-    assert not failed and len(t.criteria) == 9, f"failed {failed}; recorded {sorted(t.criteria)}"
+    assert not failed and len(t.criteria) == 8, f"failed {failed}; recorded {sorted(t.criteria)}"
 
 
 def owner_environment(config_dir: Path, setup: IssuerSetup) -> dict[str, str]:
@@ -507,8 +504,7 @@ def owner_environment(config_dir: Path, setup: IssuerSetup) -> dict[str, str]:
         "PATH": os.environ["PATH"],
         "XDG_CONFIG_HOME": str(config_dir),
         "DEVICE_ACCESS_STORE": "file",
-        "DEVICE_ACCESS_ISSUER": setup.url,
-        "DEVICE_ACCESS_ISSUER_KEY": setup.publishable_key,
+        "DEVICE_ACCESS_ISSUER": f"{setup.url}#{setup.publishable_key}",
     }
 
 
@@ -646,9 +642,8 @@ def refresh_expired_session(t: Transcript, scrub: Scrubber, setup: IssuerSetup) 
     write_store_item(config_dir, SESSION_ACCOUNT, b64(expired.encode()))
     t.note(f"I8: the stored session's expires_at set to {expired_at}, {EXPIRED_AGO_S} s ago")
     with ProjectRelay(t, scrub, setup) as relay:
-        listed = t.device_access(
-            "member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER": relay.url}
-        )
+        through_relay = {"DEVICE_ACCESS_ISSUER": f"{relay.url}#{setup.publishable_key}"}
+        listed = t.device_access("member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env=through_relay)
     refreshes = [call for call in relay.calls if call.path == REFRESH_PATH]
     session = stored_session(t, scrub) if listed.returncode == 0 else "-"
     after = json.loads(unb64(store_item(config_dir, SESSION_ACCOUNT)))
@@ -953,38 +948,6 @@ def read_back_gateways(run: IssuerRun, user_id: str, jti: str) -> list[str]:
     ]
 
 
-def i9_import(run: IssuerRun) -> None:
-    t, owner_dir = run.t, owner_config_dir(run.t)
-    jti = secrets.token_hex(16)
-    run.jtis["I9"] = jti
-    exp = int(time.time()) + DAY_S
-    mac_record = {"rev_seq": 0, "timestamp_us": 1, "revoked": {}}
-    write_store_item(owner_dir, "passes", b64(json.dumps({jti: exp}).encode()))
-    write_store_item(owner_dir, "revocations", b64(json.dumps(mac_record).encode()))
-    imported = run.owner("import")
-    answer: dict[str, Any] = json.loads(imported.stdout) if imported.returncode == 0 else {}
-    stored = {key: answer.get(key) for key in IMPORT_ANSWER}
-    before = run.project.select("imported_passes", f"select=*&jti=eq.{jti}")
-    kept = len(before) == 1 and before[0]["exp"] == exp and before[0]["revoked_at"] is None
-    attempt = run.as_user(run.a, "revoke", jti)
-    refused = attempt.returncode == 1 and MEMBER_REVOKE_REFUSED in attempt.stderr
-    revoked = run.owner("revoke", jti)
-    answered = [(gateway, int(status)) for gateway, status in GATEWAY_LINE.findall(revoked.stdout)]
-    after = run.project.select("imported_passes", f"select=*&jti=eq.{jti}")
-    marked = len(after) == 1 and after[0]["revoked_at"] is not None and after[0]["revoked_by"] == run.admin_id
-    read_back = read_back_gateways(run, run.admin_id, jti)
-    ok = imported.returncode == 0 and stored == IMPORT_ANSWER and kept and refused
-    ok = ok and revoked.returncode == 0 and marked and read_back != []
-    t.record(
-        "I9",
-        ok,
-        f"import exit {imported.returncode}, answer {stored}; imported_passes row of {jti} with its exp, not revoked: "
-        f"{kept}; A's revoke exit {attempt.returncode}, refused 403 owner only: {refused}; the owner's revoke exit "
-        f"{revoked.returncode}, gateways {answered}; the row revoked by the admin: {marked}; gateways that read back "
-        f"the published timestamp (audit) {read_back}",
-    )
-
-
 @dataclass(frozen=True)
 class ExpectedRow:
     label: str
@@ -1004,16 +967,15 @@ class ExpectedRow:
 def i7_audit(run: IssuerRun) -> None:
     rows = run.audit_rows()
     admin, a, b = run.admin_id, run.a.user_id, run.b.user_id
-    jti2, jti6, ci_jti, imported_jti = run.jtis["I2"], run.jtis["I6"], run.jtis[CI_AGENT], run.jtis["I9"]
-    imported = {"rev_seq": 0, "timestamp_us": 1, **IMPORT_ANSWER}
+    jti2, jti6, ci_jti = run.jtis["I2"], run.jtis["I6"], run.jtis[CI_AGENT]
     a_revoke_refused = ExpectedRow(
-        "refuse of A's revokes (I5, I9)", "refuse", a, {"route": "/revoke", "status": 403, "reason": OWNER_ONLY_REVOKE}
+        "refuse of A's revoke (I5)", "refuse", a, {"route": "/revoke", "status": 403, "reason": OWNER_ONLY_REVOKE}
     )
     expected = [
         ExpectedRow("grant via rule (I2)", "grant", a, {"jti": jti2, "via": "rule"}),
         ExpectedRow("grant via rule of the fresh pass (I6)", "grant", a, {"jti": jti6, "via": "rule"}),
         ExpectedRow("grant via owner (I5)", "grant", admin, {"jti": ci_jti, "via": "owner", "sub": CI_AGENT}),
-        ExpectedRow("revoke (I6)", "revoke", admin, {"jti": jti2, "by_owner": True}),
+        ExpectedRow("revoke (I6)", "revoke", admin, {"jti": jti2}),
         ExpectedRow("publish (I6)", "publish", admin, {"jti": jti2, "by_owner": True}),
         ExpectedRow("sign_invite (I1)", "sign_invite", admin, {"name": DEVICE}),
         ExpectedRow("device (I1)", "device", admin, {"name": DEVICE, "key": run.node_key}),
@@ -1032,18 +994,15 @@ def i7_audit(run: IssuerRun) -> None:
             admin,
             {"route": "/members", "status": 403, "reason": SECOND_FACTOR},
         ),
-        ExpectedRow("import (I9)", "import", admin, imported),
-        ExpectedRow("revoke (I9)", "revoke", admin, {"jti": imported_jti, "by_owner": True}),
-        ExpectedRow("publish (I9)", "publish", admin, {"jti": imported_jti, "by_owner": True}),
     ]
     missing = [row.label for row in expected if not any(row.matches(audit) for audit in rows)]
     a_revokes_refused = sum(1 for row in rows if a_revoke_refused.matches(row))
     leaked = [(row["id"], finding) for row in rows for finding in leaks(row, run.scrub.secret_values)]
     run.t.record(
         "I7",
-        missing == [] and a_revokes_refused == 2 and leaked == [],
+        missing == [] and a_revokes_refused == 1 and leaked == [],
         f"{len(rows)} audit rows of this run, actions {sorted({row['action'] for row in rows})}; missing {missing}; "
-        f"A's revokes refused (I5, I9) {a_revokes_refused} of 2; seeds, tokens or passes in rows {leaked}",
+        f"A's revoke refused (I5) {a_revokes_refused} of 1; seeds, tokens or passes in rows {leaked}",
     )
 
 
@@ -1051,9 +1010,7 @@ def leaks(row: dict[str, Any], secret_values: dict[str, str]) -> list[str]:
     """What of a seed, a token or a pass a JSON row holds: a field named like one, a signed blob or a secret's text."""
     text = json.dumps(row)
     found = [
-        f"field {name}"
-        for name in sorted(field_names(row) - NOT_SECRET_FIELDS)
-        if any(word in name for word in FORBIDDEN_FIELD_WORDS)
+        f"field {name}" for name in sorted(field_names(row)) if any(word in name for word in FORBIDDEN_FIELD_WORDS)
     ]
     found += [f"the {label}" for value, label in secret_values.items() if value in text]
     if SIGNED_BLOB.search(text):

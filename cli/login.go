@@ -30,18 +30,17 @@ const (
 	maxShownRunes     = 300
 )
 
+// The one OAuth provider the project turns on (supabase/config.toml [auth.external.google]).
+const loginProvider = "google"
+
 var (
 	// The project's redirect allow list names this port; tests set 0.
-	loginPort      = 53682
-	openBrowser    = openInBrowser
-	loginProviders = map[string]bool{"google": true, "github": true}
+	loginPort   = 53682
+	openBrowser = openInBrowser
 )
 
-func login(iss *issuer, provider string, p *prompt) error {
-	if !loginProviders[provider] {
-		return fmt.Errorf("--provider %q is not github or google", provider)
-	}
-	session, err := oauthSession(iss, provider, p.out)
+func login(iss *issuer, p *prompt) error {
+	session, err := oauthSession(iss, p.out)
 	if err != nil {
 		return err
 	}
@@ -49,7 +48,7 @@ func login(iss *issuer, provider string, p *prompt) error {
 }
 
 // An error callback or a refused code does not end the login, so a page or process reaching the loopback cannot.
-func oauthSession(iss *issuer, provider string, out *output) (issuerSession, error) {
+func oauthSession(iss *issuer, out *output) (issuerSession, error) {
 	verifier, challenge, err := pkcePair()
 	if err != nil {
 		return issuerSession{}, err
@@ -69,13 +68,13 @@ func oauthSession(iss *issuer, provider string, out *output) (issuerSession, err
 		_ = server.Shutdown(ctx)
 	}()
 	query := url.Values{
-		"provider":              {provider},
+		"provider":              {loginProvider},
 		"redirect_to":           {redirect},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"s256"},
 	}
 	authorize := iss.base + "/auth/v1/authorize?" + query.Encode()
-	out.say("log in with %s in the browser within %s; if it does not open, open %s", provider, durationText(loginWait), authorize)
+	out.say("log in with Google in the browser within %s; if it does not open, open %s", durationText(loginWait), authorize)
 	if err := openBrowser(authorize); err != nil {
 		out.say("could not open a browser (%v): open the URL above yourself", err)
 	}

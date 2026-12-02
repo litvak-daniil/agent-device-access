@@ -1,11 +1,12 @@
 package cli
 
+// The local revoke's guards (owner_local.go checkNoNewerOwnerRecord): one writer of the owner record.
+
 import (
 	"context"
 	"crypto/ed25519"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,56 +16,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/records"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
-
-func TestImportSendsTheMacsLedgerAndNeverReadsTheOwnerKey(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	revokedJti, liveJti := strings.Repeat("a", 32), strings.Repeat("b", 32)
-	// One fractional exp, as the earlier Python CLI kept them.
-	if err := writeJSON(store, passesAccount, map[string]float64{revokedJti: 1795268000.25, liveJti: 1795300000}); err != nil {
-		t.Fatal(err)
-	}
-	state := revocations{RevSeq: 2, TimestampUs: 1795187811500246, Revoked: map[string]float64{revokedJti: 1795268000.25}}
-	if err := writeJSON(store, revocationsAccount, state); err != nil {
-		t.Fatal(err)
-	}
-	plantLocalOwnerItems(t, store, []string{ownerKeyAccount})
-	code, stdout, stderr := runMain("import")
-	if code != 0 || stdout != `{"applied":true,"passes_stored":2,"rev_seq":2,"revoked_stored":1,"timestamp_us":1795187811500246}`+"\n" ||
-		!strings.Contains(stderr, "sent 2 passes and 1 revoked passes of owner record rev_seq 2 (timestamp 1795187811500246)") {
-		t.Fatalf("import exit %d: %q %s", code, stdout, stderr)
-	}
-	f.with(func() {
-		want := []contractImport{{RevSeq: 2, TimestampUs: 1795187811500246, Revoked: map[string]int64{revokedJti: 1795268001},
-			Passes: map[string]int64{revokedJti: 1795268001, liveJti: 1795300000}}}
-		if !reflect.DeepEqual(f.imports, want) || !slices.Equal(f.calls, []string{"POST /functions/v1/issuer/import"}) {
-			t.Errorf("the body of POST /import %+v, calls %v", f.imports, f.calls)
-		}
-	})
-	checkLocalOwnerItemsUntouched(t, store, []string{ownerKeyAccount})
-	if after, err := readJSON[revocations](store, revocationsAccount); err != nil || !reflect.DeepEqual(after, state) {
-		t.Fatalf("the revocations item changed: %+v %v", after, err)
-	}
-}
-
-func TestImportOfAnEmptyLedgerFailsLoud(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	if code, _, stderr := runMain("import"); code != 1 || !strings.Contains(stderr, "holds no passes and no revocations: nothing to import") {
-		t.Fatalf("import exit %d: %s", code, stderr)
-	}
-	if code, _, _ := runMain("import", "now"); code != 2 {
-		t.Fatalf("import with an argument: exit %d, want the usage", code)
-	}
-	f.with(func() {
-		if len(f.calls) != 0 {
-			t.Errorf("calls %v", f.calls)
-		}
-	})
-	if got := wholeSeconds(nil); got == nil || len(got) != 0 {
-		t.Fatalf("wholeSeconds(nil) = %#v, want an empty map", got)
-	}
-}
 
 func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 	f, store := newIssuerTest(t)

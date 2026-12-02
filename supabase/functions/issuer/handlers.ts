@@ -9,7 +9,6 @@ import {
   EMAIL_PATTERN,
   hex,
   ID_PATTERN,
-  IMPORT_EXP_AHEAD_S,
   importSeed,
   INVITE_MAX_S,
   isAllDevices,
@@ -97,18 +96,7 @@ export type RevokeOutcome =
   | { outcome: "revoked"; revSeq: number; timestampUs: number; jtis: string[] }
   // A revoke that adds a jti stops at MAX_LISTED_BY_REVOKE listed (design §3.12.3).
   | { outcome: "too_many"; count: number; limit: number }
-  | { outcome: "unknown" }
-  | { outcome: "not_yours" };
-export type ImportOutcome =
-  | {
-    outcome: "imported";
-    applied: boolean;
-    revSeq: number;
-    timestampUs: number;
-    revokedStored: number;
-    passesStored: number;
-  }
-  | { outcome: "too_many"; count: number; limit: number };
+  | { outcome: "unknown" };
 export type OwnerRecordState = { revSeq: number; timestampUs: number };
 /** A pass of the user that is neither revoked nor expired: its jti and exp (unix seconds). */
 export type LivePass = { jti: string; exp: number };
@@ -120,30 +108,23 @@ export type DeviceOutcome =
   | { outcome: "full" };
 
 /**
- * The database, through the SQL functions of supabase/migrations/ (one transaction each); issuer_grant, revoke_and_next,
- * issuer_import and the member functions are the ones of *_issuer_rules_only.sql; the device functions of
- * *_issuer_retired_keys.sql.
+ * The database, through the SQL functions of supabase/migrations/ (one transaction each); issuer_grant and the member
+ * functions are the ones of *_issuer_rules_only.sql, the device functions those of *_issuer_retired_keys.sql,
+ * revoke_and_next the one of *_issuer_cleanup.sql.
  */
 export type Db = {
   rule(userId: string): Promise<Rule | null>;
   devices(names: string[]): Promise<Device[]>;
-  /** null: no such pass; userId null: a pass or a revocation imported from the owner's Mac (the owner's). */
+  /** null: no such pass; userId null: a pass or a revocation imported from the owner's Mac (POST /import, gone). */
   passOwner(jti: string): Promise<{ userId: string | null } | null>;
   /** The owner record state last stored (owner_record). */
   ownerRecord(): Promise<OwnerRecordState>;
   /** Via "rule": the rule read again under the user's lock must cover it, and the cap counts passes not via "owner". */
   grant(pass: NewPass): Promise<GrantOutcome>;
-  /** byOwner is always true now: only the owner revokes; revoke_and_next keeps the parameter for v0.9.0. */
-  revokeAndNext(jti: string, by: string, byOwner: boolean): Promise<RevokeOutcome>;
+  /** Only the owner revokes (requireOwner); the function does not ask again. */
+  revokeAndNext(jti: string, by: string): Promise<RevokeOutcome>;
   /** The owner registers or re-pins a device; a re-pin with another key makes it the owner's. */
   upsertDevice(by: string, name: string, nodeKey: string): Promise<DeviceOutcome>;
-  importOwnerRecord(
-    by: string,
-    revSeq: number,
-    timestampUs: number,
-    revoked: Record<string, number>,
-    passes: Record<string, number>,
-  ): Promise<ImportOutcome>;
   audit(userId: string, action: "refuse" | "publish" | "sign_invite", detail: Record<string, unknown>): Promise<void>;
   // ---- the member flow (design §3.11, §3.12)
   /** Every registered device, by name. */
@@ -230,12 +211,11 @@ const tooManyPassesText = (firstExp: number | null) =>
     ? "one of them ran out or was revoked a moment ago, so request again"
     : `the first of them expires at ${utcText(firstExp)} and frees a place; the owner can revoke one sooner`);
 const REVOKE_OWNER_ONLY_TEXT = "only the owner revokes; device-access logout forgets this machine's passes";
+// Another writer signed with the issuer's owner key (supabase/README.md: the issuer's owner key signs nowhere else).
 const boardNewerText = (timestampUs: number) =>
-  `the board holds an owner record newer than the issuer's (timestamp ${timestampUs}): import the state of the Mac ` +
-  "that published it with device-access import";
-const unknownPassText = (jti: string) =>
-  `${jti} is not a pass this issuer granted or imported; a pass granted on the Mac after device-access import is ` +
-  "unknown to the issuer until device-access import runs again";
+  `the board holds an owner record newer than the issuer's (timestamp ${timestampUs}): another writer signed it with ` +
+  "the issuer's owner key, which must sign nowhere else; nothing more is published";
+const unknownPassText = (jti: string) => `${jti} is not a pass this issuer granted or imported`;
 
 type Call = {
   user: User;
@@ -269,7 +249,6 @@ const ROUTES: Record<string, Route> = {
   "/sign-invite": { method: "POST", access: "adder", run: signInviteRoute },
   "/devices": { method: "POST", access: "adder", run: devicesRoute },
   "/device-remove": { method: "POST", access: "adder", run: deviceRemoveRoute },
-  "/import": { method: "POST", access: "owner", run: importRoute },
   "/members": { method: "GET", access: "owner", run: membersRoute },
   "/member-add": { method: "POST", access: "owner", run: memberAddRoute },
   "/member-remove": { method: "POST", access: "owner", run: memberRemoveRoute },
@@ -509,7 +488,9 @@ function outsideRule(rule: Rule, asked: PassInput): string | null {
     ...(asked.days > rule.maxDays ? [`${asked.days} days (your rule gives up to ${rule.maxDays})`] : []),
   ];
   if (parts.length === 0) return null;
-  const wantedDevices = isAllDevices(rule.devices) ? "all" : [...new Set([...rule.devices, ...devices])].join(",");
+  const wantedDevices = isAllDevices(rule.devices)
+    ? `'${ALL_DEVICES}'`
+    : [...new Set([...rule.devices, ...devices])].join(",");
   const wantedKinds = KINDS.filter((kind) => rule.kinds.includes(kind) || kinds.includes(kind)).join(",");
   const widen = `device-access member add <your email> --devices ${wantedDevices} --kinds ${wantedKinds} ` +
     `--days ${Math.max(rule.maxDays, asked.days)}${rule.mayAddDevices ? "" : " --no-add"}`;
@@ -641,7 +622,7 @@ async function grant(
     throw new Refusal(409, tooManyPassesText(live.length === 0 ? null : live[0].exp));
   }
   call.note.push(`jti=${jti} via=${via}`);
-  return json(200, { pass: blob, jti, exp, sub, via });
+  return json(200, { pass: blob, jti, exp, sub });
 }
 
 // ---- POST /revoke
@@ -664,9 +645,8 @@ async function revokeRoute(call: Call, deps: Deps): Promise<Response> {
   call.note.push(`jti=${jti}`);
   if (await deps.db.passOwner(jti) === null) throw new Refusal(404, unknownPassText(jti));
   const board = await checkBoard(call, deps, `revoke ${jti} again`);
-  const state = await deps.db.revokeAndNext(jti, call.user.id, true);
-  if (state.outcome === "unknown") throw new Refusal(404, `${jti} is not a pass this issuer granted or imported`);
-  if (state.outcome === "not_yours") throw new Refusal(404, `${jti} is not a pass of yours`);
+  const state = await deps.db.revokeAndNext(jti, call.user.id);
+  if (state.outcome === "unknown") throw new Refusal(404, unknownPassText(jti));
   if (state.outcome === "too_many") throw new Refusal(409, revokeFullText(state.count, state.limit));
   return await publishState(call, deps, state, board, `revoke ${jti} again to publish it`, { jti }, {});
 }
@@ -718,15 +698,8 @@ async function publishState(
     call.config.gateways.map((gateway) => putRecord(deps, gateway, keyURL(gateway, call.owner.publicKey), payload)),
   );
   const readBack = await readBoard(call, deps);
-  // Each gateway's answer goes to the owner only; a user gets the outcome (review: no gateway internals for users).
-  const answer = {
-    ...answered,
-    rev_seq: state.revSeq,
-    timestamp_us: state.timestampUs,
-    ...(call.admin
-      ? { results, read_back: readBack.map((read) => ({ gateway: read.gateway, timestamp_us: read.timestampUs })) }
-      : {}),
-  };
+  // Each gateway's answer to the PUT goes to the owner only; the read-back is in the audit row and the log line.
+  const answer = { ...answered, rev_seq: state.revSeq, timestamp_us: state.timestampUs, ...(call.admin ? { results } : {}) };
   // The audit keeps each gateway's whole answer, before (board) and after (read_back) the PUT.
   await auditBestEffort(call, deps, "publish", {
     ...audited,
@@ -1070,64 +1043,7 @@ function emailInput(value: unknown): string {
   return email;
 }
 
-// ---- POST /import (the owner, for an owner key that already signed records: before any rule, supabase/README.md)
-
-/**
- * The Mac's state (design §3.8.5): its owner record (rev_seq, timestamp_us, revoked jti -> exp) and its ledger of
- * granted passes (passes jti -> exp), which become imported passes that only the owner revokes. Every jti is 32
- * lowercase hex and every exp a whole number in (0, now + 31 days]; issuer_import checks the same again and answers
- * too_many, storing nothing, when more than 16 revocations would be listed after the import (design §3.12.3).
- */
-async function importRoute(call: Call, deps: Deps): Promise<Response> {
-  onlyFields(call.body, ["rev_seq", "timestamp_us", "revoked", "passes"]);
-  const { rev_seq: revSeq, timestamp_us: timestampUs } = call.body;
-  if (!isCount(revSeq)) throw new Refusal(400, "rev_seq is not a whole number of at least 0");
-  if (!isCount(timestampUs)) throw new Refusal(400, "timestamp_us is not a whole number of at least 0");
-  const nowS = Math.floor(deps.nowMs() / 1000);
-  const revoked = importedExps("revoked", call.body.revoked, nowS);
-  const passes = importedExps("passes", call.body.passes, nowS);
-  const outcome = await deps.db.importOwnerRecord(call.user.id, revSeq, timestampUs, revoked, passes);
-  if (outcome.outcome === "too_many") {
-    throw new Refusal(
-      409,
-      `after the import ${outcome.count} unexpired revoked passes would be listed, over the ${outcome.limit} an ` +
-        `import may list (one record holds ${MAX_REVOKED_IN_RECORD}; the other ` +
-        `${MAX_REVOKED_IN_RECORD - outcome.limit} are kept for device-access member remove); nothing was stored`,
-    );
-  }
-  call.note.push(`import applied=${outcome.applied} rev_seq=${outcome.revSeq}`);
-  return json(200, {
-    applied: outcome.applied,
-    rev_seq: outcome.revSeq,
-    timestamp_us: outcome.timestampUs,
-    revoked_stored: outcome.revokedStored,
-    passes_stored: outcome.passesStored,
-  });
-}
-
-/** {jti: exp} with every jti a pass id and every exp a whole number in (0, now + 31 days]; else a 400 naming it. */
-function importedExps(field: string, value: unknown, nowS: number): Record<string, number> {
-  if (!isObject(value)) throw new Refusal(400, `${field} is not an object {jti: exp}`);
-  for (const [jti, exp] of Object.entries(value)) {
-    if (!ID_PATTERN.test(jti)) {
-      throw new Refusal(400, `${field}: ${JSON.stringify(jti)} is not a pass id (32 lowercase hex)`);
-    }
-    if (!isCount(exp) || exp === 0 || exp > nowS + IMPORT_EXP_AHEAD_S) {
-      throw new Refusal(
-        400,
-        `${field} ${jti}: the exp ${JSON.stringify(exp)} is not a time in seconds within ` +
-          `${IMPORT_EXP_AHEAD_S / DAY_S} days from now`,
-      );
-    }
-  }
-  return value as Record<string, number>;
-}
-
 // ---- small helpers
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 /** Unknown fields and missing required ones are a 400, never ignored. */
 function onlyFields(body: Record<string, unknown>, required: string[], optional: string[] = [], prefix = ""): void {

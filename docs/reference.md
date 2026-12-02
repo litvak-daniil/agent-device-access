@@ -145,7 +145,7 @@ device-access: your pass for raspberry allows info only; ask the owner for a pas
 
 ```console
 $ device-access member add anna@example.com
-anna  anna@example.com  devices all  kinds info,exec  up to 1 day  adds devices
+anna  anna@example.com  devices *  kinds info,exec  up to 1 day  adds devices
 added anna@example.com as anna, a new user of the project, confirmed, without a password: they sign in with Google under that email; give them the sign-in link (device-access link)
 $ device-access link
 https://<ref>.supabase.co#<publishable key>
@@ -155,7 +155,7 @@ Anna, on her machine:
 
 ```console
 $ device-access login 'https://<ref>.supabase.co#<publishable key>'
-log in with google in the browser within 5 min; if it does not open, open https://<ref>.supabase.co/auth/v1/authorize?...
+log in with Google in the browser within 5 min; if it does not open, open https://<ref>.supabase.co/auth/v1/authorize?...
 logged in as anna@example.com
 $ device-access exec raspberry -- uname -m
 device-access: got a pass of anna by your rule: devices raspberry, kinds info,exec, valid until 2026-12-03 13:10 UTC
@@ -184,8 +184,9 @@ device-access: raspberry refused the order: token revoked
    `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
    An invite carries the owner's lists to the device; the device record tells users its relays.
 5. On the device: `node.env`, written by `join` (CONTRACT.md, "Install on a device"; its path in "What runs where").
-6. The issuer: `DEVICE_ACCESS_ISSUER` (the project URL) with `DEVICE_ACCESS_ISSUER_KEY` (its publishable key), else
-   the sign-in link `login` kept, else the local mode. With an issuer, every owner signing goes through it.
+6. The issuer: `DEVICE_ACCESS_ISSUER`, the sign-in link `<project URL>#<publishable key>` that `link` prints and
+   `login` takes, else the sign-in link `login` kept, else the local mode. A project URL without `#<publishable key>`
+   is an error. With an issuer, every owner signing goes through it.
    `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to use instead of the session `login` keeps (tests, CI).
 
 ## Known limits
@@ -217,7 +218,7 @@ wire contract v3, no outside security audit. It ran on:
 
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only
-   firewall, the Quick start, U1-U6, the issuer I1-I9 on a local Supabase.
+   firewall, the Quick start, U1-U6, the issuer I1-I8 on a local Supabase.
 3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, a rollback, `update`; commands through the issuer.
 4. Not run: linux/amd64, armv7, armv6 on a real device; a Mac or Windows PC as a device outside CI; a captive portal
    or proxy.
