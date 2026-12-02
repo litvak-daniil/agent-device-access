@@ -19,7 +19,6 @@ func everyDevice() *ruleAnswer {
 
 func withoutIssuerVariables(t *testing.T) {
 	t.Setenv(issuerEnv, "")
-	t.Setenv(issuerKeyEnv, "")
 }
 
 func signInLinkFilePath() string {
@@ -33,9 +32,9 @@ func postPasses(f *fakeIssuer) int {
 func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T) {
 	f, store := newIssuerTest(t)
 	withoutIssuerVariables(t)
-	link := f.url + "#" + testAPIKey
+	link := issuerLink(f.url)
 	f.with(func() { f.code, f.rule = "auth-code-1", everyDevice() })
-	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
+	done := useTestBrowser(t, f, browserVisit{"code=auth-code-1", http.StatusOK})
 	code, _, stderr := runMain("login", link)
 	<-done
 	if code != 0 || !strings.HasSuffix(stderr, "\nlogged in as "+testEmail+"\n") {
@@ -46,7 +45,7 @@ func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T)
 	}
 	code, stdout, stderr := runMain("status")
 	want := "issuer " + f.url + " (from the sign-in link in " + signInLinkFilePath() + ")\n" +
-		"member anna (" + testEmail + "): devices all; kinds info,exec; passes of up to 7 days; may add devices; the owner (ISSUER_ADMINS)\n" +
+		"member anna (" + testEmail + "): devices *; kinds info,exec; passes of up to 7 days; may add devices; the owner (ISSUER_ADMINS)\n" +
 		"no pass yet: the first info or exec gets one by your rule\n"
 	if code != 0 || stdout != want {
 		t.Fatalf("status exit %d: %q %s, want %q", code, stdout, stderr, want)
@@ -229,7 +228,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	code, stdout, stderr := runMain("member", "add", "dora@example.com")
-	if code != 0 || stdout != "dora  dora@example.com  devices all  kinds info,exec  up to 1 day  adds devices\n" ||
+	if code != 0 || stdout != "dora  dora@example.com  devices *  kinds info,exec  up to 1 day  adds devices\n" ||
 		!strings.Contains(stderr, "added dora@example.com as dora, a new user of the project, confirmed, without a password: they sign in with Google under that email") {
 		t.Fatalf("member add exit %d: %q %s", code, stdout, stderr)
 	}
@@ -243,6 +242,10 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	if code, _, stderr := runMain("member", "add", "dora@example.com", "--days", "31"); code != 1 || !strings.Contains(stderr, "--days 31 is not a whole number from 1 to 30") {
 		t.Fatalf("member add --days 31 exit %d: %s", code, stderr)
 	}
+	// '*' is the one spelling of every device, and only alone; "all" is a device name like any other.
+	if code, _, stderr := runMain("member", "add", "dora@example.com", "--devices", "jetson-1,*"); code != 1 || !strings.Contains(stderr, `--devices: "*" is not a device name (or give '*' alone, every device)`) {
+		t.Fatalf("member add --devices jetson-1,* exit %d: %s", code, stderr)
+	}
 	f.with(func() {
 		want := []contractMember{
 			{Email: "dora@example.com", Devices: []string{"*"}, Kinds: []string{"info", "exec"}, MaxDays: 1, MayAddDevices: true},
@@ -254,7 +257,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	})
 	runMain("member", "add", "eve@example.com")
 	if code, stdout, _ := runMain("member", "list"); code != 0 ||
-		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices all  kinds info,exec  up to 1 day  adds devices\n" {
+		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices *  kinds info,exec  up to 1 day  adds devices\n" {
 		t.Fatalf("member list exit %d: %q", code, stdout)
 	}
 	f.with(func() { f.liveOfMember = []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} })
@@ -408,37 +411,6 @@ func TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(stdout, "ran with pass ") ||
 		!strings.Contains(stderr, "device-access: jetson-1 looks offline: its record was published 3 hours ago (a running node publishes it hourly); sending the order anyway, waiting up to 30 s") {
 		t.Fatalf("info exit %d: %q %s", code, stdout, stderr)
-	}
-}
-
-func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.withoutMemberRoutes = true })
-	device := newFakeDevice(t, f, "jetson-1")
-	id := requestGranted(t, f, store, time.Hour, "jetson-1", "--kinds", "info,exec")
-	if code, stdout, stderr := runMain("exec", "jetson-1", "--", "true"); code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" ||
-		!strings.Contains(stderr, "device-access: the pass of anna was not checked with the issuer (GET /me failed: the issuer has no GET /me") {
-		t.Fatalf("exec exit %d: %q %q", code, stdout, stderr)
-	}
-	if code, stdout, _ := runMain("status"); code != 0 || !strings.Contains(stdout, "\nmember: unknown (the issuer has no GET /me") || !strings.Contains(stdout, "\nuser anna ") {
-		t.Fatalf("status exit %d: %q", code, stdout)
-	}
-	if err := openKnownDevicesForTest(t).pin("jetson-1", device.key()); err != nil {
-		t.Fatal(err)
-	}
-	code, stdout, stderr := runMain("devices")
-	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online") || !strings.Contains(stderr, "these are the devices enrolled on this machine") {
-		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
-	}
-	if code, _, stderr := runMain("exec", "pi-2", "--", "true"); code != execFailed || !strings.Contains(stderr, "no pass of yours names pi-2, and the issuer did not say what your rule covers: the issuer has no GET /me") {
-		t.Fatalf("exec pi-2 exit %d: %s", code, stderr)
-	}
-	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "the issuer answered 404 to GET /members") {
-		t.Fatalf("member list exit %d: %s", code, stderr)
-	}
-	if n := postPasses(f); n != 1 {
-		t.Fatalf("%d POST /pass, want only request's", n)
 	}
 }
 

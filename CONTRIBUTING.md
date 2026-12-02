@@ -54,7 +54,7 @@ ones you ran.
     uv run pytest -m live tests/flow/test_flow.py --flow-run 1               # F1-F10, public gateways and relays
     uv run pytest -m quickstart tests/flow/test_quick_start.py --flow-run 1  # docs/reference.md's Quick start
     uv run pytest -m update tests/flow/test_update.py::test_update_from_release --flow-run 1   # U1-U6 from v0.7.0
-    uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1           # I1-I9, see below
+    uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1           # I1-I8, see below
 
 1. `--flow-run N` names the run's transcripts in `tests/flow/transcripts/<UTC date>/` (git ignores them); a rerun needs
    a new number. Every bundle is masked in them.
@@ -78,7 +78,7 @@ python3 -c 'import json,sys; print(json.dumps({"email": sys.argv[2], "password":
 { printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'ISSUER_ADMINS=%s\n' "$(cat "$d/admin_id")"; printf 'PKARR_GATEWAYS=%s\n' 'https://pkarr.pubky.app,https://relay.pkarr.org'; } > "$d/functions.env"
 supabase functions serve --env-file "$d/functions.env" > "$d/serve.log" 2>&1 & serve=$!
 until grep -q 'Serving functions' "$d/serve.log"; do sleep 1; done
-DEVICE_ACCESS_ISSUER=http://127.0.0.1:54321 DEVICE_ACCESS_ISSUER_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["PUBLISHABLE_KEY"])' "$d/status.json")" DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE="$d/secret" DEVICE_ACCESS_TEST_ADMIN_EMAIL="$email" DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE="$d/password" uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1
+DEVICE_ACCESS_ISSUER="http://127.0.0.1:54321#$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["PUBLISHABLE_KEY"])' "$d/status.json")" DEVICE_ACCESS_TEST_SUPABASE_SECRET_FILE="$d/secret" DEVICE_ACCESS_TEST_ADMIN_EMAIL="$email" DEVICE_ACCESS_TEST_ADMIN_PASSWORD_FILE="$d/password" uv run pytest -m issuer tests/flow/test_issuer.py --flow-run 1
 kill "$serve"; supabase stop
 ```
 

@@ -13,9 +13,8 @@ pass from the issuer".
 
 1. `device-access login <sign-in link>` (the owner gives the link) opens Google in the browser and keeps the session
    in this machine's store, and the link in the config dir's `sign-in-link`, so later commands need no variable.
-   `--provider github` signs in with GitHub where the owner turned it on; `--password --email <email>` reads the
-   password as one line of stdin (a terminal echoes it: pipe it in). The account's verified email must be the one
-   the owner added.
+   `--password --email <email>` reads the password as one line of stdin (a terminal echoes it: pipe it in). The
+   account's verified email must be the one the owner added.
 2. `device-access exec <device> -- <command>` (and `info`): with no pass yet, the command asks the issuer what your
    rule covers (`GET /me`) and gets a pass for every device it covers, its kinds, for one day. Before every later
    order it checks the pass with the issuer ("Renewal"). A device your rule does not cover stops the command with the
@@ -35,15 +34,15 @@ pass from the issuer".
    useless without their keys, and the next pass is for a new key: only the owner revokes. If a key may have leaked,
    ask the owner to revoke its passes. The sign-in link stays; delete it to go back to the local mode.
 
-`DEVICE_ACCESS_ISSUER` and `DEVICE_ACCESS_ISSUER_KEY`, when set, win over the kept link
+`DEVICE_ACCESS_ISSUER`, a sign-in link too, wins over the kept link when set
 ([`reference.md`](reference.md), "Configuration, all explicit").
 
 ## Owner, once per person
 
-1. `device-access member add <email> [--devices all|a,b] [--kinds info,exec] [--days 1] [--no-add]` creates the
-   project's user when there is none and writes the rule; by default every device, present and future, `info,exec`,
-   passes of up to 1 day (`--days` 1 to 30), and the member may add devices. The name devices see is the email's local
-   part (`anna`, `anna-2`). Run again, it writes the whole rule anew, every flag left out taking its default; a
+1. `device-access member add <email> [--devices '*'|a,b] [--kinds info,exec] [--days 1] [--no-add]` creates the
+   project's user when there is none and writes the rule; by default every device (`'*'`, present and future),
+   `info,exec`, passes of up to 1 day (`--days` 1 to 30), and the member may add devices. The name devices see is the
+   email's local part (`anna`, `anna-2`). Run again, it writes the whole rule anew, every flag left out taking its default; a
    narrower rule revokes the member's live passes it no longer covers and names them.
 2. `device-access member list` shows the members and their rules. `device-access member remove <email>` deletes the
    rule and takes the devices the member added off the list, then revokes every live pass of the member. When it
@@ -55,9 +54,8 @@ pass from the issuer".
 ## Owner, once per group
 
 1. Set up the project as
-   [supabase/README.md](https://github.com/litvak-daniil/agent-device-access/blob/main/supabase/README.md) says. If
-   the owner key comes from a computer that granted passes before, run `device-access import` there once, before the
-   first member.
+   [supabase/README.md](https://github.com/litvak-daniil/agent-device-access/blob/main/supabase/README.md) says, with
+   a fresh owner key that signs nowhere else.
 2. On the owner's computer: `device-access login <sign-in link>`, then `device-access link` prints the link for the
    members. `add`, `remove`, `pass` and `revoke` work as without an issuer, signed by the issuer. `add` says which
    issuer and owner key the device will trust before it prints the line. The issuer registers at most 64 devices, one
@@ -73,8 +71,8 @@ pass from the issuer".
 board holds a newer owner record than its own, else publishes and reads it back; a device refuses the pass within 5
 minutes.
 
-One owner record lists at most 24 unexpired revoked passes, each until a day after it expires. Every revoke and
-`import` stop at 16; the last 8 places are for `member remove`, so it can always revoke a member's 8 live passes,
+One owner record lists at most 24 unexpired revoked passes, each until a day after it expires. Every revoke stops at
+16; the last 8 places are for `member remove`, so it can always revoke a member's 8 live passes,
 unless an earlier member remove's passes are still listed. `remove <device>` revokes nothing: a pass that names the
 device works on it until it expires.
 

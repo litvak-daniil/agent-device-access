@@ -67,7 +67,7 @@ func TestTheLoginCallbackEndsOnlyWithACodeThatWorks(t *testing.T) {
 		"error":             {"\x1b]52;c;aGVsbG8=\x07access_denied"},
 		"error_description": {"Signups not allowed\u009b31m\x9b\u202e\x1b[2J for this instance"},
 	}.Encode()
-	done := useTestBrowser(t, f, "google",
+	done := useTestBrowser(t, f,
 		browserVisit{hostile, http.StatusBadRequest},
 		browserVisit{"state=nothing", http.StatusBadRequest},
 		browserVisit{"code=junk", http.StatusOK},
@@ -112,7 +112,7 @@ func TestLoginRaisesTheSessionToAAL2WithTheCodeOfAVerifiedFactor(t *testing.T) {
 	factorID := f.verifiedFactor()
 	f.with(func() { f.code = "auth-code-1" })
 	useStdin(t, " "+testTOTPCode+" \n")
-	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
+	done := useTestBrowser(t, f, browserVisit{"code=auth-code-1", http.StatusOK})
 	code, _, stderr := runMain("login")
 	<-done
 	if code != 0 || !strings.Contains(stderr, `type the code your authenticator app shows for "device-access 2026-11-28 10:00:00 UTC":`) ||
@@ -172,8 +172,8 @@ func TestLoginWithPasswordReadsStdinThenAsksTheSecondFactor(t *testing.T) {
 	if code, _, stderr := runMain("login", "--password", "--email", testEmail); code != 1 || !strings.Contains(stderr, "stdin ended before the answer to") {
 		t.Fatalf("no code on stdin: exit %d %s", code, stderr)
 	}
-	if code, _, stderr := runMain("login", "--provider", "google", "--password"); code != 1 || !strings.Contains(stderr, "not both") {
-		t.Fatalf("--provider with --password: exit %d %s", code, stderr)
+	if code, _, stderr := runMain("login", "--email", testEmail); code != 1 || !strings.Contains(stderr, "--email goes with --password") {
+		t.Fatalf("--email without --password: exit %d %s", code, stderr)
 	}
 }
 

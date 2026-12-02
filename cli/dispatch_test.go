@@ -11,9 +11,11 @@ import (
 )
 
 const (
-	usageStart     = "usage: device-access <command> ..."
-	badStoreText   = `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`
-	noIssuerKeyErr = "DEVICE_ACCESS_ISSUER is set, but DEVICE_ACCESS_ISSUER_KEY is not"
+	usageStart   = "usage: device-access <command> ..."
+	badStoreText = `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`
+	// DEVICE_ACCESS_ISSUER is a sign-in link: a bare project URL (DEVICE_ACCESS_ISSUER_KEY is gone) fails loud.
+	bareIssuerURL = "https://ref.supabase.co"
+	bareIssuerErr = `DEVICE_ACCESS_ISSUER: "https://ref.supabase.co" is not a sign-in link <project URL>#<publishable key>`
 )
 
 type dispatchCase struct {
@@ -35,7 +37,7 @@ func checkDispatch(t *testing.T, cases []dispatchCase) {
 func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
 	newIssuerTest(t)
 	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
-	t.Setenv(issuerKeyEnv, "")
+	t.Setenv(issuerEnv, bareIssuerURL)
 	if code, stdout, stderr := runMain("version"); code != 0 || stdout != node.Version+"\n" || stderr != "" {
 		t.Fatalf("version exit %d: %q %q", code, stdout, stderr)
 	}
@@ -56,12 +58,12 @@ func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
 	newIssuerTest(t)
 	checkDispatch(t, []dispatchCase{{[]string{"bogus"}, 2, usageStart}, {[]string{"use"}, 2, usageStart}})
 
-	t.Setenv(issuerKeyEnv, "")
+	t.Setenv(issuerEnv, bareIssuerURL)
 	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"add"}, {"login", "now"}, {"mfa"}, {"request"}, {"member", "a", "b"}}
 	for _, args := range commands {
-		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + noIssuerKeyErr}})
+		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + bareIssuerErr}})
 	}
-	checkDispatch(t, []dispatchCase{{[]string{"exec"}, execFailed, "device-access: " + noIssuerKeyErr}})
+	checkDispatch(t, []dispatchCase{{[]string{"exec"}, execFailed, "device-access: " + bareIssuerErr}})
 
 	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
 	for _, args := range commands {
@@ -80,8 +82,8 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 		{[]string{"login", "now"}, 1, `device-access: "now" is not a sign-in link <project URL>#<publishable key>`},
 		{[]string{"login", "https://ref.supabase.test#key", "now"}, 2, usageStart},
 		{[]string{"login", "--nope"}, 2, usageStart},
-		{[]string{"login", "--provider", "google", "--password"}, 1, "device-access: give --provider for the browser's login, or --password with --email, not both"},
-		{[]string{"login", "--email", testEmail}, 1, "not both"},
+		{[]string{"login", "--provider", "google"}, 2, usageStart},
+		{[]string{"login", "--email", testEmail}, 1, "device-access: --email goes with --password; the browser's login asks Google for the email"},
 		{[]string{"login"}, 1, "device-access: login works only in the issuer mode"},
 		{[]string{"login", "--password"}, 1, "device-access: login works only in the issuer mode"},
 		{[]string{"mfa"}, 2, usageStart},
@@ -94,7 +96,7 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 		{[]string{"request", "jetson-1", "--nope"}, 2, usageStart},
 		{[]string{"request", "bad/name"}, 1, "device-access: request works only in the issuer mode"},
 		{[]string{"request", "jetson-1", "--days", "0"}, 1, "device-access: request works only in the issuer mode"},
-		{[]string{"import", "now"}, 2, usageStart},
+		{[]string{"import"}, 2, usageStart}, // gone: an unknown command
 		{[]string{"member", "remove", "-x"}, 2, usageStart},
 		{[]string{"member", "remove", "a", "b"}, 2, usageStart},
 	})

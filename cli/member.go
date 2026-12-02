@@ -31,12 +31,7 @@ func (r ruleAnswer) covers(device string) bool {
 
 func isAllDevices(devices []string) bool { return len(devices) == 1 && devices[0] == allDevices }
 
-func devicesText(devices []string) string {
-	if isAllDevices(devices) {
-		return "all"
-	}
-	return strings.Join(devices, ",")
-}
+func devicesText(devices []string) string { return strings.Join(devices, ",") }
 
 func (r ruleAnswer) line(email string) string {
 	adds := "does not add devices"
@@ -52,24 +47,19 @@ type registeredDevice struct {
 	NodeKey string `json:"node_key"`
 }
 
-// Live is nil from an issuer deployed before it; AllDevices is the owner's only.
+// AllDevices is the owner's only.
 type meAnswer struct {
 	Email      string             `json:"email"`
 	Admin      bool               `json:"admin"`
 	Rule       *ruleAnswer        `json:"rule"`
 	Registered []registeredDevice `json:"registered"`
 	AllDevices []registeredDevice `json:"all_devices"`
-	Live       *[]string          `json:"live"`
+	Live       []string           `json:"live"`
 }
-
-var errNoMe = errors.New("the issuer has no GET /me: its function was deployed before the member flow")
 
 func (c *issuer) me() (meAnswer, error) {
 	var answer meAnswer
-	status, err := c.call(http.MethodGet, "/me", nil, &answer)
-	if status == http.StatusNotFound {
-		return answer, fmt.Errorf("%w (%v)", errNoMe, err)
-	}
+	_, err := c.call(http.MethodGet, "/me", nil, &answer)
 	return answer, err
 }
 
@@ -150,7 +140,7 @@ func runMember(e *env, args []string) error {
 	switch args[0] {
 	case "add":
 		flags := flag.NewFlagSet("member add", flag.ContinueOnError)
-		devices := flags.String("devices", "all", "")
+		devices := flags.String("devices", allDevices, "")
 		kinds := flags.String("kinds", "info,exec", "")
 		days := flags.Int("days", 1, "")
 		noAdd := flags.Bool("no-add", false, "")
@@ -165,9 +155,6 @@ func runMember(e *env, args []string) error {
 			return err
 		}
 		body := memberBody{Email: email, Devices: wire.CommaList(*devices), Kinds: wire.CommaList(*kinds), MaxDays: *days, MayAddDevices: !*noAdd}
-		if *devices == "all" {
-			body.Devices = []string{allDevices}
-		}
 		return memberAdd(iss, body, out)
 	case "list":
 		if len(args) != 1 {
@@ -196,7 +183,7 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 	if !isAllDevices(body.Devices) {
 		for _, device := range body.Devices {
 			if !wire.NamePattern.MatchString(device) {
-				return fmt.Errorf("--devices: %q is not a device name (or give all)", device)
+				return fmt.Errorf("--devices: %q is not a device name (or give '%s' alone, every device)", device, allDevices)
 			}
 		}
 	}

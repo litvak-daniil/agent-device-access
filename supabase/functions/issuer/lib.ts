@@ -34,12 +34,10 @@ export const MAX_REVOKED_IN_RECORD = 24;
 // lists every live pass of the member (design §3.12.3). The owner's own passes (`pass`, via "owner") are not counted.
 // issuer_grant (migration *_issuer_rules_only.sql) applies the same number.
 export const MAX_LIVE_PASSES_PER_USER = 8;
-// Every revoke but member remove (the owner's revoke of one pass, a narrowed rule's, import)
-// stops at this many listed, so the last MAX_LIVE_PASSES_PER_USER places stay for member remove (design §3.12.3).
-// revoke_and_next, issuer_import and issuer_revoke_member without p_remove apply the same number.
+// Every revoke but member remove (the owner's revoke of one pass, a narrowed rule's) stops at this many listed, so the
+// last MAX_LIVE_PASSES_PER_USER places stay for member remove (design §3.12.3). revoke_and_next and
+// issuer_revoke_member without p_remove apply the same number.
 export const MAX_LISTED_BY_REVOKE = MAX_REVOKED_IN_RECORD - MAX_LIVE_PASSES_PER_USER;
-// POST /import: every exp is at most this far ahead, the longest pass plus a day (design §3.8.5).
-export const IMPORT_EXP_AHEAD_S = (MAX_DAYS + 1) * DAY_S;
 
 const RECORD_VERSION = "dap/3"; // records.Version
 const RECORD_LABEL = "_dap"; // pkarr.RecordLabel

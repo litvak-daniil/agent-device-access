@@ -2,6 +2,14 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. `DEVICE_ACCESS_ISSUER` takes the sign-in link `<project URL>#<publishable key>`; `DEVICE_ACCESS_ISSUER_KEY`,
+   `import`, `login --provider` and `member add --devices all` (use `'*'`) are gone.
+2. Upgrade a project: `supabase db push --remote` applies `20261202180000_issuer_cleanup.sql` (drops `issuer_import`,
+   the table `requests` and unused functions; `revoke_and_next` loses `p_by_owner`), then at once `supabase functions
+   deploy issuer`: between the two, revoke answers 500. The function's answers lose `via` and `read_back`.
+
 ## 0.11.0 (2026-12-02)
 
 1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and

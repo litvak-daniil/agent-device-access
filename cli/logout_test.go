@@ -132,7 +132,7 @@ func TestLogoutWorksWithTheIssuerDown(t *testing.T) {
 	f.loggedIn(t, store)
 	f.with(func() { f.devices["jetson-1"] = randomKey() })
 	id := requestGranted(t, f, store, 0, "jetson-1")
-	t.Setenv(issuerEnv, downIssuerURL(t))
+	t.Setenv(issuerEnv, issuerLink(downIssuerURL(t)))
 	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, stayValidLine(id.token.Exp, id.token.Jti)) {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}

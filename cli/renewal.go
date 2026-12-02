@@ -147,7 +147,7 @@ func checkedPass(store Store, iss *issuer, id identity, r renewal, device string
 }
 
 func staleReason(id identity, me meAnswer, device string) string {
-	if me.Live != nil && !slices.Contains(*me.Live, id.token.Jti) && !ranOut(id.token.Exp, time.Now()) {
+	if !slices.Contains(me.Live, id.token.Jti) && !ranOut(id.token.Exp, time.Now()) {
 		return "the issuer no longer lists it as live: it was revoked"
 	}
 	if !names(id, device) {

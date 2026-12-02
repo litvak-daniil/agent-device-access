@@ -59,7 +59,7 @@ roll a reader back to an older record, or send the node or the CLI elsewhere: no
 4. A member who may add devices registers new names only, and removes only devices he added: he cannot point another
    device's passes at a node of his own. A pass by rule names every device the rule covers, and `exec` is root on
    each: narrow the rule with `member add --kinds info` or `--devices a,b`.
-5. A member is the Auth user of his email; a Google or GitHub sign-in reaches it only through a verified email equal
+5. A member is the Auth user of his email; a Google sign-in reaches it only through a verified email equal
    to the one added [design §3.11.2]. Whoever controls that email at the provider is the member.
 6. The issuer is not on the order path: while the project is paused or down, issued passes keep working, and new
    passes and revocations wait. Every grant, refusal, revocation, member and device change is a row of `audit`.

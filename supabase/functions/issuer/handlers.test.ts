@@ -91,6 +91,7 @@ function fakeDb(clock: { nowMs: number }) {
     addedBy: new Map<string, string>(), // devices.added_by: a member's device (issuer_add_device)
     retired: new Map<string, string | null>(), // retired_keys: node key -> who had added it
     passes: new Map<string, PassRow>(),
+    // Rows earlier imports stored (POST /import is gone): listed and revoked as before.
     imported: new Map<string, number>(), // imported_revocations: jti -> exp
     importedPasses: new Map<string, ImportedPassRow>(),
     owner: { revSeq: 0, timestampUs: 0 },
@@ -163,11 +164,10 @@ function fakeDb(clock: { nowMs: number }) {
       state.audit.push({ userId: pass.userId, action: "grant", detail: { jti: pass.jti, via: pass.via } });
       return "granted";
     },
-    async revokeAndNext(jti, by, byOwner) {
+    async revokeAndNext(jti, by) {
       if (!state.passes.has(jti) && !state.importedPasses.has(jti) && !state.imported.has(jti)) {
         return { outcome: "unknown" };
       }
-      if (!byOwner && state.passes.get(jti)?.userId !== by) return { outcome: "not_yours" };
       const jtis = listed();
       const exp = state.passes.get(jti)?.exp ?? state.importedPasses.get(jti)?.exp ?? 0;
       const adds = !jtis.has(jti) && exp > cutoff();
@@ -177,7 +177,7 @@ function fakeDb(clock: { nowMs: number }) {
       }
       for (const row of [state.passes.get(jti), state.importedPasses.get(jti)]) if (row !== undefined) row.revoked = true;
       nextState();
-      state.audit.push({ userId: by, action: "revoke", detail: { jti, by_owner: byOwner } });
+      state.audit.push({ userId: by, action: "revoke", detail: { jti } });
       return { outcome: "revoked", ...state.owner, jtis: [...jtis].sort() };
     },
     async upsertDevice(by, name, nodeKey): Promise<DeviceOutcome> {
@@ -189,29 +189,6 @@ function fakeDb(clock: { nowMs: number }) {
       state.devices.set(name, nodeKey);
       state.audit.push({ userId: by, action: "device", detail: { name, by_owner: true } });
       return { outcome: "stored" };
-    },
-    async importOwnerRecord(by, revSeq, timestampUs, revoked, passes) {
-      const after = listed();
-      for (const [jti, exp] of Object.entries(revoked)) if (exp > cutoff()) after.add(jti);
-      if (after.size > MAX_LISTED_BY_REVOKE) return { outcome: "too_many", count: after.size, limit: MAX_LISTED_BY_REVOKE };
-      const applied = timestampUs > state.owner.timestampUs;
-      if (applied) state.owner = { revSeq, timestampUs };
-      let revokedStored = 0;
-      for (const [jti, exp] of Object.entries(revoked)) {
-        if (!state.imported.has(jti)) {
-          state.imported.set(jti, exp);
-          revokedStored++;
-        }
-      }
-      let passesStored = 0;
-      for (const [jti, exp] of Object.entries(passes)) {
-        if (!state.importedPasses.has(jti)) {
-          state.importedPasses.set(jti, { exp, revoked: false });
-          passesStored++;
-        }
-      }
-      state.audit.push({ userId: by, action: "import", detail: { applied } });
-      return { outcome: "imported", applied, ...state.owner, revokedStored, passesStored };
     },
     async audit(userId, action, detail) {
       state.audit.push({ userId, action, detail });
@@ -431,6 +408,14 @@ async function openPass(blob: string): Promise<Record<string, unknown>> {
   return JSON.parse(new TextDecoder().decode(unb64(p)!));
 }
 
+/** What each gateway served after the PUT, from the last publish audit row (the answer does not carry it). */
+function readBack(w: ReturnType<typeof world>): Array<{ gateway: string; timestamp_us: number | null }> {
+  const row = w.state.audit.findLast((each) => each.action === "publish");
+  assert.ok(row !== undefined, "a publish row");
+  const reads = row.detail.read_back as Array<{ gateway: string; timestampUs: number | null }>;
+  return reads.map((read) => ({ gateway: read.gateway, timestamp_us: read.timestampUs }));
+}
+
 // ---- POST /pass
 
 test("a request inside the rule gets a pass signed by the owner key, recorded and audited", async () => {
@@ -478,7 +463,7 @@ test("a request outside the rule is a 403 naming the member add that widens it; 
   w.state.rules.set(ANNA.id, { ...ANNA_RULE, devices: ["*"], kinds: ["info"], mayAddDevices: true });
   assert.equal(
     (await w.call("POST", "/pass", passBody({ kinds: ["exec", "info"], days: 9 }))).body.error,
-    widen("the kind exec, 9 days (your rule gives up to 3)", "--devices all --kinds info,exec --days 9"),
+    widen("the kind exec, 9 days (your rule gives up to 3)", "--devices '*' --kinds info,exec --days 9"),
   );
   assert.deepEqual(await w.call("POST", "/pass", passBody(), "t-bob"), { status: 403, body: { error: NO_RULE } });
   assert.deepEqual(await w.call("POST", "/pass", passBody(), "t-owner"), { status: 403, body: { error: NO_RULE } });
@@ -487,18 +472,18 @@ test("a request outside the rule is a 403 naming the member add that widens it; 
   assert.ok(w.logs.every((line) => !line.includes("@")), "no email in the log lines");
 });
 
-test("the 200 answer says via, as the grant's audit row does: rule or owner", async () => {
+test("the 200 answer is the pass, its jti, exp and sub; the pass and its audit row keep via: rule or owner", async () => {
   const w = world();
   w.state.rules.set(ANNA.id, ANNA_RULE);
   const grantVia = (jti: string) => w.state.audit.find((row) => row.action === "grant" && row.detail.jti === jti)?.detail.via;
   const byRule = await w.call("POST", "/pass", passBody());
   assert.equal(byRule.status, 200);
-  assert.deepEqual(Object.keys(byRule.body).sort(), ["exp", "jti", "pass", "sub", "via"]);
-  assert.equal(byRule.body.via, "rule");
+  assert.deepEqual(Object.keys(byRule.body).sort(), ["exp", "jti", "pass", "sub"]);
   assert.equal(grantVia(byRule.body.jti), "rule");
+  assert.equal(w.state.passes.get(byRule.body.jti)?.via, "rule");
   const byOwner = await w.call("POST", "/pass", passBody({ sub: "ci-agent" }), "t-owner");
   assert.equal(byOwner.status, 200);
-  assert.equal(byOwner.body.via, "owner");
+  assert.deepEqual(Object.keys(byOwner.body).sort(), ["exp", "jti", "pass", "sub"]);
   assert.equal(grantVia(byOwner.body.jti), "owner");
   assert.deepEqual(w.state.passes.get(byRule.body.jti)?.email, ANNA.email, "the pass keeps the holder's email");
 });
@@ -653,7 +638,8 @@ test("revoke publishes the next owner record through every gateway", async () =>
   const key = await crypto.subtle.importKey("raw", ownerKey, { name: "Ed25519" }, false, ["verify"]);
   assert.ok(await crypto.subtle.verify({ name: "Ed25519" }, key, payload.slice(0, 64), signable(NOW_MS * 1000, v)));
   assert.deepEqual(w.state.audit.map((row) => row.action), ["grant", "revoke", "publish"]);
-  assert.deepEqual(revoked.body.read_back, [
+  assert.deepEqual(Object.keys(revoked.body).sort(), ["results", "rev_seq", "timestamp_us"]);
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: NOW_MS * 1000 },
     { gateway: "https://gw-two.test", timestamp_us: NOW_MS * 1000 },
   ]);
@@ -683,7 +669,7 @@ test("revoke answers 502 when no gateway takes the record, keeps the state, and 
     { gateway: "https://gw-one.test", status: 429, detail: "rate limited" },
     { gateway: "https://gw-two.test", status: 0, detail: "connection refused" },
   ]);
-  assert.deepEqual(failed.body.read_back, [
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: null },
     { gateway: "https://gw-two.test", timestamp_us: null },
   ]);
@@ -708,10 +694,8 @@ test("only the owner revokes: a member gets 403 for any pass, and nothing is sto
 
 test("revoke refuses, storing nothing, when the revoked passes would be more than 16 listed", async () => {
   const w = world();
-  const revoked: Record<string, number> = {};
-  for (let i = 0; i < MAX_LISTED_BY_REVOKE; i++) revoked[i.toString(16).padStart(32, "0")] = NOW_S + DAY_S;
-  const imported = await w.call("POST", "/import", { rev_seq: 7, timestamp_us: 5, revoked, passes: {} }, "t-owner");
-  assert.equal(imported.status, 200);
+  for (let i = 0; i < MAX_LISTED_BY_REVOKE; i++) w.state.imported.set(i.toString(16).padStart(32, "0"), NOW_S + DAY_S);
+  w.state.owner = { revSeq: 7, timestampUs: 5 };
   const granted = await w.call("POST", "/pass", passBody({ sub: "x" }), "t-owner");
   const refused = await w.call("POST", "/revoke", { jti: granted.body.jti }, "t-owner");
   assert.deepEqual(refused, { status: 409, body: { error: revokeFull(17) } });
@@ -719,24 +703,28 @@ test("revoke refuses, storing nothing, when the revoked passes would be more tha
   assert.equal(w.puts.length, 0);
 });
 
-// ---- POST /import
+// ---- the rows earlier imports stored (POST /import is gone)
 
-test("import sets the owner record only when newer, and the next revoke lists the imported jtis above it", async () => {
+test("POST /import is gone: a 404 naming the routes; nothing stored", async () => {
+  const w = world();
+  const gone = await w.call("POST", "/import", { rev_seq: 1, timestamp_us: 1, revoked: {}, passes: {} }, "t-owner");
+  assert.equal(gone.status, 404);
+  assert.equal(
+    gone.body.error,
+    "no route /import; the routes are /owner-key /me /pass /revoke /sign-invite /devices /device-remove /members " +
+      "/member-add /member-remove",
+  );
+  assert.deepEqual(w.state.owner, { revSeq: 0, timestampUs: 0 });
+});
+
+test("revocations an earlier import stored are listed by the next revoke until a day after their exp", async () => {
   const w = world();
   const oldJti = "1".repeat(32);
   const expiredJti = "2".repeat(32);
   const later = NOW_MS * 1000 + 999;
-  const first = await w.call("POST", "/import", {
-    rev_seq: 41,
-    timestamp_us: later,
-    revoked: { [oldJti]: NOW_S + DAY_S, [expiredJti]: NOW_S - 2 * DAY_S },
-    passes: { ["3".repeat(32)]: NOW_S + 7 * DAY_S },
-  }, "t-owner");
-  assert.deepEqual(first.body, { applied: true, rev_seq: 41, timestamp_us: later, revoked_stored: 2, passes_stored: 1 });
-  const older = await w.call("POST", "/import", { rev_seq: 3, timestamp_us: 10, revoked: {}, passes: {} }, "t-owner");
-  assert.deepEqual(older.body, { applied: false, rev_seq: 41, timestamp_us: later, revoked_stored: 0, passes_stored: 0 });
-  const byUser = await w.call("POST", "/import", { rev_seq: 1, timestamp_us: 1, revoked: {}, passes: {} });
-  assert.equal(byUser.status, 403);
+  w.state.imported.set(oldJti, NOW_S + DAY_S);
+  w.state.imported.set(expiredJti, NOW_S - 2 * DAY_S);
+  w.state.owner = { revSeq: 41, timestampUs: later };
 
   w.state.rules.set(ANNA.id, ANNA_RULE);
   const granted = await w.call("POST", "/pass", passBody());
@@ -793,27 +781,14 @@ test("a verified owner record on the board newer than the stored state: 409, not
   const granted = await w.call("POST", "/pass", passBody());
   const macTimestamp = NOW_MS * 1000 + 5_000_000; // a Mac's local revoke, after the issuer's last state (0)
   w.board.records.set(ownerURL(1), await ownerPayload(macTimestamp, ["9".repeat(32)]));
-  const text = `the board holds an owner record newer than the issuer's (timestamp ${macTimestamp}): import the state ` +
-    "of the Mac that published it with device-access import";
+  const text = `the board holds an owner record newer than the issuer's (timestamp ${macTimestamp}): another writer ` +
+    "signed it with the issuer's owner key, which must sign nowhere else; nothing more is published";
   const refused = await w.call("POST", "/revoke", { jti: granted.body.jti }, "t-owner");
   assert.deepEqual(refused, { status: 409, body: { error: text } });
   assert.equal(w.state.passes.get(granted.body.jti)?.revoked, false, "nothing stored");
   assert.deepEqual(w.state.owner, { revSeq: 0, timestampUs: 0 });
   assert.equal(w.puts.length, 0, "nothing published");
   assert.ok(!w.state.audit.some((row) => row.action === "revoke" || row.action === "publish"));
-
-  // After the import of the Mac's state the same revoke goes above the Mac's record and lists its jti.
-  const imported = await w.call("POST", "/import", {
-    rev_seq: 5,
-    timestamp_us: macTimestamp,
-    revoked: { ["9".repeat(32)]: NOW_S + DAY_S },
-    passes: {},
-  }, "t-owner");
-  assert.equal(imported.body.applied, true);
-  const revoked = await w.call("POST", "/revoke", { jti: granted.body.jti }, "t-owner");
-  assert.equal(revoked.status, 200);
-  assert.equal(revoked.body.timestamp_us, macTimestamp + 1);
-  assert.deepEqual(w.puts[0].body.slice(72), buildRecord(unb64(vectors.owner_key)!, ownerEntries(6, ["9".repeat(32), granted.body.jti].sort())));
 });
 
 test("the board check takes only records the owner key signed, and the issuer's own last record is not newer", async () => {
@@ -828,7 +803,7 @@ test("the board check takes only records the owner key signed, and the issuer's 
   assert.equal(revoked.status, 200);
   assert.match(w.logs.at(-1)!, /board=fail\(200\),none/);
   // gw-one still holds the forged record (the PUT got 409 there), gw-two serves the issuer's own: the next revoke goes on.
-  assert.deepEqual(revoked.body.read_back, [
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: null },
     { gateway: "https://gw-two.test", timestamp_us: NOW_MS * 1000 },
   ]);
@@ -861,7 +836,7 @@ test("read-back: 200 when one gateway serves the new timestamp, 502 when none do
   const first = await w.call("POST", "/pass", passBody());
   const one = await w.call("POST", "/revoke", { jti: first.body.jti }, "t-owner");
   assert.equal(one.status, 200, "gw-two serves it");
-  assert.deepEqual(one.body.read_back, [
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: null },
     { gateway: "https://gw-two.test", timestamp_us: NOW_MS * 1000 },
   ]);
@@ -876,7 +851,7 @@ test("read-back: 200 when one gateway serves the new timestamp, 502 when none do
     { gateway: "https://gw-one.test", status: 204, detail: "" },
     { gateway: "https://gw-two.test", status: 204, detail: "" },
   ]);
-  assert.deepEqual(notRead.body.read_back, [
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: null },
     { gateway: "https://gw-two.test", timestamp_us: NOW_MS * 1000 },
   ]);
@@ -908,35 +883,20 @@ test("read-back with a newer foreign record: 409, the state stays stored and not
   assert.equal(refused.status, 409);
   assert.equal(
     refused.body.error,
-    `the board holds an owner record newer than the issuer's (timestamp ${macTimestamp}): import the state of the Mac ` +
-      "that published it with device-access import",
+    `the board holds an owner record newer than the issuer's (timestamp ${macTimestamp}): another writer signed it ` +
+      "with the issuer's owner key, which must sign nowhere else; nothing more is published",
   );
   assert.deepEqual(refused.body.results, [
     { gateway: "https://gw-one.test", status: 204, detail: "" },
     { gateway: "https://gw-two.test", status: 409, detail: "a newer record is held" },
   ]);
-  assert.deepEqual(refused.body.read_back, [
+  assert.deepEqual(readBack(w), [
     { gateway: "https://gw-one.test", timestamp_us: NOW_MS * 1000 },
     { gateway: "https://gw-two.test", timestamp_us: macTimestamp },
   ]);
   assert.equal(w.state.passes.get(granted.body.jti)?.revoked, true, "the revocation stays stored");
   assert.deepEqual(w.state.owner, { revSeq: 1, timestampUs: NOW_MS * 1000 });
   assert.equal(w.puts.length, 2, "nothing published after the read-back");
-
-  // The import the text names, then the same revoke goes above the Mac's record and lists both.
-  await w.call("POST", "/import", {
-    rev_seq: 5,
-    timestamp_us: macTimestamp,
-    revoked: { ["9".repeat(32)]: NOW_S + DAY_S },
-    passes: {},
-  }, "t-owner");
-  const again = await w.call("POST", "/revoke", { jti: granted.body.jti }, "t-owner");
-  assert.equal(again.status, 200);
-  assert.equal(again.body.timestamp_us, macTimestamp + 1);
-  assert.deepEqual(
-    w.puts.at(-1)!.body.slice(72),
-    buildRecord(unb64(vectors.owner_key)!, ownerEntries(6, ["9".repeat(32), granted.body.jti].sort())),
-  );
 });
 
 /**
@@ -972,7 +932,9 @@ test("two concurrent revokes: both 200, the board serves the later record and it
     assert.equal(later.status, 200, pausedAt);
     assert.equal(earlier.body.rev_seq, 1);
     assert.equal(later.body.rev_seq, 2);
-    assert.deepEqual(earlier.body.read_back, [
+    const earlierPublish = w.state.audit.find((row) => row.action === "publish" && row.detail.jti === jtis[0]);
+    const earlierReadBack = earlierPublish?.detail.read_back as Array<{ gateway: string; timestampUs: number | null }>;
+    assert.deepEqual(earlierReadBack.map((read) => ({ gateway: read.gateway, timestamp_us: read.timestampUs })), [
       { gateway: "https://gw-one.test", timestamp_us: NOW_MS * 1000 + 1 },
       { gateway: "https://gw-two.test", timestamp_us: NOW_MS * 1000 + 1 },
     ], pausedAt);
@@ -1008,7 +970,6 @@ test("the owner with a verified factor gets 403 at aal1 on every owner route; at
       ["POST /sign-invite", await w.call("POST", "/sign-invite", inviteBody(), token)],
       ["POST /devices", await w.call("POST", "/devices", { name: "nas", key: b64(new Uint8Array(32).fill(3)) }, token)],
       ["POST /device-remove", await w.call("POST", "/device-remove", { name: "pi-2" }, token)],
-      ["POST /import", await w.call("POST", "/import", { rev_seq: 1, timestamp_us: 1, revoked: {}, passes: {} }, token)],
       ["POST /pass with sub", await w.call("POST", "/pass", passBody({ sub: "cloud-agent" }), token)],
       ["POST /revoke", await w.call("POST", "/revoke", { jti: annaPass.body.jti }, token)],
     ] as const;
@@ -1036,8 +997,8 @@ test("the owner with a verified factor gets 403 at aal1 on every owner route; at
   const noFactor = world();
   for (const [route, answer] of await ownerCalls(noFactor, "t-owner-nofactor")) assert.equal(answer.status, 200, route);
   assert.deepEqual(
-    noFactor.state.audit.filter((row) => row.action === "revoke").map((row) => row.detail.by_owner),
-    [true],
+    noFactor.state.audit.filter((row) => row.action === "revoke" && row.detail.jti !== undefined).map((row) => row.userId),
+    [OWNER.id],
   );
 });
 
@@ -1078,83 +1039,11 @@ test("a token Auth takes must be a JWT of the same user", async () => {
   }
 });
 
-// ---- review findings 4 and 7: the Mac's ledger and import bounds (design §3.8.5)
-
-test("import refuses a jti or exp out of bounds with 400 and stores nothing", async () => {
-  const w = world();
-  const jti = "a".repeat(32);
-  const cases: Array<[Record<string, unknown>, RegExp]> = [
-    [{ revoked: { ["A".repeat(32)]: NOW_S }, passes: {} }, /revoked: "A{32}" is not a pass id/],
-    [{ revoked: {}, passes: { short: NOW_S } }, /passes: "short" is not a pass id/],
-    [{ revoked: { [jti]: 0 }, passes: {} }, /revoked a{32}: the exp 0 is not a time in seconds within 31 days/],
-    [{ revoked: {}, passes: { [jti]: NOW_MS } }, /passes a{32}: the exp \d+ is not a time/],
-    [{ revoked: {}, passes: { [jti]: NOW_S + 31 * DAY_S + 1 } }, /is not a time in seconds within 31 days/],
-    [{ revoked: { [jti]: 1.5 }, passes: {} }, /the exp 1.5 is not/],
-    [{ revoked: { [jti]: "1" }, passes: {} }, /the exp "1" is not/],
-    [{ revoked: [], passes: {} }, /revoked is not an object/],
-    [{ revoked: {}, passes: null }, /passes is not an object/],
-    [{ revoked: {} }, /missing field "passes"/],
-  ];
-  for (const [fields, error] of cases) {
-    const answer = await w.call("POST", "/import", { rev_seq: 1, timestamp_us: 1, ...fields }, "t-owner");
-    assert.equal(answer.status, 400, JSON.stringify(fields));
-    assert.match(answer.body.error, error);
-  }
-  assert.equal(w.state.imported.size + w.state.importedPasses.size, 0, "nothing stored");
-  assert.deepEqual(w.state.owner, { revSeq: 0, timestampUs: 0 });
-  assert.ok(!w.state.audit.some((row) => row.action === "import"));
-  const edge = await w.call("POST", "/import", {
-    rev_seq: 1,
-    timestamp_us: 1,
-    revoked: { [jti]: 1 },
-    passes: { [jti]: NOW_S + 31 * DAY_S },
-  }, "t-owner");
-  assert.equal(edge.status, 200, "1 and now + 31 days are in bounds");
-});
-
-test("import: more than 16 listed revocations after it is a 409 and nothing is stored; expired ones do not count", async () => {
-  const w = world();
-  const jtis = (from: number, n: number) => Array.from({ length: n }, (_, i) => (from + i).toString(16).padStart(32, "0"));
-  const unexpired = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, NOW_S + DAY_S]));
-  const expired = Object.fromEntries(jtis(500, 40).map((id) => [id, NOW_S - DAY_S - 1]));
-  const first = await w.call("POST", "/import", {
-    rev_seq: 3,
-    timestamp_us: 30,
-    revoked: { ...unexpired(jtis(1, 12)), ...expired },
-    passes: {},
-  }, "t-owner");
-  assert.equal(first.status, 200);
-  assert.equal(first.body.revoked_stored, 52);
-  const over = await w.call("POST", "/import", {
-    rev_seq: 9,
-    timestamp_us: 90,
-    revoked: unexpired(jtis(100, 5)),
-    passes: unexpired(jtis(200, 3)),
-  }, "t-owner");
-  assert.deepEqual(over, {
-    status: 409,
-    body: {
-      error: "after the import 17 unexpired revoked passes would be listed, over the 16 an import may list (one " +
-        "record holds 24; the other 8 are kept for device-access member remove); nothing was stored",
-    },
-  });
-  assert.deepEqual(w.state.owner, { revSeq: 3, timestampUs: 30 });
-  assert.equal(w.state.imported.size, 52);
-  assert.equal(w.state.importedPasses.size, 0);
-  const fits = await w.call("POST", "/import", { rev_seq: 9, timestamp_us: 90, revoked: unexpired(jtis(100, 4)), passes: {} }, "t-owner");
-  assert.equal(fits.status, 200, "12 + 4 = 16 fits");
-});
-
-test("an imported pass: only the owner with a second factor revokes it, and it is listed from then on", async () => {
+test("a pass an earlier import stored: only the owner with a second factor revokes it, and it is listed from then on", async () => {
   const w = world();
   const macPass = "c".repeat(32);
-  const imported = await w.call("POST", "/import", {
-    rev_seq: 2,
-    timestamp_us: 20,
-    revoked: {},
-    passes: { [macPass]: NOW_S + 7 * DAY_S },
-  }, "t-owner");
-  assert.equal(imported.body.passes_stored, 1);
+  w.state.importedPasses.set(macPass, { exp: NOW_S + 7 * DAY_S, revoked: false });
+  w.state.owner = { revSeq: 2, timestampUs: 20 };
   assert.equal((await w.call("POST", "/revoke", { jti: macPass }, "t-anna")).status, 403);
   assert.deepEqual(await w.call("POST", "/revoke", { jti: macPass }, "t-owner-aal1"), {
     status: 403,
@@ -1174,15 +1063,12 @@ test("an imported pass: only the owner with a second factor revokes it, and it i
   assert.deepEqual(w.puts.at(-1)!.body.slice(72), buildRecord(unb64(vectors.owner_key)!, ownerEntries(4, [annaPass.body.jti, macPass].sort())));
 });
 
-test("the owner revoking a jti the issuer does not know: 404 naming import for a pass the Mac granted after it", async () => {
+test("the owner revoking a jti the issuer does not know: 404, and the board is not read", async () => {
   const w = world();
   const unknown = "d".repeat(32);
   assert.deepEqual(await w.call("POST", "/revoke", { jti: unknown }, "t-owner"), {
     status: 404,
-    body: {
-      error: `${unknown} is not a pass this issuer granted or imported; a pass granted on the Mac after device-access ` +
-        "import is unknown to the issuer until device-access import runs again",
-    },
+    body: { error: `${unknown} is not a pass this issuer granted or imported` },
   });
   assert.equal(w.puts.length, 0);
   assert.equal(w.gets.length, 0, "the board is not read");
@@ -1260,7 +1146,7 @@ test("devices: the owner registers a device, and the next pass names its key", a
 test("a missing secret is a 500 that names it, on every route", async () => {
   const routes: Array<[string, string]> = [
     ["GET", "/owner-key"], ["GET", "/me"], ["POST", "/pass"], ["POST", "/revoke"], ["POST", "/sign-invite"],
-    ["POST", "/devices"], ["POST", "/device-remove"], ["POST", "/import"], ["GET", "/members"], ["POST", "/member-add"],
+    ["POST", "/devices"], ["POST", "/device-remove"], ["GET", "/members"], ["POST", "/member-add"],
     ["POST", "/member-remove"],
   ];
   for (const name of ["OWNER_SEED", "ISSUER_ADMINS", "PKARR_GATEWAYS", "SUPABASE_URL", "SUPABASE_SECRET_KEYS"]) {
@@ -1623,7 +1509,7 @@ test("a rule of every device (*) covers a device registered after the rule was w
   assert.equal((await w.call("POST", "/devices", { name: "nas", key }, "t-owner")).status, 200);
   const granted = await w.call("POST", "/pass", passBody({ devices: ["nas", "jetson"] }));
   assert.equal(granted.status, 200);
-  assert.equal(granted.body.via, "rule");
+  assert.equal(w.state.passes.get(granted.body.jti)?.via, "rule");
   assert.deepEqual((await openPass(granted.body.pass)).hosts, [{ name: "nas", key }, { name: "jetson", key: JETSON_KEY }]);
 });
 
@@ -1731,17 +1617,9 @@ test("the real deps call Auth with the caller's token and PostgREST with the sec
     "p_user_id", "p_email", "p_jti", "p_sub", "p_sender_key", "p_hosts", "p_kinds", "p_days", "p_exp", "p_via",
   ]);
 
-  // revoke_and_next, issuer_import and owner_record as *_issuer_rules_only.sql has them.
+  // revoke_and_next as *_issuer_cleanup.sql has it, owner_record as *_issuer.sql has it.
   const answers: Record<string, unknown> = {
     "rpc/revoke_and_next": { outcome: "too_many", count: 17, limit: 16 },
-    "rpc/issuer_import": {
-      outcome: "imported",
-      applied: true,
-      rev_seq: 4,
-      timestamp_us: 40,
-      revoked_stored: 1,
-      passes_stored: 2,
-    },
     "owner_record?select=rev_seq,timestamp_us&id=eq.1": [{ rev_seq: 4, timestamp_us: 40 }],
   };
   const calls: Array<{ path: string; body: unknown }> = [];
@@ -1750,28 +1628,17 @@ test("the real deps call Auth with the caller's token and PostgREST with the sec
     calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body as string) });
     return Response.json(answers[path]);
   });
-  assert.deepEqual(await db.revokeAndNext("a".repeat(32), ANNA.id, false), { outcome: "too_many", count: 17, limit: 16 });
-  assert.deepEqual(calls[0], { path: "rpc/revoke_and_next", body: { p_jti: "a".repeat(32), p_by: ANNA.id, p_by_owner: false } });
-  assert.deepEqual(await db.importOwnerRecord(OWNER.id, 4, 40, { ["b".repeat(32)]: 9 }, { ["c".repeat(32)]: 8 }), {
-    outcome: "imported",
-    applied: true,
-    revSeq: 4,
-    timestampUs: 40,
-    revokedStored: 1,
-    passesStored: 2,
-  });
-  assert.deepEqual(calls[1].body, {
-    p_by: OWNER.id,
-    p_rev_seq: 4,
-    p_timestamp_us: 40,
-    p_revoked: { ["b".repeat(32)]: 9 },
-    p_passes: { ["c".repeat(32)]: 8 },
-  });
+  assert.deepEqual(await db.revokeAndNext("a".repeat(32), OWNER.id), { outcome: "too_many", count: 17, limit: 16 });
+  assert.deepEqual(calls[0], { path: "rpc/revoke_and_next", body: { p_jti: "a".repeat(32), p_by: OWNER.id } });
   assert.deepEqual(await db.ownerRecord(), { revSeq: 4, timestampUs: 40 });
-  answers["rpc/revoke_and_next"] = { outcome: "pending" };
-  await assert.rejects(db.revokeAndNext("a".repeat(32), OWNER.id, true), /revoke_and_next answered the outcome "pending"/);
-  answers["rpc/issuer_import"] = { applied: true };
-  await assert.rejects(db.importOwnerRecord(OWNER.id, 1, 1, {}, {}), /issuer_import answered the outcome undefined/);
+  // not_yours left with p_by_owner: an answer of the old function is an error, never taken for an outcome.
+  for (const outcome of ["pending", "not_yours"]) {
+    answers["rpc/revoke_and_next"] = { outcome };
+    await assert.rejects(
+      db.revokeAndNext("a".repeat(32), OWNER.id),
+      new RegExp(`revoke_and_next answered the outcome "${outcome}"`),
+    );
+  }
 
   const rejected = await supabaseAuth(ENV, async () => new Response('{"msg":"bad_jwt"}', { status: 403 })).user("x");
   assert.equal(rejected, null);

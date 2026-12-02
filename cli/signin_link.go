@@ -83,7 +83,7 @@ func issuerFromLink(link string, configured *issuer, store Store) (*issuer, erro
 		return nil, err
 	}
 	if configured != nil && configured.fromEnv && configured.base != base {
-		return nil, fmt.Errorf("%s is %s, which wins over the sign-in link's %s: unset %s and %s to use the link", issuerEnv, configured.base, base, issuerEnv, issuerKeyEnv)
+		return nil, fmt.Errorf("%s is %s, which wins over the sign-in link's %s: unset %s to use the link", issuerEnv, configured.base, base, issuerEnv)
 	}
 	path, err := keepSignInLink(base, key)
 	if err != nil {

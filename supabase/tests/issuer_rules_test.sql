@@ -3,14 +3,14 @@
 -- keeps what it held. The function's tests (supabase/functions/issuer/*.test.ts) run against an in-memory fake of these
 -- functions; this file checks their real semantics: the approval path gone, the grant against the rule and at the cap,
 -- the revoke limits, member remove and its reserve in the owner record, a narrowed rule, a member whose Auth user was
--- deleted, the devices' keys and count, and retired keys. Setup steps run in DO blocks, so that only TAP lines are
--- printed.
+-- deleted, the devices' keys and count, retired keys, and what the cleanup dropped. Setup steps run in DO blocks, so
+-- that only TAP lines are printed.
 -- Run: supabase start, then supabase test db (CONTRIBUTING.md, "The issuer's SQL on a local Supabase").
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(62);
+select plan(65);
 
 -- ---- a clean slate in this transaction: the scenarios count every listed revoked pass of the database
 
@@ -73,11 +73,9 @@ $$;
 
 insert into public.devices (name, node_key) values ('jetson', pg_temp.key('jetson')), ('pi-2', pg_temp.key('pi-2'));
 
--- ---- 1. the approval path is gone (finding 4)
+-- ---- 1. the approval path is gone (finding 4), and its table with it (*_issuer_cleanup.sql)
 
-select has_table('public', 'requests', 'the table requests stays, its rows being history');
-select is(obj_description('public.requests'::regclass, 'pg_class'),
-          'unused since v0.9.0 (approvals removed); dropped in a later release', 'and says it is unused');
+select hasnt_table('public', 'requests', 'the table requests is dropped');
 select is((select count(*)::integer from pg_proc as p join pg_namespace as n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.prosrc ~* '\mrequests\M'), 0,
           'no function of the issuer reads or writes requests');
@@ -132,22 +130,19 @@ begin
   perform pg_temp.rule('bob', '{jetson}', '{info,exec}', 1);
   for n in 1 .. 16 loop
     v_jti := pg_temp.give('bob', 'bob', '{jetson}', '{info}', 1) ->> 'jti';
-    if public.revoke_and_next(v_jti, pg_temp.uid('bob'), false) ->> 'outcome' <> 'revoked' then
+    if public.revoke_and_next(v_jti, pg_temp.uid('owner')) ->> 'outcome' <> 'revoked' then
       raise exception 'bob''s revoke % was not taken', n;
     end if;
   end loop;
 end
 $$;
-select is(pg_temp.listed(), 16, 'a user''s 16 revokes fit');
+select is(pg_temp.listed(), 16, '16 revokes of bob''s passes fit');
 select is(public.revoke_and_next(pg_temp.give('bob', 'bob', '{jetson}', '{info}', 1) ->> 'jti',
-                                 pg_temp.uid('bob'), false),
+                                 pg_temp.uid('owner')),
           '{"outcome": "too_many", "count": 17, "limit": 16}'::jsonb, 'the 17th is refused: 16 listed');
 select is(public.revoke_and_next((select jti from public.passes where via = 'owner' and revoked_at is null limit 1),
-                                 pg_temp.uid('owner'), true) ->> 'outcome', 'too_many',
-          'the owner''s revoke of one pass stops at 16 too: the last 8 places are member remove''s');
-select is(public.issuer_import(pg_temp.uid('owner'), 0, 1,
-                               jsonb_build_object(md5('mac'), extract(epoch from now())::bigint + 3600),
-                               '{}'::jsonb) ->> 'outcome', 'too_many', 'an import stops at 16 too');
+                                 pg_temp.uid('owner')) ->> 'outcome', 'too_many',
+          'a revoke of the owner''s own pass stops at 16 too: the last 8 places are member remove''s');
 
 -- ---- 6. member remove: the rule and the devices first, then the passes into the 8 kept places (finding 1, 8)
 
@@ -171,7 +166,7 @@ select is(pg_temp.listed(), 24, 'into the 8 places kept for it: 24 listed');
 select is((select count(*)::integer from public.passes
             where user_id = pg_temp.uid('carol') and revoked_at is null), 0, 'carol holds no live pass');
 select is(public.revoke_and_next((select jti from public.passes where user_id = pg_temp.uid('bob')
-                                    and revoked_at is not null limit 1), pg_temp.uid('bob'), false) ->> 'outcome',
+                                    and revoked_at is not null limit 1), pg_temp.uid('owner')) ->> 'outcome',
           'revoked', 'a jti listed already is revoked again with 24 listed (a republish): it adds nothing');
 
 -- ---- 7. a second member remove while the places are taken: the rule goes, the passes say until when (finding 1)
@@ -321,48 +316,29 @@ select is(public.issuer_add_device(pg_temp.uid('lena'), 'lena-2', pg_temp.key('p
 select is(public.issuer_upsert_device(pg_temp.uid('owner'), 'old-box', pg_temp.key('old-box')) ->> 'outcome', 'stored',
           'the owner re-pins a retired key');
 
--- ---- 14. the backfill: each key the audit names, no device holds now, with its holder at its latest event
+-- ---- 14. the cleanup: what no function calls is gone, revoke_and_next takes no p_by_owner (*_issuer_cleanup.sql)
 
-insert into public.devices (name, node_key) values ('bf-pin', pg_temp.key('bf-pin-new'));
-create function pg_temp.seen(p_by text, p_action text, p_detail jsonb, p_days_ago integer) returns void
-language sql as $$
-  insert into public.audit (user_id, action, detail, at)
-  values (pg_temp.uid(p_by), p_action, p_detail, now() - p_days_ago * interval '1 day')
-$$;
+select hasnt_function('public', 'issuer_import', 'issuer_import is dropped with POST /import');
+select hasnt_function('public', 'retired_revoke_and_next', 'the raise-only stub retired_revoke_and_next is dropped');
+select hasnt_function('public', 'retired_issuer_import', 'the raise-only stub retired_issuer_import is dropped');
+select hasnt_function('public', 'issuer_retire_audited_keys', 'the one-shot backfill issuer_retire_audited_keys is dropped');
+select is((select array_agg(pg_get_function_identity_arguments(oid)) from pg_proc
+            where proname = 'revoke_and_next' and pronamespace = 'public'::regnamespace),
+          array['p_jti text, p_by uuid'], 'one revoke_and_next, without p_by_owner');
+select ok(has_function_privilege('service_role', 'public.revoke_and_next(text, uuid)', 'execute')
+          and not has_function_privilege('anon', 'public.revoke_and_next(text, uuid)', 'execute')
+          and not has_function_privilege('authenticated', 'public.revoke_and_next(text, uuid)', 'execute'),
+          'only the service role executes revoke_and_next');
 do $$
 begin
-  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-pin', 'key', pg_temp.key('bf-pin-new'),
-    'previous_key', pg_temp.key('bf-pin-old'), 'previous_added_by', pg_temp.uid('kim'), 'by_owner', true), 5);
-  perform pg_temp.seen('kim', 'device', jsonb_build_object('name', 'bf-kim', 'key', pg_temp.key('bf-kim'),
-    'by_owner', false, 'new', true), 4);
-  perform pg_temp.seen('kim', 'device_remove', jsonb_build_object('name', 'bf-kim', 'key', pg_temp.key('bf-kim'),
-    'added_by', pg_temp.uid('kim'), 'by_owner', false), 3);
-  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-owner', 'key', pg_temp.key('bf-owner'),
-    'added_by', null, 'by_owner', true), 3);
-  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-twice', 'key', pg_temp.key('bf-twice'),
-    'added_by', pg_temp.uid('kim'), 'by_owner', true), 3);
-  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-twice', 'key', pg_temp.key('bf-twice'),
-    'added_by', pg_temp.uid('lena'), 'by_owner', true), 1);
-  perform pg_temp.seen('lena', 'device', jsonb_build_object('name', 'bf-gone', 'key', pg_temp.key('bf-gone'),
-    'by_owner', false, 'new', true), 2);
-  perform pg_temp.seen('kim', 'device', jsonb_build_object('name', 'bf-taken', 'key', pg_temp.key('bf-taken'),
-    'by_owner', false, 'new', true), 3);
-  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-taken', 'key', pg_temp.key('bf-taken'),
-    'by_owner', true), 2);
-  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-same', 'key', pg_temp.key('bf-same')), 5);
-  perform pg_temp.seen('lena', 'device', jsonb_build_object('name', 'bf-same', 'key', pg_temp.key('bf-same'),
-    'by_owner', false, 'new', false), 1);
-  perform public.issuer_retire_audited_keys();
+  perform pg_temp.rule('kim', '{jetson}', '{info}', 1);
+  perform public.revoke_and_next(pg_temp.give('kim', 'kim', '{jetson}', '{info}', 1) ->> 'jti', pg_temp.uid('owner'));
 end
 $$;
-select is((select jsonb_object_agg(rtrim(node_key, 'k'), added_by order by node_key) from public.retired_keys
-            where node_key like 'bf-%'),
-          jsonb_build_object('bf-pin-old', pg_temp.uid('kim'), 'bf-kim', pg_temp.uid('kim'), 'bf-owner', null,
-                             'bf-twice', pg_temp.uid('lena'), 'bf-gone', pg_temp.uid('lena'), 'bf-taken', null,
-                             'bf-same', null),
-          'device_remove, a replaced key, a member''s new device, the owner''s registration: the latest decides');
-select is((select count(*)::integer from public.retired_keys where node_key = pg_temp.key('bf-pin-new')), 0,
-          'a key a device holds now is not retired');
+select is((select detail - 'rev_seq' - 'timestamp_us' - 'listed' from public.audit
+            where action = 'revoke' and user_id = pg_temp.uid('owner') order by id desc limit 1),
+          jsonb_build_object('jti', (select jti from public.passes where user_id = pg_temp.uid('kim'))),
+          'the revoke''s audit row names the jti; the caller is the owner');
 
 select * from finish();
 rollback;

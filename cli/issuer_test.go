@@ -78,12 +78,6 @@ type (
 		ChallengeID string `json:"challenge_id"`
 		Code        string `json:"code"`
 	}
-	contractImport struct {
-		RevSeq      int64            `json:"rev_seq"`
-		TimestampUs uint64           `json:"timestamp_us"`
-		Revoked     map[string]int64 `json:"revoked"`
-		Passes      map[string]int64 `json:"passes"`
-	}
 	contractMember struct {
 		Email         string   `json:"email"`
 		Devices       []string `json:"devices"`
@@ -156,7 +150,6 @@ type fakeIssuer struct {
 	challenges map[string]string
 	logins     []contractPassword
 	enrolls    []contractEnroll
-	imports    []contractImport
 
 	noExpiresAt bool
 
@@ -165,18 +158,16 @@ type fakeIssuer struct {
 	passStatus int
 	duringPass func()
 	meStatus   int
-	noLive     bool
 
-	admin               bool
-	rule                *ruleAnswer
-	members             map[string]contractMember
-	memberRequests      []contractMember
-	liveOfMember        []string
-	removeStatus        int
-	removeFields        map[string]any
-	revokedByAdd        []string
-	removed             []string
-	withoutMemberRoutes bool
+	admin          bool
+	rule           *ruleAnswer
+	members        map[string]contractMember
+	memberRequests []contractMember
+	liveOfMember   []string
+	removeStatus   int
+	removeFields   map[string]any
+	revokedByAdd   []string
+	removed        []string
 }
 
 func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
@@ -199,10 +190,12 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	f.url = server.URL
-	t.Setenv(issuerEnv, server.URL)
-	t.Setenv(issuerKeyEnv, testAPIKey)
+	t.Setenv(issuerEnv, issuerLink(server.URL))
 	return f, fileStore{dir: filepath.Join(config, "device-access", "secrets")}
 }
+
+// issuerLink is the sign-in link DEVICE_ACCESS_ISSUER takes: the project URL and the test publishable key.
+func issuerLink(base string) string { return base + "#" + testAPIKey }
 
 func (f *fakeIssuer) with(do func()) {
 	f.mu.Lock()
@@ -243,10 +236,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusUnauthorized, map[string]any{"msg": "Invalid JWT"})
 		return
 	}
-	if f.withoutMemberRoutes && slices.Contains([]string{"/me", "/members", "/member-add", "/member-remove", "/device-remove"}, route) {
-		reply(w, http.StatusNotFound, map[string]any{"error": "no route " + route + "; the routes are /owner-key /pass ..."})
-		return
-	}
 	switch r.Method + " " + route {
 	case "GET /owner-key":
 		reply(w, http.StatusOK, map[string]any{"owner_key": wire.B64(f.owner.Public().(ed25519.PublicKey))})
@@ -271,8 +260,7 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.revokeStatus == http.StatusOK {
 				results = append(results, map[string]any{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""})
 			}
-			answer := map[string]any{"rev_seq": 3, "timestamp_us": int64(1795187811500246), "results": results,
-				"read_back": []map[string]any{{"gateway": "https://pkarr.pubky.app", "timestamp_us": nil}}}
+			answer := map[string]any{"rev_seq": 3, "timestamp_us": int64(1795187811500246), "results": results}
 			if f.revokeStatus == http.StatusBadGateway {
 				answer["error"] = "published but not read back: no gateway serves timestamp 1795187811500246; rev_seq 3 is stored: revoke " + body.Jti + " again to publish it\x1b]52;c;x\x07"
 			}
@@ -299,13 +287,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(f.devices, body.Name)
 		f.removed = append(f.removed, body.Name)
 		reply(w, http.StatusOK, map[string]any{"removed": body.Name})
-	case "POST /import":
-		var body contractImport
-		if decode(f.t, w, r, &body) {
-			f.imports = append(f.imports, body)
-			reply(w, http.StatusOK, map[string]any{"applied": true, "rev_seq": body.RevSeq, "timestamp_us": body.TimestampUs,
-				"revoked_stored": len(body.Revoked), "passes_stored": len(body.Passes)})
-		}
 	case "POST /devices":
 		var body contractDevice
 		if !f.adderRefused(w, route) && decode(f.t, w, r, &body) {
@@ -490,12 +471,12 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var sub, via string
+	var sub string
 	switch {
 	case body.Sub != nil:
-		sub, via = *body.Sub, "owner"
+		sub = *body.Sub
 	case f.grantAtOnce || f.insideRule(body):
-		sub, via = f.userSub(body), "rule"
+		sub = f.userSub(body)
 	case f.rule == nil:
 		reply(w, http.StatusForbidden, map[string]any{"error": fakeNoRule})
 		return
@@ -537,7 +518,7 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 		f.duringPass()
 	}
 	f.granted[token.Jti] = &grantedPass{exp: token.Exp}
-	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub, "via": via})
+	reply(w, http.StatusOK, map[string]any{"pass": blob, "jti": answerJti, "exp": token.Exp, "sub": sub})
 }
 
 func (f *fakeIssuer) insideRule(body contractPass) bool {
@@ -582,15 +563,13 @@ func (f *fakeIssuer) me(w http.ResponseWriter) {
 	if f.admin {
 		answer["all_devices"] = all
 	}
-	if !f.noLive {
-		live := []string{}
-		for _, jti := range slices.Sorted(maps.Keys(f.granted)) {
-			if pass := f.granted[jti]; !pass.revoked && pass.exp > float64(time.Now().Unix()) {
-				live = append(live, jti)
-			}
+	live := []string{}
+	for _, jti := range slices.Sorted(maps.Keys(f.granted)) {
+		if pass := f.granted[jti]; !pass.revoked && pass.exp > float64(time.Now().Unix()) {
+			live = append(live, jti)
 		}
-		answer["live"] = live
 	}
+	answer["live"] = live
 	reply(w, http.StatusOK, answer)
 }
 
@@ -646,7 +625,6 @@ func (f *fakeIssuer) member(w http.ResponseWriter, r *http.Request, route string
 		if len(f.liveOfMember) > 0 {
 			answer["rev_seq"], answer["timestamp_us"] = 4, int64(1795187811500247)
 			answer["results"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "status": 204, "detail": ""}}
-			answer["read_back"] = []map[string]any{{"gateway": "https://relay.pkarr.org", "timestamp_us": int64(1795187811500247)}}
 		}
 		status := http.StatusOK
 		if f.removeStatus != 0 {
@@ -786,7 +764,8 @@ type browserVisit struct {
 	status int
 }
 
-func useTestBrowser(t *testing.T, f *fakeIssuer, wantProvider string, visits ...browserVisit) <-chan struct{} {
+// The authorize URL asks for Google, the one provider (loginProvider).
+func useTestBrowser(t *testing.T, f *fakeIssuer, visits ...browserVisit) <-chan struct{} {
 	t.Helper()
 	port, opener := loginPort, openBrowser
 	t.Cleanup(func() { loginPort, openBrowser = port, opener })
@@ -802,7 +781,7 @@ func useTestBrowser(t *testing.T, f *fakeIssuer, wantProvider string, visits ...
 		query := u.Query()
 		redirect, err := url.Parse(query.Get("redirect_to"))
 		challenge := query.Get("code_challenge")
-		if "http://"+u.Host != f.url || u.Path != "/auth/v1/authorize" || len(query) != 4 || query.Get("provider") != wantProvider ||
+		if "http://"+u.Host != f.url || u.Path != "/auth/v1/authorize" || len(query) != 4 || query.Get("provider") != "google" ||
 			query.Get("code_challenge_method") != "s256" || !regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`).MatchString(challenge) ||
 			err != nil || redirect.Scheme != "http" || redirect.Hostname() != "127.0.0.1" || redirect.Path != "/callback" || redirect.RawQuery != "" {
 			t.Errorf("the authorize URL %q is not the one of §3.2.5", target)
@@ -830,10 +809,10 @@ func useTestBrowser(t *testing.T, f *fakeIssuer, wantProvider string, visits ...
 func TestLoginExchangesTheCodeWithThisProcesssVerifier(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.with(func() { f.code = "auth-code-1" })
-	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
-	code, _, stderr := runMain("login", "--provider", "google")
+	done := useTestBrowser(t, f, browserVisit{"code=auth-code-1", http.StatusOK})
+	code, _, stderr := runMain("login")
 	<-done
-	if code != 0 || !strings.HasSuffix(stderr, "logged in as "+testEmail+"\n") || !strings.Contains(stderr, "log in with google in the browser within 5 min; if it does not open, open "+f.url+"/auth/v1/authorize?") {
+	if code != 0 || !strings.HasSuffix(stderr, "logged in as "+testEmail+"\n") || !strings.Contains(stderr, "log in with Google in the browser within 5 min; if it does not open, open "+f.url+"/auth/v1/authorize?") {
 		t.Fatalf("login exit %d: %s", code, stderr)
 	}
 	session, err := readJSON[issuerSession](store, issuerSessionAccount)
@@ -846,8 +825,8 @@ func TestLoginExchangesTheCodeWithThisProcesssVerifier(t *testing.T) {
 			t.Errorf("calls %v", f.calls)
 		}
 	})
-	if code, _, stderr := runMain("login", "--provider", "gitlab"); code != 1 || !strings.Contains(stderr, `--provider "gitlab" is not github or google`) {
-		t.Fatalf("an unknown provider: exit %d %s", code, stderr)
+	if code, _, stderr := runMain("login", "--provider", "github"); code != 2 || !strings.Contains(stderr, usageStart) {
+		t.Fatalf("--provider is gone (Google is the one provider): exit %d %s", code, stderr)
 	}
 }
 
@@ -1145,18 +1124,17 @@ func TestTheCLITakesOnlyThePassAndTheInviteItAskedFor(t *testing.T) {
 
 func TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin(t *testing.T) {
 	f, _ := newIssuerTest(t)
-	t.Setenv(issuerKeyEnv, "")
+	t.Setenv(issuerEnv, f.url) // the project URL without its key: DEVICE_ACCESS_ISSUER takes the sign-in link only
 	for _, args := range [][]string{{"request", "jetson-1"}, {"pass", "bob", "--devices", "jetson-1"}, {"status"}} {
-		if code, _, stderr := runMain(args...); code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER is set, but DEVICE_ACCESS_ISSUER_KEY is not") {
+		if code, _, stderr := runMain(args...); code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER: "+fmt.Sprintf("%q", f.url)+" is not a sign-in link <project URL>#<publishable key>") {
 			t.Fatalf("%v exit %d: %s", args, code, stderr)
 		}
 	}
-	t.Setenv(issuerKeyEnv, testAPIKey)
-	t.Setenv(issuerEnv, "http://issuer.example.com")
+	t.Setenv(issuerEnv, issuerLink("http://issuer.example.com"))
 	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "is not the project URL") {
 		t.Fatalf("an http:// issuer off the loopback: exit %d %s", code, stderr)
 	}
-	t.Setenv(issuerEnv, f.url)
+	t.Setenv(issuerEnv, issuerLink(f.url))
 	if code, _, stderr := runMain("member", "list"); code != 1 || !strings.Contains(stderr, "not logged in to the issuer") {
 		t.Fatalf("no session: exit %d %s", code, stderr)
 	}
@@ -1219,7 +1197,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if after, _ := readJSON[revocations](store, revocationsAccount); after.RevSeq != 1 {
 		t.Fatalf("a refused revoke stored rev_seq %d", after.RevSeq)
 	}
-	for _, args := range [][]string{{"login"}, {"login", "--password"}, {"mfa", "enroll"}, {"import"}, {"request", "jetson-1"}, {"member", "list"}} {
+	for _, args := range [][]string{{"login"}, {"login", "--password"}, {"mfa", "enroll"}, {"request", "jetson-1"}, {"member", "list"}} {
 		command := args[0]
 		if command == "mfa" {
 			command = "mfa enroll"

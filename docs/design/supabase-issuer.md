@@ -18,7 +18,8 @@ Goals:
 4. Revocation by the owner (any pass) or by the user (own passes) publishes the owner record from the issuer.
 5. Every grant, refusal and revocation is in an audit table.
 6. Nothing to run: the free Supabase plan; the issuer is needed only to issue and revoke, never on the order path.
-7. An existing owner key moves in without any change on its devices: its owner-record state is imported.
+7. The issuer's owner key is fresh and signs nowhere else: there is no local state to take over (`POST /import` and
+   `device-access import` are gone); a device that joined under another owner key joins again.
 
 Non-goals:
 1. Hardware-bound user keys (Secure Enclave is P-256 only); keys live in the user's store.
@@ -37,9 +38,10 @@ the issuer and registers the node key, and `pass` makes the sender key locally a
 
 ### 3.2 Issuer mode, all explicit
 
-1. `DEVICE_ACCESS_ISSUER` = the project URL (`https://<ref>.supabase.co`). Set: every owner signing goes through the
-   issuer and the local owner key is never read. Unset: the sign-in link `login` kept (§3.11.1), else the local mode.
-2. `DEVICE_ACCESS_ISSUER_KEY` = the project's publishable key (public; sent as `apikey`). Required in issuer mode.
+1. `DEVICE_ACCESS_ISSUER` = the sign-in link `<project URL>#<publishable key>` (§3.11.1; the key is public and sent
+   as `apikey`). Set: every owner signing goes through the issuer and the local owner key is never read. Unset: the
+   sign-in link `login` kept, else the local mode. A project URL without `#<publishable key>` is an error.
+2. `DEVICE_ACCESS_ISSUER_KEY`: removed; the sign-in link carries the key.
 3. `DEVICE_ACCESS_ISSUER_TOKEN` = an access token to use instead of the stored session (tests, CI). Optional.
 4. The session from `login` is the store item `issuer-session` (access token, refresh token, expiry, user id,
    email); an expired access token is refreshed once before a call.
@@ -53,28 +55,27 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 1. `GET /owner-key` (any user) → `{"owner_key": "<b64>"}`.
 2. `POST /pass` `{"sender_key", "devices": [..], "kinds": [..], "days": n, "agent"?: name, "sub"?: name}`. `sub` only
    from an admin (the owner's `pass`; no rule applied). A user's `sub` is the rule's `sub`, or `<rule.sub>_<agent>`.
-   200 `{"pass", "jti", "exp", "sub", "via"}`, `via` being `rule` or `owner`, as the grant's audit row keeps it; 400 bad
+   200 `{"pass", "jti", "exp", "sub"}` (how it was granted, `rule` or `owner`, stays on the pass row); 400 bad
    input; 403 no rule, or outside the rule (§3.12.1); 404 unknown device; 409 the cap of §3.9, or the rule changed
    while the pass was signed.
 3. `GET /requests`: removed (404 "no route").
 4. `POST /approve`: removed (404 "no route").
 5. `POST /revoke` `{"jti"}`: the owner only (403 to a member); an already revoked jti publishes the current record
-   again. 200 `{"rev_seq", "timestamp_us", "results": [{"gateway", "status", "detail"}], "read_back"}` when at least
-   one gateway took it, else 502 with the same body (the state is stored; revoke again republishes). `results` and
-   `read_back` go to an admin only (§3.12.7).
+   again. 200 `{"rev_seq", "timestamp_us", "results": [{"gateway", "status", "detail"}]}` when at least one gateway
+   took it, else 502 with the same body (the state is stored; revoke again republishes). `results` go to an admin
+   only (§3.12.7).
 6. `POST /sign-invite` `{"invite": {..wire.Invite..}}` → `{"blob"}`; checked: `v` 3, `typ` invite, `owner_key` = the
    issuer's key, the name pattern, `exp` within 7 days.
 7. `POST /devices` `{"name", "key"}` → `{"ok": true}` (upsert); 409 when another name holds the key, a member gives a
    key the issuer held for someone else (`retired_keys`), or 64 devices are registered (§3.12.6).
-8. `POST /import` (admin) `{"rev_seq", "timestamp_us", "revoked": {"<jti>": exp}, "passes": {"<jti>": exp}}` (§3.8.5).
+8. `POST /import`: removed (404 "no route"); §3.8.5.
 9. `GET /me` (any user), `GET /members`, `POST /member-add`, `POST /member-remove` (admin), `POST /device-remove`
    (admin or a member who may add devices); `/sign-invite` and `/devices` also take a member who may add devices;
    `/pass` takes `"devices": ["*"]` (§3.11).
 
 ### 3.4 Function secrets (required; a missing one is a 500 "issuer misconfigured: <NAME> is not set")
 
-1. `OWNER_SEED`: b64url of the 32-byte owner seed (the same text as the Keychain item `owner-key`). Never logged or
-   returned.
+1. `OWNER_SEED`: b64url of a fresh 32-byte owner seed. Never logged or returned.
 2. `ISSUER_ADMINS`: comma-separated Supabase Auth user ids that are the owner.
 3. `PKARR_GATEWAYS`: comma-separated gateway URLs for the owner record.
 
@@ -83,12 +84,12 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
 1. `devices(name pk, node_key unique, added_by, updated_at)`.
 2. `rules(user_id pk → auth.users, sub unique ^[A-Za-z0-9-]{1,40}$, devices[] (names, or `{*}`), kinds[], max_days
    1..30, note, may_add_devices)`.
-3. `requests`: unused, kept with its rows until a later release drops it.
+3. `requests`: dropped by `*_issuer_cleanup.sql` (unused since v0.9.0).
 4. `passes(jti pk, user_id, sub, sender_key, hosts jsonb, kinds[], exp, issued_at, revoked_at, revoked_by, via,
    email)`, `via` being `owner` or `rule` and `email` the holder's at the grant, lowercase.
 5. `owner_record(id = 1, rev_seq, timestamp_us)`.
 6. `audit(id, at, user_id, action, detail jsonb)`.
-7. `revoke_and_next(jti, by)`: one transaction: mark the pass revoked (if not yet), `rev_seq + 1`,
+7. `revoke_and_next(p_jti, p_by)`: one transaction: mark the pass revoked (if not yet), `rev_seq + 1`,
    `timestamp_us = greatest(now in µs, previous + 1)`; return them and the revoked jtis whose `exp` is later than one
    day ago. Executable by the service role only.
 
@@ -110,23 +111,22 @@ checked by `go test ./internal/issuervectors`; the TypeScript tests compare agai
 ### 3.8 The owner record, the second factor, import and login
 
 1. Owner-record capacity: one owner record lists at most 24 unexpired revoked jtis, and nothing listed is dropped
-   before its expiry plus one day. Every revoke and `/import` stop at 16; the last 8 are member remove's (§3.12.3).
+   before its expiry plus one day. Every revoke stops at 16; the last 8 are member remove's (§3.12.3).
 2. One writer of the owner record. Before it publishes, every writer reads the newest owner record from every gateway
    and checks its signature. A verified record newer than the writer's last state: it publishes nothing and fails
-   loud, the issuer with a 409 that says to run `device-access import`, the local `revoke` saying to revoke through
-   the issuer. No gateway answers the read (a verified record or a 404): nothing is stored or published (502).
-3. Read-back. After the PUT the issuer reads the owner record back from every gateway and answers `read_back:
-   [{"gateway", "timestamp_us" | null}]`; the newest verified record served decides (CONTRACT.md "Senders" 5). Newer
-   than the new state: the issuer's own later revoke when its stored state has reached it (200), else another
+   loud, the issuer with a 409 that says another writer signed with its owner key, the local `revoke` saying to
+   revoke through the issuer. No gateway answers the read (a verified record or a 404): nothing is stored or
+   published (502).
+3. Read-back. After the PUT the issuer reads the owner record back from every gateway and keeps what each served in the
+   publish audit row (`read_back`) and the log line; the newest verified record served decides (CONTRACT.md "Senders"
+   5). Newer than the new state: the issuer's own later revoke when its stored state has reached it (200), else another
    writer's (409 as in 2). Nothing served at the new timestamp: 502 (the state is stored; revoke again republishes).
 4. The owner's routes and the second factor. `/members`, `/member-add`, `/member-remove`, `/sign-invite`, `/devices`,
-   `/device-remove`, `/import`, `/pass` with `sub`, and `/revoke` require the claim `aal` = `aal2`
+   `/device-remove`, `/pass` with `sub`, and `/revoke` require the claim `aal` = `aal2`
    once the owner has a verified factor (§3.11.6); otherwise a 403 naming `device-access mfa enroll`. A user's own
    routes take `aal1`. The CLI: `mfa enroll` (TOTP), and `login` asks for a code when the user has a verified factor.
-5. Import. `POST /import` takes the local ledger: `revoked` (the last owner record's revoked passes) and `passes` (the
-   granted passes, kept as imported passes that only an admin revokes). Every jti is 32 lowercase hex, every exp an
-   integer in (0, now + 31 days]; more than 24 listed revocations after the import is a 409 and nothing is stored.
-   `device-access import` reads the local `passes` and `revocations`, never the owner key.
+5. Import: removed with `issuer_import` (`*_issuer_cleanup.sql`). The rows earlier imports stored stay: a revoked one
+   is listed until a day after its exp, and only the owner revokes an imported pass.
 6. Login. `login --password` signs in a user the owner created with email and password (from a prompt without echo,
    or one line on stdin), then the second factor as in 4. OAuth needs the owner's OAuth app (supabase/README.md). The
    callback server answers only requests that carry a `code`; an `error` on the callback is printed with control
@@ -152,7 +152,7 @@ with no dashboard, no variable and no request before the first `exec`.
 1. **Sign-in link.** `<project URL>#<publishable key>`, both public. `login <sign-in link>` keeps it in
    `<config dir>/sign-in-link`; `openIssuer` reads `DEVICE_ACCESS_ISSUER` first, then the kept link, else the local
    mode. `link` prints the link of the issuer in use; `logout` keeps the link.
-2. **Sign-in.** `login` opens Google by default (`--provider github`, `--password`). Sign-up stays off
+2. **Sign-in.** `login` opens Google, the one provider (or `--password`). Sign-up stays off
    (`supabase/config.toml`, `enable_signup = false`): `member add` creates the user with the email confirmed, and the
    member's first Google sign-in links to it. Supabase, <https://supabase.com/docs/guides/auth/identities>, "How Auth
    links identities": "When a new user signs in with OAuth, Auth looks for an existing user with the same email
@@ -205,7 +205,7 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
    "your rule changed while the pass was being signed: run the command again"; the cap of §3.9 counts the passes not
    via `owner`.
 3. **Room in the owner record.** One record lists at most 24. Every revoke that adds a jti (the owner's revoke of one
-   pass, a narrowed rule's) and `/import` stop at 16 listed (409, nothing stored). Only member remove fills the last 8
+   pass, a narrowed rule's) stops at 16 listed (409, nothing stored). Only member remove fills the last 8
    (`issuer_revoke_member` with `p_remove`), so it always lists every live pass of a member (§3.9), unless an earlier
    member remove's passes are still listed. A member remove that finds no room deletes the rule and the devices all
    the same and answers 409 with each pass that stays valid and its exp. A revoke of a jti listed already adds
@@ -214,12 +214,12 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
 4. **Member remove in two steps.** `issuer_member_remove(p_by, p_user_id, p_email)`, under the user's grant lock,
    deletes the rule and the devices the member added, with no publication and no room needed, and answers `live`,
    `listed`, `owner_passes` and `found`. Then the function checks the board (§3.8.2), `issuer_revoke_member` revokes
-   the live passes and stores the next record, and the function publishes it (§3.8.3). 200 `{"email",
-   "rule_deleted", "devices_removed", "owner_passes", "revoked": [jti], "rev_seq"?, "timestamp_us"?, "results"?,
-   "read_back"?}`; a refusal after step 1 is a 502 or 409 with the same body and `error` (and `not_revoked` when
-   there was no room). Run again, member remove publishes whenever the member has revoked passes still listed. The
-   member is every user id of his email, including those on passes that carry it, so a member whose Auth user was
-   deleted is still found. The owner's own passes for the member's name are named, not revoked.
+   the live passes and stores the next record, and the function publishes it (§3.8.3). 200 `{"email", "rule_deleted",
+   "devices_removed", "owner_passes", "revoked": [jti], "rev_seq"?, "timestamp_us"?, "results"?}`; a refusal after step
+   1 is a 502 or 409 with the same body and `error` (and `not_revoked` when there was no room). Run again, member
+   remove publishes whenever the member has revoked passes still listed. The member is every user id of his email,
+   including those on passes that carry it, so a member whose Auth user was deleted is still found. The owner's own
+   passes for the member's name are named, not revoked.
 5. **A narrowed rule, and the CLI's check before an order.** `issuer_member_add` answers `uncovered`, the member's
    live passes not via `owner` that the new rule does not cover (a device, a kind, or more whole days than
    `max_days`); member add revokes them within the 16 every other revoke has, and when they do not fit writes the
@@ -230,8 +230,9 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
 6. **Devices.** `devices.node_key` is unique: a key another name holds is refused (409 naming that name to the owner);
    a new name when 64 are registered is refused (409) at `/sign-invite` and at `/devices`, under one advisory lock
    for every device write; any owner's registration makes the device his (`added_by` null).
-7. **Answers.** Per-gateway reads (`results`, `read_back`) go to an admin only; a bad `ISSUER_ADMINS` entry is named
-   by its place, never its text; a body whose `Content-Length` is over 192 KiB is a 413 before it is read.
+7. **Answers.** Per-gateway answers to the PUT (`results`) go to an admin only, the read-back to the audit; a bad
+   `ISSUER_ADMINS` entry is named by its place, never its text; a body whose `Content-Length` is over 192 KiB is a 413
+   before it is read.
 
 ## 4. Alternatives considered
 
@@ -250,6 +251,6 @@ unless the owner removed it.
 
 `request --days 1 --kinds info`; rule `max_days` and every pass at most 30 days, the owner's local `pass` too;
 agent names 1-23 letters, digits or `-`, and a rule's `sub` 1-40 without `_`, so `<sub>_<agent>` splits
-one way; the login port 53682; `login` defaults to Google. Public sign-up is off: the owner creates each user
-(`member add`), and Google or GitHub sign-in works for a created user whose verified email matches. `member add`
-defaults: every device, `info,exec`, 1 day, may add devices.
+one way; the login port 53682; `login` opens Google. Public sign-up is off: the owner creates each user
+(`member add`), and Google sign-in works for a created user whose verified email matches. `member add`
+defaults: every device (`--devices '*'`), `info,exec`, 1 day, may add devices.
