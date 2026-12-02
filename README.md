@@ -4,7 +4,7 @@ Run shell commands on your own computers from anywhere, yourself or through an A
 or a server of ours in between. Each computer connects out to public relays and runs a command only when it comes
 with a pass the owner signed.
 
-<!-- video: poster linking to the docs site -->
+[![A 46-second video: install, sign in, add a Raspberry, run a command](docs/howto-poster.png)](https://litvak-daniil.github.io/agent-device-access/)
 
 ## Use it
 

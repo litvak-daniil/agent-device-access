@@ -3,7 +3,7 @@
 Run shell commands on your own computers from anywhere, yourself or through an AI agent, without a VPN, an open port
 or a server of ours in between.
 
-<!-- video: howto.mp4 with poster -->
+<video controls playsinline preload="none" poster="howto-poster.png" src="howto.mp4" style="width:100%;max-width:960px"></video>
 
 ## Why
 
