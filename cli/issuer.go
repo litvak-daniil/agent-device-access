@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/wire"
@@ -66,6 +67,11 @@ func openIssuer(store Store) (*issuer, error) {
 			return nil, err
 		}
 		return newIssuer(linkBase, linkKey, "the sign-in link in "+path, false, store), nil
+	}
+	if !strings.Contains(link, "#") {
+		// The configuration up to v0.11.0: the project URL here and its key in DEVICE_ACCESS_ISSUER_KEY.
+		return nil, fmt.Errorf("%s is %q, a URL without its key: %s is now the sign-in link <project URL>#<publishable key> (the key DEVICE_ACCESS_ISSUER_KEY held goes after #), as device-access link prints it",
+			issuerEnv, link, issuerEnv)
 	}
 	base, key, err := parseSignInLink(link)
 	if err != nil {

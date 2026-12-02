@@ -1126,7 +1126,7 @@ func TestTheIssuerModeFailsLoudWithoutItsKeyAURLOrALogin(t *testing.T) {
 	f, _ := newIssuerTest(t)
 	t.Setenv(issuerEnv, f.url) // the project URL without its key: DEVICE_ACCESS_ISSUER takes the sign-in link only
 	for _, args := range [][]string{{"request", "jetson-1"}, {"pass", "bob", "--devices", "jetson-1"}, {"status"}} {
-		if code, _, stderr := runMain(args...); code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER: "+fmt.Sprintf("%q", f.url)+" is not a sign-in link <project URL>#<publishable key>") {
+		if code, _, stderr := runMain(args...); code != 1 || !strings.Contains(stderr, "DEVICE_ACCESS_ISSUER is "+fmt.Sprintf("%q", f.url)+", a URL without its key: DEVICE_ACCESS_ISSUER is now the sign-in link <project URL>#<publishable key> (the key DEVICE_ACCESS_ISSUER_KEY held goes after #), as device-access link prints it") {
 			t.Fatalf("%v exit %d: %s", args, code, stderr)
 		}
 	}

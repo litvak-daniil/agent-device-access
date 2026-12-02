@@ -15,7 +15,7 @@ const (
 	badStoreText = `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`
 	// DEVICE_ACCESS_ISSUER is a sign-in link: a bare project URL (DEVICE_ACCESS_ISSUER_KEY is gone) fails loud.
 	bareIssuerURL = "https://ref.supabase.co"
-	bareIssuerErr = `DEVICE_ACCESS_ISSUER: "https://ref.supabase.co" is not a sign-in link <project URL>#<publishable key>`
+	bareIssuerErr = `DEVICE_ACCESS_ISSUER is "https://ref.supabase.co", a URL without its key: DEVICE_ACCESS_ISSUER is now the sign-in link <project URL>#<publishable key> (the key DEVICE_ACCESS_ISSUER_KEY held goes after #), as device-access link prints it`
 )
 
 type dispatchCase struct {
