@@ -59,14 +59,14 @@ Base `${DEVICE_ACCESS_ISSUER}/functions/v1/issuer`. Headers: `apikey`, `Authoriz
    while the pass was signed.
 3. `GET /requests`: removed (404 "no route").
 4. `POST /approve`: removed (404 "no route").
-5. `POST /revoke` `{"jti"}`: an admin any pass, a user their own; an already revoked jti publishes the current record
+5. `POST /revoke` `{"jti"}`: the owner only (403 to a member); an already revoked jti publishes the current record
    again. 200 `{"rev_seq", "timestamp_us", "results": [{"gateway", "status", "detail"}], "read_back"}` when at least
    one gateway took it, else 502 with the same body (the state is stored; revoke again republishes). `results` and
    `read_back` go to an admin only (§3.12.7).
 6. `POST /sign-invite` `{"invite": {..wire.Invite..}}` → `{"blob"}`; checked: `v` 3, `typ` invite, `owner_key` = the
    issuer's key, the name pattern, `exp` within 7 days.
-7. `POST /devices` `{"name", "key"}` → `{"ok": true}` (upsert); 409 when another name holds the key or 64 devices are
-   registered (§3.12.6).
+7. `POST /devices` `{"name", "key"}` → `{"ok": true}` (upsert); 409 when another name holds the key, a member gives a
+   key the issuer held for someone else (`retired_keys`), or 64 devices are registered (§3.12.6).
 8. `POST /import` (admin) `{"rev_seq", "timestamp_us", "revoked": {"<jti>": exp}, "passes": {"<jti>": exp}}` (§3.8.5).
 9. `GET /me` (any user), `GET /members`, `POST /member-add`, `POST /member-remove` (admin), `POST /device-remove`
    (admin or a member who may add devices); `/sign-invite` and `/devices` also take a member who may add devices;
@@ -121,7 +121,7 @@ checked by `go test ./internal/issuervectors`; the TypeScript tests compare agai
    than the new state: the issuer's own later revoke when its stored state has reached it (200), else another
    writer's (409 as in 2). Nothing served at the new timestamp: 502 (the state is stored; revoke again republishes).
 4. The owner's routes and the second factor. `/members`, `/member-add`, `/member-remove`, `/sign-invite`, `/devices`,
-   `/device-remove`, `/import`, `/pass` with `sub`, and `/revoke` of another's pass require the claim `aal` = `aal2`
+   `/device-remove`, `/import`, `/pass` with `sub`, and `/revoke` require the claim `aal` = `aal2`
    once the owner has a verified factor (§3.11.6); otherwise a 403 naming `device-access mfa enroll`. A user's own
    routes take `aal1`. The CLI: `mfa enroll` (TOTP), and `login` asks for a code when the user has a verified factor.
 5. Import. `POST /import` takes the local ledger: `revoked` (the last owner record's revoked passes) and `passes` (the
@@ -229,10 +229,9 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
    carries the order.
 6. **Devices.** `devices.node_key` is unique: a key another name holds is refused (409 naming that name to the owner);
    a new name when 64 are registered is refused (409) at `/sign-invite` and at `/devices`, under one advisory lock
-   for every device write; an owner's re-pin with another key makes the device his (`added_by` null).
-7. **Answers.** A user's revoke answer carries no gateway's text (`results`, `read_back` and per-gateway reads go to
-   an admin only); a bad `ISSUER_ADMINS` entry is named by its place, never its text; a body whose `Content-Length` is
-   over 192 KiB is a 413 before it is read.
+   for every device write; any owner's registration makes the device his (`added_by` null).
+7. **Answers.** Per-gateway reads (`results`, `read_back`) go to an admin only; a bad `ISSUER_ADMINS` entry is named
+   by its place, never its text; a body whose `Content-Length` is over 192 KiB is a 413 before it is read.
 
 ## 4. Alternatives considered
 
@@ -257,4 +256,4 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
 agent names 1-23 letters, digits or `-`, and a rule's `sub` 1-40 without `_`, so `<sub>_<agent>` splits
 one way; the login port 53682; `login` defaults to Google. Public sign-up is off: the owner creates each user
 (`member add`), and Google or GitHub sign-in works for a created user whose verified email matches. `member add`
-defaults: every device, `info,exec`, 7 days, may add devices.
+defaults: every device, `info,exec`, 1 day, may add devices.

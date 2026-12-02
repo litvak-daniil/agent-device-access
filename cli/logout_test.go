@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -99,6 +100,29 @@ func TestLogoutDeletesTheKeyOfAnAgentAnOlderCLIDidNotList(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted request-key, request-key:claude from ") {
+		t.Fatalf("logout exit %d: %s", code, stderr)
+	}
+	if files := storeFiles(t, store); len(files) != 0 {
+		t.Fatalf("the store holds %v", files)
+	}
+}
+
+func TestLogoutFindsAnAgentWhosePassesAllExpired(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.devices["jetson-1"] = randomKey() })
+	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
+	requestGranted(t, f, store, 0, "jetson-1")
+	// As after its passes expired: issuer-passes no longer lists anna_claude, and default-sender names anna.
+	held, err := readJSON[map[string]issuedPass](store, issuerPassesAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps.DeleteFunc(held, func(_ string, pass issuedPass) bool { return pass.Sub == "anna_claude" })
+	if err := writeJSON(store, issuerPassesAccount, held); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted the passes of anna, anna_claude from ") {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	if files := storeFiles(t, store); len(files) != 0 {

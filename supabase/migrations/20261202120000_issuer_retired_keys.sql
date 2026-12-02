@@ -25,18 +25,29 @@ $$;
 create trigger devices_retire_key after delete or update of node_key on public.devices
 for each row execute function public.issuer_retire_key();
 
--- Keys removed before this migration, as the audit names them; added_by from the latest device_remove that says it.
-insert into public.retired_keys (node_key, added_by)
-select distinct on (key) key, added_by from (
-  select detail ->> 'key' as key, (detail ->> 'added_by')::uuid as added_by, at, true as removed
-    from public.audit where action = 'device_remove'
-  union all
-  select detail ->> 'key', null, at, false from public.audit where action = 'device'
-  union all
-  select detail ->> 'previous_key', null, at, false from public.audit where action = 'device'
-) as seen
-where key is not null and key not in (select node_key from public.devices)
-order by key, removed desc, at desc;
+-- Keys the audit names that no device holds, each with its holder at its latest event; a function, so pgTAP runs it.
+create function public.issuer_retire_audited_keys() returns void
+language sql set search_path = '' as $$
+  insert into public.retired_keys (node_key, added_by)
+  select distinct on (key) key, added_by from (
+    select detail ->> 'key' as key, (detail ->> 'added_by')::uuid as added_by, at, id
+      from public.audit where action = 'device_remove'
+    union all
+    select detail ->> 'key', null, at, id
+      from public.audit where action = 'device' and (detail ->> 'by_owner') is distinct from 'false'
+    union all
+    select detail ->> 'previous_key', (detail ->> 'previous_added_by')::uuid, at, id
+      from public.audit where action = 'device' and (detail ->> 'by_owner') is distinct from 'false'
+    union all
+    select detail ->> 'key', user_id, at, id
+      from public.audit
+     where action = 'device' and detail ->> 'by_owner' = 'false' and (detail ->> 'new') is distinct from 'false'
+  ) as seen
+  where key is not null and key not in (select node_key from public.devices)
+  order by key, at desc, id desc
+  on conflict (node_key) do nothing
+$$;
+select public.issuer_retire_audited_keys();
 
 -- As in 20261201200000_issuer_rules_only.sql, and a key retired from someone else's device is 'taken' (retired).
 create or replace function public.issuer_add_device(p_by uuid, p_name text, p_key text) returns jsonb
@@ -94,4 +105,4 @@ begin
 end
 $$;
 
-revoke execute on function public.issuer_retire_key() from public, anon, authenticated;
+revoke execute on function public.issuer_retire_key(), public.issuer_retire_audited_keys() from public, anon, authenticated;

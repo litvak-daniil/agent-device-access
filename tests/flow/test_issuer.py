@@ -15,11 +15,11 @@ Steps, in the order I8, I1 to I6, I9, I7:
   I2  A's request within his rule gets a pass whose rows hold no seed; 10 execs with it succeed.
   I3  A's request over max_days exits 1 with the 403 that names the member add that would widen his rule.
   I4  B, who has no rule, gets the 403 "you have no rule in this group".
-  I5  A cannot revoke the owner's pass: 404, nothing revoked.
-  I6  A revokes his I2 pass: the device refuses it within 360 s, and A's CLI gets a fresh pass by the rule.
+  I5  A cannot revoke the owner's pass: 403, only the owner revokes; nothing revoked.
+  I6  the owner revokes A's I2 pass: the device refuses it within 360 s, and A's CLI gets a fresh pass by the rule.
   I7  this run's audit rows hold every step and no secret.
   I8  owner commands work at aal1 until a factor is enrolled, then need aal2; an expired session refreshes once.
-  I9  `import` of the Mac's ledger, then the owner's revoke of an imported pass.
+  I9  `import` of the Mac's ledger; A's revoke of an imported pass gets 403, the owner's goes through.
 
 Run: uv run pytest -m issuer tests/flow --flow-run 1
 """
@@ -87,6 +87,8 @@ NO_RULE = (
     "you have no rule in this group, so no pass: ask the owner to add you with device-access member add <your email>"
 )
 SECOND_FACTOR = "the owner's commands need a second factor: run device-access mfa enroll, then log in again"
+OWNER_ONLY_REVOKE = "only the owner revokes; device-access logout forgets this machine's passes"  # handlers.ts
+MEMBER_REVOKE_REFUSED = f"the issuer answered 403 to POST /revoke: {OWNER_ONLY_REVOKE}"
 SESSION_ACCOUNT = "issuer-session"
 REFRESH_PATH = "/auth/v1/token?grant_type=refresh_token"
 EXPIRED_AGO_S = 3600
@@ -492,7 +494,7 @@ def test_issuer(request: pytest.FixtureRequest) -> None:
         start_device(t)
         cleanup.callback(purge_device, t)
         tunnel.start()
-        for step in (i1_add, i2_rule_grant, i3_outside_rule, i4_no_rule, i5_not_yours, i6_revoke, i9_import, i7_audit):
+        for step in (i1_add, i2_rule_grant, i3_outside_rule, i4_no_rule, i5_owner_only, i6_revoke, i9_import, i7_audit):
             step(run)
     failed = {name: c.detail for name, c in t.criteria.items() if not c.passed}
     assert not failed and len(t.criteria) == 9, f"failed {failed}; recorded {sorted(t.criteria)}"
@@ -870,7 +872,7 @@ def i4_no_rule(run: IssuerRun) -> None:
     )
 
 
-def i5_not_yours(run: IssuerRun) -> None:
+def i5_owner_only(run: IssuerRun) -> None:
     made = run.owner("pass", CI_AGENT, "--devices", DEVICE, "--kinds", "info", "--days", "1")
     revoke_line = JTI_TO_REVOKE.search(made.stderr)
     jti = revoke_line[1] if revoke_line else ""
@@ -878,8 +880,7 @@ def i5_not_yours(run: IssuerRun) -> None:
     if made.returncode == 0:
         hide_bundle(run.scrub, CI_AGENT, made.stdout)
     attempt = run.as_user(run.a, "revoke", jti)
-    not_yours = f"the issuer answered 404 to POST /revoke: {jti} is not a pass of yours"
-    refused = attempt.returncode == 1 and not_yours in attempt.stderr
+    refused = attempt.returncode == 1 and MEMBER_REVOKE_REFUSED in attempt.stderr
     rows = run.pass_rows(f"jti=eq.{jti}")
     untouched = len(rows) == 1 and rows[0]["revoked_at"] is None
     untouched = untouched and rows[0]["user_id"] == run.admin_id and rows[0]["sub"] == CI_AGENT
@@ -889,8 +890,8 @@ def i5_not_yours(run: IssuerRun) -> None:
     run.t.record(
         "I5",
         ok,
-        f"owner's pass exit {made.returncode}, jti {jti!r}; A's revoke exit {attempt.returncode}, refused 404 not "
-        f"yours: {refused}; the pass is the owner's and not revoked: {untouched}; revoke or publish rows naming it "
+        f"owner's pass exit {made.returncode}, jti {jti!r}; A's revoke exit {attempt.returncode}, refused 403 owner "
+        f"only: {refused}; the pass is the owner's and not revoked: {untouched}; revoke or publish rows naming it "
         f"{named}",
     )
 
@@ -904,10 +905,10 @@ def hide_bundle(scrub: Scrubber, user: str, bundle: str) -> None:
 def i6_revoke(run: IssuerRun) -> None:
     t, a = run.t, run.a
     jti = run.jtis["I2"]
-    revoked = run.as_user(a, "revoke", jti)
+    revoked = run.owner("revoke", jti)
     said = revoked.returncode == 0 and f"revoked {jti}; the issuer published owner record rev_seq" in revoked.stderr
     rows = run.pass_rows(f"jti=eq.{jti}")
-    marked = len(rows) == 1 and rows[0]["revoked_at"] is not None and rows[0]["revoked_by"] == a.user_id
+    marked = len(rows) == 1 and rows[0]["revoked_at"] is not None and rows[0]["revoked_by"] == run.admin_id
     old_pass = run.a_with_i2_pass()
 
     def refused_as_revoked() -> bool:
@@ -927,12 +928,13 @@ def i6_revoke(run: IssuerRun) -> None:
     fresh = [row["jti"] for row in run.pass_rows(f"user_id=eq.{a.user_id}&revoked_at=is.null")]
     run.jtis["I6"] = fresh[0] if len(fresh) == 1 else ""
     in_time = refused_s is not None and refused_s <= REVOCATION_LIMIT_S
-    read_back = read_back_gateways(run, a.user_id, jti)
+    read_back = read_back_gateways(run, run.admin_id, jti)
     ok = said and marked and in_time and still_ok and len(fresh) == 1 and read_back != []
     t.record(
         "I6",
         ok,
-        f"revoke exit {revoked.returncode}, said the published rev_seq: {said}; passes row revoked by A: {marked}; "
+        f"the owner's revoke exit {revoked.returncode}, said the published rev_seq: {said}; passes row revoked by the "
+        f"admin: {marked}; "
         f"refused 'token revoked' after {refused_s} s (limit {REVOCATION_LIMIT_S:.0f}); A's exec exit "
         f"{still.returncode}, still-ok after a fresh pass by the rule: {still_ok}; A's live passes now {len(fresh)}; "
         f"gateways that read back the published timestamp (audit) {read_back}",
@@ -968,8 +970,7 @@ def i9_import(run: IssuerRun) -> None:
     before = run.project.select("imported_passes", f"select=*&jti=eq.{jti}")
     kept = len(before) == 1 and before[0]["exp"] == exp and before[0]["revoked_at"] is None
     attempt = run.as_user(run.a, "revoke", jti)
-    not_yours = f"the issuer answered 404 to POST /revoke: {jti} is not a pass of yours"
-    refused = attempt.returncode == 1 and not_yours in attempt.stderr
+    refused = attempt.returncode == 1 and MEMBER_REVOKE_REFUSED in attempt.stderr
     revoked = run.owner("revoke", jti)
     answered = [(gateway, int(status)) for gateway, status in GATEWAY_LINE.findall(revoked.stdout)]
     after = run.project.select("imported_passes", f"select=*&jti=eq.{jti}")
@@ -981,7 +982,7 @@ def i9_import(run: IssuerRun) -> None:
         "I9",
         ok,
         f"import exit {imported.returncode}, answer {stored}; imported_passes row of {jti} with its exp, not revoked: "
-        f"{kept}; A's revoke exit {attempt.returncode}, refused 404 not yours: {refused}; the owner's revoke exit "
+        f"{kept}; A's revoke exit {attempt.returncode}, refused 403 owner only: {refused}; the owner's revoke exit "
         f"{revoked.returncode}, gateways {answered}; the row revoked by the admin: {marked}; gateways that read back "
         f"the published timestamp (audit) {read_back}",
     )
@@ -1008,12 +1009,15 @@ def i7_audit(run: IssuerRun) -> None:
     admin, a, b = run.admin_id, run.a.user_id, run.b.user_id
     jti2, jti6, ci_jti, imported_jti = run.jtis["I2"], run.jtis["I6"], run.jtis[CI_AGENT], run.jtis["I9"]
     imported = {"rev_seq": 0, "timestamp_us": 1, **IMPORT_ANSWER}
+    a_revoke_refused = ExpectedRow(
+        "refuse of A's revokes (I5, I9)", "refuse", a, {"route": "/revoke", "status": 403, "reason": OWNER_ONLY_REVOKE}
+    )
     expected = [
         ExpectedRow("grant via rule (I2)", "grant", a, {"jti": jti2, "via": "rule"}),
         ExpectedRow("grant via rule of the fresh pass (I6)", "grant", a, {"jti": jti6, "via": "rule"}),
         ExpectedRow("grant via owner (I5)", "grant", admin, {"jti": ci_jti, "via": "owner", "sub": CI_AGENT}),
-        ExpectedRow("revoke (I6)", "revoke", a, {"jti": jti2}),
-        ExpectedRow("publish (I6)", "publish", a, {"jti": jti2}),
+        ExpectedRow("revoke (I6)", "revoke", admin, {"jti": jti2, "by_owner": True}),
+        ExpectedRow("publish (I6)", "publish", admin, {"jti": jti2, "by_owner": True}),
         ExpectedRow("sign_invite (I1)", "sign_invite", admin, {"name": DEVICE}),
         ExpectedRow("device (I1)", "device", admin, {"name": DEVICE, "key": run.node_key}),
         # The audit keeps a refusal's reason cut to 200 characters (handlers.ts shortText); OUTSIDE_RULE is longer.
@@ -1024,12 +1028,7 @@ def i7_audit(run: IssuerRun) -> None:
             {"route": "/pass", "status": 403, "reason": OUTSIDE_RULE[:AUDIT_REASON_CHARS] + "..."},
         ),
         ExpectedRow("refuse without a rule (I4)", "refuse", b, {"route": "/pass", "status": 403, "reason": NO_RULE}),
-        ExpectedRow(
-            "refuse of another's pass (I5)",
-            "refuse",
-            a,
-            {"route": "/revoke", "status": 404, "reason": f"{ci_jti} is not a pass of yours"},
-        ),
+        a_revoke_refused,
         ExpectedRow(
             "refuse without a second factor (I8)",
             "refuse",
@@ -1037,22 +1036,17 @@ def i7_audit(run: IssuerRun) -> None:
             {"route": "/members", "status": 403, "reason": SECOND_FACTOR},
         ),
         ExpectedRow("import (I9)", "import", admin, imported),
-        ExpectedRow(
-            "refuse of an imported pass (I9)",
-            "refuse",
-            a,
-            {"route": "/revoke", "status": 404, "reason": f"{imported_jti} is not a pass of yours"},
-        ),
         ExpectedRow("revoke (I9)", "revoke", admin, {"jti": imported_jti, "by_owner": True}),
         ExpectedRow("publish (I9)", "publish", admin, {"jti": imported_jti, "by_owner": True}),
     ]
     missing = [row.label for row in expected if not any(row.matches(audit) for audit in rows)]
+    a_revokes_refused = sum(1 for row in rows if a_revoke_refused.matches(row))
     leaked = [(row["id"], finding) for row in rows for finding in leaks(row, run.scrub.secret_values)]
     run.t.record(
         "I7",
-        missing == [] and leaked == [],
+        missing == [] and a_revokes_refused == 2 and leaked == [],
         f"{len(rows)} audit rows of this run, actions {sorted({row['action'] for row in rows})}; missing {missing}; "
-        f"seeds, tokens or passes in rows {leaked}",
+        f"A's revokes refused (I5, I9) {a_revokes_refused} of 2; seeds, tokens or passes in rows {leaked}",
     )
 
 

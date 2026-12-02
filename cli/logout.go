@@ -110,6 +110,18 @@ func heldPasses(store Store) (held map[string]issuedPass, ours []string, listed 
 	if found {
 		names[defaultName] = true
 	}
+	agents, err := readJSON[map[string]bool](store, requestAgentsAccount)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	// issuer-passes drops a pass once it expires, so an agent's last pass is found by its name only.
+	for name := range maps.Clone(names) {
+		sub, _, _ := strings.Cut(name, "_")
+		names[sub] = true
+		for agent := range agents {
+			names[sub+"_"+agent] = true
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		id, fromIssuer, err := issuerPassOf(store, name)
 		if err != nil {

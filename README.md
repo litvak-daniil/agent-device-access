@@ -33,7 +33,7 @@ The owner sent you a sign-in link.
    device-access exec jetson-1 -- uname -a
    ```
 
-`device-access logout` signs you out and revokes this computer's passes.
+`device-access logout` signs you out and forgets this computer's passes and keys.
 
 ## Set it up
 

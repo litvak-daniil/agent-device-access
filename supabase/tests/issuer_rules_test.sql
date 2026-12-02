@@ -10,7 +10,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(60);
+select plan(62);
 
 -- ---- a clean slate in this transaction: the scenarios count every listed revoked pass of the database
 
@@ -320,6 +320,49 @@ select is(public.issuer_add_device(pg_temp.uid('lena'), 'lena-2', pg_temp.key('p
           'a re-pin retires the replaced key');
 select is(public.issuer_upsert_device(pg_temp.uid('owner'), 'old-box', pg_temp.key('old-box')) ->> 'outcome', 'stored',
           'the owner re-pins a retired key');
+
+-- ---- 14. the backfill: each key the audit names, no device holds now, with its holder at its latest event
+
+insert into public.devices (name, node_key) values ('bf-pin', pg_temp.key('bf-pin-new'));
+create function pg_temp.seen(p_by text, p_action text, p_detail jsonb, p_days_ago integer) returns void
+language sql as $$
+  insert into public.audit (user_id, action, detail, at)
+  values (pg_temp.uid(p_by), p_action, p_detail, now() - p_days_ago * interval '1 day')
+$$;
+do $$
+begin
+  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-pin', 'key', pg_temp.key('bf-pin-new'),
+    'previous_key', pg_temp.key('bf-pin-old'), 'previous_added_by', pg_temp.uid('kim'), 'by_owner', true), 5);
+  perform pg_temp.seen('kim', 'device', jsonb_build_object('name', 'bf-kim', 'key', pg_temp.key('bf-kim'),
+    'by_owner', false, 'new', true), 4);
+  perform pg_temp.seen('kim', 'device_remove', jsonb_build_object('name', 'bf-kim', 'key', pg_temp.key('bf-kim'),
+    'added_by', pg_temp.uid('kim'), 'by_owner', false), 3);
+  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-owner', 'key', pg_temp.key('bf-owner'),
+    'added_by', null, 'by_owner', true), 3);
+  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-twice', 'key', pg_temp.key('bf-twice'),
+    'added_by', pg_temp.uid('kim'), 'by_owner', true), 3);
+  perform pg_temp.seen('owner', 'device_remove', jsonb_build_object('name', 'bf-twice', 'key', pg_temp.key('bf-twice'),
+    'added_by', pg_temp.uid('lena'), 'by_owner', true), 1);
+  perform pg_temp.seen('lena', 'device', jsonb_build_object('name', 'bf-gone', 'key', pg_temp.key('bf-gone'),
+    'by_owner', false, 'new', true), 2);
+  perform pg_temp.seen('kim', 'device', jsonb_build_object('name', 'bf-taken', 'key', pg_temp.key('bf-taken'),
+    'by_owner', false, 'new', true), 3);
+  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-taken', 'key', pg_temp.key('bf-taken'),
+    'by_owner', true), 2);
+  perform pg_temp.seen('owner', 'device', jsonb_build_object('name', 'bf-same', 'key', pg_temp.key('bf-same')), 5);
+  perform pg_temp.seen('lena', 'device', jsonb_build_object('name', 'bf-same', 'key', pg_temp.key('bf-same'),
+    'by_owner', false, 'new', false), 1);
+  perform public.issuer_retire_audited_keys();
+end
+$$;
+select is((select jsonb_object_agg(rtrim(node_key, 'k'), added_by order by node_key) from public.retired_keys
+            where node_key like 'bf-%'),
+          jsonb_build_object('bf-pin-old', pg_temp.uid('kim'), 'bf-kim', pg_temp.uid('kim'), 'bf-owner', null,
+                             'bf-twice', pg_temp.uid('lena'), 'bf-gone', pg_temp.uid('lena'), 'bf-taken', null,
+                             'bf-same', null),
+          'device_remove, a replaced key, a member''s new device, the owner''s registration: the latest decides');
+select is((select count(*)::integer from public.retired_keys where node_key = pg_temp.key('bf-pin-new')), 0,
+          'a key a device holds now is not retired');
 
 select * from finish();
 rollback;
