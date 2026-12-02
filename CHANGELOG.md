@@ -10,9 +10,10 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
    read `1 day`, `10 min`.
 3. `exec`, `update` and `rollback` with a pass without `exec` stop before anything is sent: `your pass for <device>
    allows info only; ...`.
-4. The node drops an order whose pass the owner key did not sign before it takes a place in the queue, keeps an answer
-   in `answers.jsonl` for 1230 s instead of for ever, and closes a direct-port connection that does not send its
-   request in time; `GET /journal` serves the newest 1000 entries.
+4. The node drops an order whose pass the owner key did not sign before it takes a place in the queue, and gives
+   orders under another device's pass at most half of it. It keeps an answer in `answers.jsonl` for at least 1230 s,
+   not for ever, publishes refusals it does not store at most 3 at once and one per 5 s, and closes a direct-port
+   connection that does not send its request in time; `GET /journal` serves the newest 1000 entries.
 5. `docs/` holds a GitHub Pages site: a landing page and the docs.
 
 ## 0.10.0 (2026-12-02)

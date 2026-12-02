@@ -128,9 +128,10 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    [`Channel.publish`](channel/channel.go), [`Channel.reconnectLost`](channel/channel.go),
    [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go).
 6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0 and 1
-   (an order id, kind and reply key; a pass the owner key signed) before an order takes a place in the queue.
-   [`relayPool.relayLoop`](node/relays.go), [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go),
-   [`inbound.openOrder`](node/inbound.go), [`node.openToken`](node/node.go), [`dropLog.drop`](node/inbound.go).
+   (an order id, kind and reply key; a pass the owner key signed) before an order takes a place in the queue; an order
+   under a pass that does not name this device takes at most half of it. [`relayPool.relayLoop`](node/relays.go),
+   [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go), [`inbound.openOrder`](node/inbound.go),
+   [`node.openToken`](node/node.go), [`Node.self`](node/node.go), [`dropLog.drop`](node/inbound.go).
 7. **One order at a time**, once the clock's sources agree; the direct port, with its timeouts, hands its orders to the
    same function. [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
    [`node.directServer`](node/run.go), [`node.directHandler`](node/direct.go).
@@ -145,7 +146,8 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
     Every 10 minutes, once the clock's sources agree, the node drops the answers no copy of their order needs any more
     and rewrites the file; it holds the newest journal entries for `GET /journal`. [`Node.pruneLoop`](node/node.go),
     [`Node.pruneAnswers`](node/node.go), [`Store.rewriteAnswers`](node/state.go), [`node.appendJournal`](node/node.go).
-11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough.
+11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough. A refusal
+    that is not stored goes out only from a budget of 3, one more every 5 s. [`refusalBudget.take`](node/link.go),
     [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go), [`nostr.AnswerEvents`](nostr/channel.go),
     [`outbound.add`](node/outbound.go), [`outbound.flushLoop`](node/outbound.go),
     [`relayPool.publishEverywhere`](node/relays.go), [`relayPool.pauseIfAsked`](node/relays.go).
