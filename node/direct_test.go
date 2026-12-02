@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,5 +44,59 @@ func TestTheDirectPortRunsNoOrderBeforeTheClockSettles(t *testing.T) {
 	}
 	if status, answer := post(); status != http.StatusOK || answer.Decision != "accepted" || r.runsNow() != 1 {
 		t.Fatalf("once the sources agree: %d %+v, runs %d", status, answer, r.runsNow())
+	}
+}
+
+func serveDirectForTest(t *testing.T, server *http.Server) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().String()
+}
+
+func TestTheDirectPortClosesAConnectionThatSendsNoWholeRequest(t *testing.T) {
+	r := newRig(t)
+	addr := serveDirectForTest(t, directServer(directHandler(r.node, newLink(r.node))))
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("POST /orders HTTP/1.1\r\nHost: device\r\n")); err != nil { // the header never ends
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_ = conn.SetReadDeadline(started.Add(directHeaderTimeout + 5*time.Second))
+	_, err = conn.Read(make([]byte, 1))
+	if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+		t.Fatalf("the node still held the connection after %v", time.Since(started).Round(time.Second))
+	}
+	t.Logf("closed after %v: %v", time.Since(started).Round(time.Millisecond), err)
+}
+
+func TestAnOrderLongerThanTheDirectPortTimeoutsIsAnswered(t *testing.T) {
+	r := newRig(t)
+	server := directServer(directHandler(r.node, newLink(r.node)))
+	if server.WriteTimeout != 0 && server.WriteTimeout <= maxSleepS*time.Second {
+		t.Fatalf("WriteTimeout %v would cut the answer of a sleep of %d s", server.WriteTimeout, maxSleepS)
+	}
+	server.ReadTimeout, server.IdleTimeout = 200*time.Millisecond, 200*time.Millisecond // shorter than the order
+	addr := serveDirectForTest(t, server)
+	body, _ := json.Marshal(orderMessage(r.token(nil), r.order("long", map[string]any{"kind": "sleep", "args": json.RawMessage(`{"seconds":1}`)})))
+	resp, err := http.Post("http://"+addr+"/orders", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		Answer string `json:"answer"`
+	}
+	var answer wire.Answer
+	if json.NewDecoder(resp.Body).Decode(&reply) != nil || wire.Open(r.node.pub, reply.Answer, &answer) != nil || answer.Output != "slept 1s" {
+		t.Fatalf("status %d, answer %+v", resp.StatusCode, answer)
 	}
 }

@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
@@ -130,26 +133,46 @@ func (s *Store) cutTornLine(file *os.File, name string, complete int64, torn int
 	return nil
 }
 
+// IssuedAt is the order's issued_at and PassExp its pass's exp, which say when Node.pruneAnswers drops the line. A
+// line written by v0.10.0 has neither; v0.10.0 reads a line that has them, since encoding/json skips a field it does
+// not know.
 type answerRecord struct {
-	OrderID   string `json:"order_id"`
-	Answer    string `json:"answer"`
-	Reply     string `json:"reply_x25519"`
-	OrderHash string `json:"order_sha256"`
+	OrderID   string   `json:"order_id"`
+	Answer    string   `json:"answer"`
+	Reply     string   `json:"reply_x25519"`
+	OrderHash string   `json:"order_sha256"`
+	IssuedAt  *float64 `json:"issued_at"`
+	PassExp   *float64 `json:"pass_exp"`
 }
 
-func (s *Store) loadAnswers() (map[string]storedAnswer, error) {
+func (s *Store) loadAnswers(keptSince time.Duration) (map[string]storedAnswer, error) {
 	answers := map[string]storedAnswer{}
 	err := s.readLines(answersFile, func(line []byte) error {
 		var record answerRecord
 		if err := json.Unmarshal(line, &record); err != nil {
 			return err
 		}
-		answers[record.OrderID] = storedAnswer{answer: record.Answer, reply: record.Reply, orderHash: record.OrderHash}
+		answers[record.OrderID] = storedAnswer{answer: record.Answer, reply: record.Reply, orderHash: record.OrderHash, issuedAt: record.IssuedAt, passExp: record.PassExp, keptSince: keptSince}
 		return nil
 	})
 	return answers, err
 }
 
+// rewriteAnswers replaces answers.jsonl with these answers, a line each in the order of their ids.
+func (s *Store) rewriteAnswers(answers map[string]storedAnswer) error {
+	var text bytes.Buffer
+	for _, id := range slices.Sorted(maps.Keys(answers)) {
+		stored := answers[id]
+		raw, err := json.Marshal(answerRecord{OrderID: id, Answer: stored.answer, Reply: stored.reply, OrderHash: stored.orderHash, IssuedAt: stored.issuedAt, PassExp: stored.passExp})
+		if err != nil {
+			return err
+		}
+		text.Write(append(raw, '\n'))
+	}
+	return s.replaceFile(answersFile, text.Bytes())
+}
+
+// Only the newest journalKept entries are kept, read line by line: journal.jsonl keeps every entry and may be long.
 func (s *Store) loadJournal() ([]JournalEntry, error) {
 	entries := []JournalEntry{}
 	err := s.readLines(journalFile, func(line []byte) error {
@@ -157,7 +180,7 @@ func (s *Store) loadJournal() ([]JournalEntry, error) {
 		if err := json.Unmarshal(line, &entry); err != nil {
 			return err
 		}
-		entries = append(entries, entry)
+		entries = appendJournal(entries, entry)
 		return nil
 	})
 	return entries, err

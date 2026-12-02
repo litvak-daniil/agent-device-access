@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -125,6 +126,125 @@ func TestACopyOfAnOrderInFlightIsDropped(t *testing.T) {
 	}
 }
 
+func TestJunkEnvelopesDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+	stranger := newParty(t)
+	forged := r.sign(stranger.priv, map[string]any{"v": 3, "typ": "token", "sub": "x", "sender_key": wire.B64(r.sender.pub),
+		"hosts": r.hosts("box"), "kinds": []string{"echo"}, "exp": testNow + 60, "jti": testID("forged")})
+	for i := range ordersQueued + 8 {
+		junk := orderMessage("x", "y") // anyone who reads the device record can seal this to the node
+		if i%2 == 1 {
+			junk = orderMessage(forged, r.order(fmt.Sprintf("junk %d", i), nil))
+		}
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), junk))
+	}
+	legit := r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("legit", nil)))
+	link.in.deliver("wss://b", legit)
+	if len(link.work) != 1 {
+		t.Fatalf("%d orders queued, want only the one under the owner's token", len(link.work))
+	}
+	if item := <-link.work; item.route.event != legit.ID {
+		t.Fatalf("queued %+v, want the owner's order", item.route)
+	}
+}
+
+func TestPassesOfAnotherDeviceDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+	other := newParty(t)
+	otherPass := r.sign(r.owner.priv, map[string]any{"v": 3, "typ": "token", "sub": "mallory", "sender_key": wire.B64(r.sender.pub),
+		"hosts": []map[string]string{{"name": "other", "key": wire.B64(other.pub)}}, "kinds": []string{"echo"}, "exp": testNow - 86400, "jti": testID("other")})
+	for i := range ordersQueued + 8 { // a pass of another device the owner once signed, even an expired one
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(otherPass, r.order(fmt.Sprint("other ", i), nil))))
+	}
+	legit := r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("legit", nil)))
+	link.in.deliver("wss://b", legit)
+	queued, found := len(link.work), false
+	for len(link.work) > 0 {
+		found = found || (<-link.work).route.event == legit.ID
+	}
+	if !found || queued > ordersQueued/2+1 {
+		t.Fatalf("%d orders queued, the owner's among them: %v; want at most %d under the other device's pass and the owner's", queued, found, ordersQueued/2)
+	}
+}
+
+func TestRefusalsThatAreNotStoredArePublishedWithinABudget(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node)
+	done := make(chan struct{})
+	started := time.Now()
+	go func() { link.workLoop(); close(done) }()
+	expired := r.token(map[string]any{"exp": testNow - 60})
+	for i := range 200 { // copies of recorded order events need no secret
+		message := orderMessage(expired, r.order(fmt.Sprint("expired ", i), nil))
+		if i%2 == 1 { // issued two hours ago: its answer may have been dropped
+			message = orderMessage(r.token(nil), r.order(fmt.Sprint("stale ", i), map[string]any{"issued_at": testNow - 7200}))
+		}
+		link.work <- workItem{msg: message, route: route{nostr: "aa", event: fmt.Sprint(i)}}
+	}
+	link.work <- workItem{msg: orderMessage(r.token(nil), r.order("accepted", nil)), route: route{nostr: "aa", event: "accepted"}}
+	close(link.work)
+	<-done
+	budget := refusalBurst + int(time.Since(started)/refusalEvery) // each kind has its own
+	if head := link.out.pending[len(link.out.pending)-1]; len(link.out.pending) > 2*budget+1 || head.orderID != testID("accepted") {
+		t.Fatalf("%d answers to publish for 200 refusals and an accepted order; want at most %d of each kind and the accepted answer", len(link.out.pending), budget)
+	}
+}
+
+func TestStaleCopiesDoNotStarveTheRefusalOfAnExpiredPass(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node)
+	done := make(chan struct{})
+	go func() { link.workLoop(); close(done) }()
+	expired := orderMessage(r.token(map[string]any{"exp": testNow - 60}), r.order("expired", nil))
+	for i := range 30 { // a stranger's rewrapped copies of recorded orders issued two hours ago, 10 a second
+		stale := orderMessage(r.token(nil), r.order(fmt.Sprint("stale ", i), map[string]any{"issued_at": testNow - 7200}))
+		link.work <- workItem{msg: stale, route: route{nostr: "aa", event: fmt.Sprint(i)}}
+		if i == 25 { // a sender whose pass expired: the contract answers it "token expired"
+			link.work <- workItem{msg: expired, route: route{nostr: "bb", event: "expired"}}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	close(link.work)
+	<-done
+	answered := false
+	for _, pending := range link.out.pending {
+		answered = answered || pending.orderID == testID("expired")
+	}
+	if !answered {
+		t.Fatalf("%d answers to publish, none to the sender whose pass expired", len(link.out.pending))
+	}
+}
+
+func TestTheRefusalBudgetGainsOnePerInterval(t *testing.T) {
+	var budget refusalBudget
+	start := time.Unix(1_800_000_000, 0)
+	takes := func(at time.Duration, count int) int {
+		taken := 0
+		for range count {
+			if budget.take(start.Add(at)) {
+				taken++
+			}
+		}
+		return taken
+	}
+	for _, step := range []struct {
+		at          time.Duration
+		tries, want int
+	}{
+		{0, 10, refusalBurst},
+		{refusalEvery - time.Millisecond, 1, 0},
+		{refusalEvery, 2, 1},
+		{2*refusalEvery + refusalEvery/2, 2, 1},
+		{time.Hour, 10, refusalBurst},
+	} {
+		if got := takes(step.at, step.tries); got != step.want {
+			t.Fatalf("at %v: %d of %d taken, want %d", step.at, got, step.tries, step.want)
+		}
+	}
+}
+
 func TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -214,6 +334,20 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	}
 	if answer := r.handle(message); answer.Output != "hi" || r.runsNow() != 1 {
 		t.Fatalf("the direct port: %+v, runs %d", answer, r.runsNow())
+	}
+	// Once its answer is dropped, a copy is no repeat: it is refused again, not stored, and E24's limit does not hold it.
+	if err := r.node.pruneAnswers(); err != nil || len(r.heldAnswers()) != 0 {
+		t.Fatalf("prune: %v, %d answers held", err, len(r.heldAnswers()))
+	}
+	for i := 22; i < 42; i++ {
+		if _, err := publisher.Publish(ctx, rewrapped(i)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
+	if published := answers() - 2; published > refusalBurst || r.runsNow() != 1 {
+		t.Fatalf("20 rewrapped copies in 2 s after the answer was dropped: %d answer events published, runs %d; want at most %d", published, r.runsNow(), refusalBurst)
 	}
 }
 

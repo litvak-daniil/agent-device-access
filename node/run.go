@@ -52,6 +52,7 @@ func runNode() {
 	}
 	link := newLink(node)
 	link.start()
+	go node.pruneLoop()
 	go board.run()
 	log.Printf("node %s %s, key %s, nostr %s, direct port %s, gateways %v, relays %v, kinds %v", cfg.Name, Version,
 		wire.B64(node.pub), nostr.PubKeyHex(node.transport.Nostr), cfg.DirectAddr, cfg.Gateways, cfg.Relays, cfg.kindList())
@@ -84,6 +85,19 @@ func serveDirect(addr string, handler http.Handler) {
 			continue
 		}
 		outage.succeeded(time.Now())
-		log.Fatal(http.Serve(listener, handler))
+		log.Fatal(directServer(handler).Serve(listener))
 	}
+}
+
+// Each connection to the direct port is a file descriptor of a root process, and any local user can open one: a
+// request must come in whole within these. There is no WriteTimeout: POST /orders answers when its order is done, after
+// up to maxSleepS for a sleep.
+const (
+	directHeaderTimeout = 10 * time.Second
+	directReadTimeout   = 30 * time.Second // the whole request: at most maxBodyBytes from this machine
+	directIdleTimeout   = time.Minute
+)
+
+func directServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: directHeaderTimeout, ReadTimeout: directReadTimeout, IdleTimeout: directIdleTimeout}
 }
