@@ -1,69 +1,52 @@
-# The pass issuer on Supabase
+# The hub on Supabase
 
-One Supabase project holds the owner key and issues passes by the owner's rules. How a group uses it:
-[`docs/issuer.md`](../docs/issuer.md); the design:
-[`docs/design/supabase-issuer.md`](../docs/design/supabase-issuer.md).
+One Supabase project is the hub of [`CONTRACT.md`](../CONTRACT.md): Auth logs in the owner, the members and the devices,
+Postgres keeps the members, the devices and the orders with their answers, the Edge Function `hub` signs each order with
+the owner key, and Realtime rings the device's doorbell.
 
-1. [`migrations/`](migrations): the tables (row level security on, no policies) and the SQL functions the issuer
-   calls, applied in name order; each file's header says what it changes.
-   [`tests/issuer_rules_test.sql`](tests/issuer_rules_test.sql): their scenarios in pgTAP (`supabase test db`,
-   [`CONTRIBUTING.md`](../CONTRIBUTING.md)).
-2. [`config.toml`](config.toml): Auth (no public sign-up; Google, the one OAuth provider; email and password; TOTP;
-   the CLI's login redirect) and the function `issuer` with `verify_jwt = true`.
-3. [`functions/issuer/`](functions/issuer): the Edge Function. `index.ts` (the entry point, the only Deno code),
-   `handlers.ts` (the HTTP routes), `deps.ts` (Auth and PostgREST over `fetch`), `lib.ts` (the signed formats, no I/O).
-   Tests: `node --test supabase/functions/issuer/*.test.ts` (Node 26).
+1. [`migrations/`](migrations): applied in name order. `20261203000000_hub.sql` makes the `hub_*` tables with their row
+   level security, the RPCs `node_take`, `node_answer` and `order_ring`, the function's SQL helpers (service role
+   only), the Realtime publication of `hub_orders` and the daily `pg_cron` job that deletes orders older than 7 days.
+   The earlier files are v3's; they stay as they ran.
+2. [`functions/hub/`](functions/hub): `index.ts` (the entry point, the only Deno code), `handlers.ts` (the routes),
+   `deps.ts` (Auth and PostgREST over `fetch`), `lib.ts` (the signed order and invite, no I/O).
+3. [`config.toml`](config.toml): Auth (no public sign-up; Google; email and password; TOTP; the CLI's login redirect)
+   and the function `hub` with `verify_jwt = false`.
+4. Tests: `node --test supabase/functions/hub/*.test.ts` (Node 26; `testdata/vectors.json` holds an order and an
+   invite signed by a test seed), [`tests/hub_test.sql`](tests/hub_test.sql) (pgTAP, `supabase test db`) and
+   [`tests/hub_live.py`](tests/hub_live.py) (every route, RPC and the doorbell against a running local stack; its
+   docstring says how to run it).
 
 ## The owner's one-time setup
 
 From the repository root, with Supabase CLI 3.4 or later. Each `push`, `deploy` and `set` shows what it changes and
 asks first.
 
-1. Create the project at <https://supabase.com/dashboard> (the free plan is enough) and turn on a second factor for
-   the Supabase account: whoever controls the project can sign any pass. Under Project Settings, API Keys, check that
-   a publishable key and a secret key named `default` exist.
+1. Create the project at <https://supabase.com/dashboard> and turn on a second factor for the Supabase account: whoever
+   controls the project can sign any order. Under Project Settings, API Keys, check that a publishable key and a secret
+   key named `default` exist.
 2. `supabase login`, then `supabase link --project-ref <ref>` (the ref is in `https://<ref>.supabase.co`).
-3. `supabase db push --remote` creates the tables (without `--remote` the CLI pushes to a local database).
-4. The OAuth client for `device-access login`. Its redirect URI is `https://<ref>.supabase.co/auth/v1/callback`.
-   1. Google: in the Google Cloud console (<https://console.cloud.google.com>), APIs & Services, OAuth consent screen:
-      user type External, scopes `openid`, `email`, `profile`. While the app is in Testing, only the accounts under
-      Test users can sign in: list the members there or publish the app. Then Credentials, OAuth client ID, type Web
-      application, with the redirect URI above.
-   2. In the shell of step 5, export what `config.toml` reads, the secret from a prompt:
+3. `supabase db push --remote` creates the tables, the RPCs, the publication and the retention job.
+4. Auth providers. Email and password are on in `config.toml`. For Google, create an OAuth client in the Google Cloud
+   console (APIs & Services, Credentials, type Web application) with the redirect URI
+   `https://<ref>.supabase.co/auth/v1/callback`, then export what `config.toml` reads, the secret from a prompt:
+   `export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID='<client id>'; read -rs SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET && export SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET`.
+5. `supabase config push` sends the Auth settings (again after any change to `[auth]`, with step 4's variables set).
+6. `supabase functions deploy hub`.
+7. The owner: Authentication, Users, Add user, with his email, a password and Auto Confirm User; copy his user id. A
+   TOTP factor is optional (`device-access mfa enroll`); once he has one, every call of his needs a session that used
+   it.
+8. The function's secrets, from a pipe so no value is printed or kept in a file, with a fresh owner key:
+   `{ printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'HUB_OWNERS=%s\n' '<owner user id>'; } | supabase secrets set --env-file /dev/stdin --yes`
+   1. `OWNER_SEED`: b64url without padding of the 32-byte Ed25519 seed of the owner key. Never logged or returned;
+      whoever reads it can sign orders every device runs.
+   2. `HUB_OWNERS`: the owner's Auth user ids, comma-separated.
+   3. The platform gives `SUPABASE_URL` and `SUPABASE_SECRET_KEYS`, of which the function uses `default` toward Auth
+      and PostgREST.
 
-      ```sh
-      export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID='<client id>'
-      read -rs SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET && export SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET
-      ```
+   `supabase secrets list` shows names and digests only. A missing or malformed secret answers every call with 500
+   `hub misconfigured: <what>`.
 
-5. `supabase config push` pushes the Auth settings. Run it again after any change to `[auth]`, with step 4's
-   variables exported.
-6. `supabase functions deploy issuer`.
-7. Create the owner: Authentication, Users, Add user, with his email, a password and Auto Confirm User; copy his id for
-   step 8. A second factor is optional ([`docs/issuer.md`](../docs/issuer.md), "Owner, once per group" 3); if he
-   wants one, enroll it before anyone else could learn his password.
-8. Set the function's secrets from a pipe, so no value is printed or kept in a file, with a fresh owner key: the
-   issuer's owner key signs nowhere else (a record another writer signed with it stops every revoke with a 409):
-
-   ```sh
-   { printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'ISSUER_ADMINS=%s\n' '<owner user id>'; printf 'PKARR_GATEWAYS=%s\n' 'https://pkarr.pubky.app,https://relay.pkarr.org'; } | supabase secrets set --env-file /dev/stdin --yes
-   ```
-
-   `supabase secrets list` shows names and digests only. A missing secret answers every call with 500 `issuer
-   misconfigured: <NAME> is not set`.
-   1. `OWNER_SEED`: b64url without padding of the 32-byte Ed25519 owner seed. Never logged or returned; whoever reads it
-      can sign passes.
-   2. `ISSUER_ADMINS`: comma-separated Auth user ids of the owner. They may call the owner's routes, name any `sub` in
-      `/pass` and revoke any pass; with a verified second factor, only from a session that used it.
-   3. `PKARR_GATEWAYS`: comma-separated Pkarr gateway URLs, read before and after every revoke and written by it.
-   4. The runtime gives `SUPABASE_URL`, the project's API URL, and `SUPABASE_SECRET_KEYS`, its secret keys as JSON, of
-      which the function uses `default` toward PostgREST and Auth's admin API. Names starting with `SUPABASE_` are
-      reserved, so these two cannot be set by hand.
-9. The members: `device-access member add <email>` and `device-access link` ([`docs/issuer.md`](../docs/issuer.md),
-   "Owner, once per person"). `add` registers each device in the issuer; a device that joined under another owner key
-   trusts that key only, and joins again with `add`.
-
-Revocations and their room in the owner record: [`docs/issuer.md`](../docs/issuer.md), "Revoke". Every grant,
-refusal, revocation, publication, invite, device and member change is a row of the table `audit`; the function logs
-one line per call with the caller's id and `aal`, without secrets, tokens, passes or emails. How long to keep rows:
-[`docs/issuer.md`](../docs/issuer.md), "What the issuer keeps about a member" 6.
+Every order granted or refused, take, answer, ring, device added, joined or removed and member added or removed is a row
+of `hub_audit`, which the retention job keeps. The function logs one line per call with the caller's id and `aal`,
+without tokens, passwords, blobs or emails.
