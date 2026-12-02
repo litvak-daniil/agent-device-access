@@ -30,7 +30,7 @@ users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh 
    after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs:
    `add --arch amd64|armv7|armv6`):
 
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.11.0/device-access-linux-arm64
        chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
 
    `add` ends with `raspberry is ready`. On the device, `check` prints one `PASS` line per part:
@@ -137,7 +137,7 @@ raspberry." The agent follows
 ```console
 $ bin/device-access pass claude-cloud --devices raspberry --kinds info --days 1
 $ device-access info raspberry
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.10.0"}
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.11.0"}
 $ device-access exec raspberry -- df -h /
 device-access: your pass for raspberry allows info only; ask the owner for a pass with exec
 ```
@@ -218,7 +218,7 @@ device-access: raspberry refused the order: token revoked
 
 ## Status
 
-Pre-1.0, version 0.10.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
+Pre-1.0, version 0.11.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
 wire contract v3, no outside security audit. It ran on:
 
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).

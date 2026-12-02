@@ -39,7 +39,7 @@ capitals (PowerShell's `-eq` ignores the case). `OK` means the file is the one t
 or swapped download, not a release that is not your build.
 
 The release serves its files as assets, at
-`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/<file>`, and the newest release's at
+`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.11.0/<file>`, and the newest release's at
 `https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>`; GitHub answers these URLs with
 a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-<os>-<arch>` of its own release
 there and reads each `.sha256` for the one line, which checks that sha256 on the device before anything runs. To pin
@@ -47,7 +47,7 @@ your own build, give `add --sha256` of the binary you built. The two short lines
 
 ## Without a binary from the release
 
-`go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.10.0`
+`go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.11.0`
 on any machine with Go 1.27.4 (it reports its version as `dev`: the release build sets it with `-X`), or
 `go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
 point a device at a binary you serve yourself.

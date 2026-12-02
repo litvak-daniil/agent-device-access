@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.11.0 (2026-12-02)
 
 1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and
    `DEVICE_ACCESS_KNOWN_DEVICES` (use `XDG_CONFIG_HOME`) are gone.

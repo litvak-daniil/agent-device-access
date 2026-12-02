@@ -33,7 +33,7 @@ from tests.flow.vm import (
 QUICK_START = REPO / "docs" / "reference.md"
 QUICK_START_HEADING = "## Quick start: one device, two users"
 QUICK_START_URL = (
-    "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64"
+    "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.11.0/device-access-linux-arm64"
 )
 QUICK_START_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = (
