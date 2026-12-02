@@ -71,6 +71,37 @@ func (d deviceOS) asset(arch string) string {
 
 func releaseDownload(d deviceOS, arch string) string { return ReleaseURL + d.asset(arch) }
 
+// downloads is one file for --download-url or --arch; else every arch of the release, which the line picks by the
+// device's machine.
+func (d deviceOS) downloads(arch, url, sum string) []download {
+	if url != "" {
+		return []download{{url: url, sha256: sum}}
+	}
+	if arch != "" {
+		return []download{{url: releaseDownload(d, arch), sha256: sum}}
+	}
+	all := make([]download, 0, len(d.archs))
+	for _, a := range d.archs {
+		all = append(all, download{url: releaseDownload(d, a.name), machines: a.machines})
+	}
+	return all
+}
+
+// readChecksums fills each missing sha256 from the release's <file>.sha256.
+func readChecksums(downloads []download) error {
+	for i := range downloads {
+		if downloads[i].sha256 != "" {
+			continue
+		}
+		sum, err := fetchChecksum(downloads[i].url)
+		if err != nil {
+			return err
+		}
+		downloads[i].sha256 = sum
+	}
+	return nil
+}
+
 const (
 	checksumTimeout      = 30 * time.Second
 	checksumMaxRedirects = 5
@@ -82,8 +113,8 @@ var checksumTransport http.RoundTripper = http.DefaultTransport
 // sha256sum's line: hex, space, then space (text) or * (binary) and the name; shasum -a 256 on macOS writes the same.
 var checksumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
 
-// Unlike calls to a gateway, relay or issuer (CONTRACT.md E26), this GET follows https-only redirects: GitHub
-// answers a download with a 302, and only the device acts on the checksum, checking the download against it.
+// Unlike the calls to the hub, this GET follows https-only redirects: GitHub answers a download with a 302, and only
+// the device acts on the checksum, checking the download against it.
 func fetchChecksum(downloadURL string) (string, error) {
 	if !strings.HasPrefix(downloadURL, "https://") {
 		return "", errors.New("the download URL is not https, and add reads a sha256 over https only")

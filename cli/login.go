@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -13,49 +15,134 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/litvak-daniil/agent-device-access/hub"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// login is OAuth 2.0 with PKCE (RFC 7636, S256) against Supabase Auth, redirecting to the loopback (RFC 8252 §7.3).
+// The browser's login is OAuth 2.0 with PKCE (RFC 7636, S256) against the hub's Auth, redirecting to the loopback
+// (RFC 8252 §7.3).
 const (
 	loginWait         = 5 * time.Minute
 	loginCallbackPath = "/callback"
 	callbackQueue     = 8
 	maxStdinBytes     = 64 << 10
-	maxShownRunes     = 300
 )
 
-// The one OAuth provider the project turns on (supabase/config.toml [auth.external.google]).
-const loginProvider = "google"
-
 var (
-	// The project's redirect allow list names this port; tests set 0.
+	// The hub's redirect allow list names this port; tests set 0.
 	loginPort   = 53682
 	openBrowser = openInBrowser
 )
 
-func login(iss *issuer, p *prompt) error {
-	session, err := oauthSession(iss, p.out)
+// A factor id goes into a URL path only when it is a UUID.
+var authUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// The link may stand before or after the flags.
+func runLogin(e *env, args []string) error {
+	flags := flag.NewFlagSet("login", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	provider := flags.String("provider", "google", "")
+	password := flags.Bool("password", false, "")
+	email := flags.String("email", "", "")
+	link := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		link, args = args[0], args[1:]
+	}
+	if err := flags.Parse(args); err != nil || flags.NArg() > 1 || (flags.NArg() == 1 && link != "") {
+		return errUsage
+	}
+	if flags.NArg() == 1 {
+		link = flags.Arg(0)
+	}
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	if (*password && given["provider"]) || (!*password && given["email"]) {
+		return errUsage
+	}
+	if *provider != "google" && *provider != "github" {
+		return fmt.Errorf("--provider %q is not google or github", *provider)
+	}
+	if link != "" {
+		parsed, err := hub.ParseLink(link)
+		if err != nil {
+			return err
+		}
+		if os.Getenv(hubEnv) != "" && parsed != e.link {
+			return fmt.Errorf("%s names %s, which wins over the link given: unset %s to log in to %s", hubEnv, e.link.URL, hubEnv, parsed.URL)
+		}
+		if err := writeJSON(e.store, linkAccount, parsed.String()); err != nil {
+			return err
+		}
+		e.link = parsed
+	}
+	if e.link.URL == "" {
+		return errNoHub
+	}
+	c, p := hub.New(e.link), newPrompt(e.out)
+	var s hub.Session
+	var err error
+	if *password {
+		s, err = passwordSession(c, *email, p)
+	} else {
+		s, err = oauthSession(c, e.link.URL, *provider, e.out)
+	}
 	if err != nil {
 		return err
 	}
-	return keepLogin(iss, session, p)
+	s, raised, err := secondFactor(c, s, p)
+	if err != nil {
+		return err
+	}
+	if err := e.keep(s); err != nil {
+		return err
+	}
+	level := ""
+	if raised {
+		level = " with the second factor (aal2)"
+	}
+	e.out.say("logged in to %s as %s%s; device-access status shows your devices", e.link.URL, s.Email, level)
+	return nil
+}
+
+func passwordSession(c *hub.Client, email string, p *prompt) (hub.Session, error) {
+	if email == "" {
+		answer, err := p.line("email:")
+		if err != nil {
+			return hub.Session{}, err
+		}
+		email = strings.TrimSpace(answer)
+	}
+	if email == "" {
+		return hub.Session{}, errors.New("no email was given")
+	}
+	question := "password (one line of stdin):"
+	if stdinIsTerminal() {
+		question = "password (it shows as you type it: pipe it in from a password manager to keep it off the screen):"
+	}
+	password, err := p.line(question)
+	if err != nil {
+		return hub.Session{}, err
+	}
+	if password == "" {
+		return hub.Session{}, errors.New("no password was given")
+	}
+	return c.PasswordLogin(context.Background(), email, password)
 }
 
 // An error callback or a refused code does not end the login, so a page or process reaching the loopback cannot.
-func oauthSession(iss *issuer, out *output) (issuerSession, error) {
+func oauthSession(c *hub.Client, hubURL, provider string, out *output) (hub.Session, error) {
 	verifier, challenge, err := pkcePair()
 	if err != nil {
-		return issuerSession{}, err
+		return hub.Session{}, err
 	}
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", loginPort))
 	if err != nil {
-		return issuerSession{}, fmt.Errorf("cannot listen on 127.0.0.1:%d for the login's redirect (%w); the port is fixed in the project's redirect URLs: stop what holds it", loginPort, err)
+		return hub.Session{}, fmt.Errorf("cannot listen on 127.0.0.1:%d for the login's redirect (%w); the port is fixed in the hub's redirect URLs: stop what holds it", loginPort, err)
 	}
 	redirect := "http://" + listener.Addr().String() + loginCallbackPath
 	events := make(chan callbackEvent, callbackQueue)
@@ -68,13 +155,13 @@ func oauthSession(iss *issuer, out *output) (issuerSession, error) {
 		_ = server.Shutdown(ctx)
 	}()
 	query := url.Values{
-		"provider":              {loginProvider},
+		"provider":              {provider},
 		"redirect_to":           {redirect},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"s256"},
 	}
-	authorize := iss.base + "/auth/v1/authorize?" + query.Encode()
-	out.say("log in with Google in the browser within %s; if it does not open, open %s", durationText(loginWait), authorize)
+	authorize := hubURL + "/auth/v1/authorize?" + query.Encode()
+	out.say("log in with %s in the browser within %s; if it does not open, open %s", provider, durationText(loginWait), authorize)
 	if err := openBrowser(authorize); err != nil {
 		out.say("could not open a browser (%v): open the URL above yourself", err)
 	}
@@ -83,69 +170,20 @@ func oauthSession(iss *issuer, out *output) (issuerSession, error) {
 		select {
 		case event := <-events:
 			if event.code == "" {
-				out.say("the login came back with an error of Supabase Auth: %s; still waiting for a login (Ctrl-C ends it)", event.err)
+				out.say("the login came back with an error of the hub's Auth: %s; still waiting for a login (Ctrl-C ends it)", event.err)
 				continue
 			}
-			session, err := iss.authGrant("pkce", map[string]string{"auth_code": event.code, "code_verifier": verifier})
-			if err != nil {
-				out.say("a code that came back to the login was refused: %s; still waiting for a login (Ctrl-C ends it)", printable(err.Error()))
-				continue
+			var raw json.RawMessage
+			body := map[string]string{"auth_code": event.code, "code_verifier": verifier}
+			err := c.Auth(context.Background(), "", http.MethodPost, "/token?grant_type=pkce", body, &raw)
+			if err == nil {
+				return hub.DecodeSession(raw)
 			}
-			return session, nil
+			out.say("a code that came back to the login was refused: %v; still waiting for a login (Ctrl-C ends it)", err)
 		case <-deadline:
-			return issuerSession{}, fmt.Errorf("no login came back to %s within %s: run device-access login again", redirect, durationText(loginWait))
+			return hub.Session{}, fmt.Errorf("no login came back to %s within %s: run device-access login again", redirect, durationText(loginWait))
 		}
 	}
-}
-
-func loginPassword(iss *issuer, email string, p *prompt) error {
-	if email == "" {
-		answer, err := p.line("email:")
-		if err != nil {
-			return err
-		}
-		email = strings.TrimSpace(answer)
-	}
-	if email == "" {
-		return errors.New("no email was given")
-	}
-	question := "password (one line of stdin):"
-	if stdinIsTerminal() {
-		question = "password (it shows as you type it: pipe it in from a password manager to keep it off the screen):"
-	}
-	password, err := p.line(question)
-	if err != nil {
-		return err
-	}
-	if password == "" {
-		return errors.New("no password was given")
-	}
-	session, err := iss.authGrant("password", map[string]string{"email": email, "password": password})
-	if err != nil {
-		return err
-	}
-	return keepLogin(iss, session, p)
-}
-
-func keepLogin(iss *issuer, session issuerSession, p *prompt) error {
-	session, level, err := iss.secondFactor(session, p)
-	if err != nil {
-		return err
-	}
-	if err := writeJSON(iss.store, issuerSessionAccount, session); err != nil {
-		return err
-	}
-	who := session.Email
-	if who == "" {
-		who = "user " + session.UserID
-	}
-	// Only a login with a second factor names its level (aal2); aal1 is every other login's.
-	shown := ""
-	if level != aal1 {
-		shown = " (" + level + ")"
-	}
-	p.out.say("logged in as %s%s", printable(who), shown)
-	return nil
 }
 
 // pkcePair is a 43-character verifier and its S256 challenge (RFC 7636 §4.1, §4.2).
@@ -174,7 +212,7 @@ func callbackHandler(events chan<- callbackEvent) http.Handler {
 		case query.Get("code") != "":
 			event.code = query.Get("code")
 		case query.Get("error") != "" || query.Get("error_description") != "":
-			event.err = printable(query.Get("error_description") + " (" + query.Get("error") + ")")
+			event.err = query.Get("error_description") + " (" + query.Get("error") + ")"
 		default:
 			http.Error(w, "device-access: this request carries no login code", http.StatusBadRequest)
 			return
@@ -193,6 +231,127 @@ func callbackHandler(events chan<- callbackEvent) http.Handler {
 		fmt.Fprintln(w, "device-access: a login code came back; the terminal says how the login ends")
 	})
 	return mux
+}
+
+type authFactor struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	FriendlyName string `json:"friendly_name"`
+	FactorType   string `json:"factor_type"`
+}
+
+// secondFactor raises a new session to aal2 with a TOTP code when the user has a verified factor; raised says so.
+func secondFactor(c *hub.Client, s hub.Session, p *prompt) (hub.Session, bool, error) {
+	var user struct {
+		Factors []authFactor `json:"factors"`
+	}
+	if err := c.Auth(context.Background(), s.AccessToken, http.MethodGet, "/user", nil, &user); err != nil {
+		return s, false, err
+	}
+	for _, factor := range user.Factors {
+		if factor.FactorType != "totp" || factor.Status != "verified" {
+			continue
+		}
+		code, err := p.line(fmt.Sprintf("type the code your authenticator app shows for %q:", factor.FriendlyName))
+		if err != nil {
+			return s, false, err
+		}
+		raised, err := verifyTOTP(c, s.AccessToken, factor.ID, strings.TrimSpace(code))
+		if err != nil {
+			return s, false, fmt.Errorf("the second factor failed (%w); nothing was kept: run device-access login again", err)
+		}
+		return raised, true, nil
+	}
+	return s, false, nil
+}
+
+// Auth takes a verify only from the challenge's IP address, so challenge and verify go back to back.
+func verifyTOTP(c *hub.Client, token, factorID, code string) (hub.Session, error) {
+	if !authUUID.MatchString(factorID) {
+		return hub.Session{}, fmt.Errorf("the hub's Auth names the factor %q, which is not a UUID", factorID)
+	}
+	if code == "" {
+		return hub.Session{}, errors.New("no code was typed")
+	}
+	var challenge struct {
+		ID string `json:"id"`
+	}
+	path := "/factors/" + factorID
+	if err := c.Auth(context.Background(), token, http.MethodPost, path+"/challenge", map[string]string{}, &challenge); err != nil {
+		return hub.Session{}, err
+	}
+	var raw json.RawMessage
+	body := map[string]string{"challenge_id": challenge.ID, "code": code}
+	if err := c.Auth(context.Background(), token, http.MethodPost, path+"/verify", body, &raw); err != nil {
+		return hub.Session{}, err
+	}
+	return hub.DecodeSession(raw)
+}
+
+// Auth refuses a friendly_name the user's factors already have, so each enroll names its own; issuer names the
+// factor in the authenticator app, which would show the login's loopback without it.
+func runMFA(e *env, args []string) error {
+	if len(args) != 1 || args[0] != "enroll" {
+		return errUsage
+	}
+	c, s, err := e.connect()
+	if err != nil {
+		return err
+	}
+	name := "device-access " + time.Now().UTC().Format("2006-01-02 15:04:05 UTC")
+	var factor struct {
+		ID   string `json:"id"`
+		TOTP struct {
+			Secret string `json:"secret"`
+			URI    string `json:"uri"`
+		} `json:"totp"`
+	}
+	body := map[string]string{"friendly_name": name, "factor_type": "totp", "issuer": "device-access"}
+	if err := c.Auth(context.Background(), s.AccessToken, http.MethodPost, "/factors", body, &factor); err != nil {
+		return err
+	}
+	e.out.print(factor.TOTP.URI)
+	e.out.print(factor.TOTP.Secret)
+	e.out.say("the two lines above are the factor's otpauth URI and its secret, a secret like a password: add the factor %q to an authenticator app (a QR code made of the URI, or the secret typed in), then type the code the app shows", name)
+	code, err := newPrompt(e.out).line("code:")
+	if err != nil {
+		return err
+	}
+	raised, err := verifyTOTP(c, s.AccessToken, factor.ID, strings.TrimSpace(code))
+	if err != nil {
+		return fmt.Errorf("%w; the factor stays unverified: run device-access mfa enroll again", err)
+	}
+	if err := e.keep(raised); err != nil {
+		return err
+	}
+	e.out.say("the second factor %q is verified and this session used it (aal2); on another machine run device-access login again", name)
+	return nil
+}
+
+// logout ends the session on the hub, so that its refresh token stops working, and deletes it here; the hub link
+// stays.
+func runLogout(e *env, args []string) error {
+	if len(args) != 0 {
+		return errUsage
+	}
+	kept, found, err := readJSON[keptSession](e.store, sessionAccount)
+	if err != nil {
+		return err
+	}
+	if !found {
+		e.out.say("no session in %s", e.store.Where())
+		return nil
+	}
+	if kept.Hub != e.link.URL {
+		e.out.say("the session is of %s, not of the hub link here: the hub did not end it", kept.Hub)
+	} else if err := hub.New(e.link).Auth(context.Background(), kept.AccessToken, http.MethodPost, "/logout?scope=local", nil, nil); err != nil {
+		e.out.say("the hub did not end the session (%v); it stays valid there until it expires", err)
+	}
+	if err := e.store.Delete(sessionAccount); err != nil {
+		return err
+	}
+	e.out.say("deleted the session of %s from %s; device-access login logs in again", kept.Email, e.store.Where())
+	return nil
 }
 
 // golang.org/x/term is not a dependency, so nothing turns the terminal's echo off; login --password says so.
@@ -223,25 +382,6 @@ func (p *prompt) line(question string) (string, error) {
 func stdinIsTerminal() bool {
 	info, err := os.Stdin.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// printable drops control characters (escape sequences) and format characters (bidi reordering), cut at maxShownRunes.
-func printable(text string) string {
-	shown := []rune(withoutControls(text))
-	if len(shown) > maxShownRunes {
-		return string(shown[:maxShownRunes]) + "..."
-	}
-	return string(shown)
-}
-
-// withoutControls keeps the full length: the issuer bounds these texts, and cutting them would hide the reason.
-func withoutControls(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-			return -1
-		}
-		return r
-	}, text)
 }
 
 // On Windows rundll32 url.dll opens it with no shell between, so the URL's & stay; xdg-open only with a display, since

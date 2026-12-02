@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,13 +11,50 @@ import (
 	"github.com/litvak-daniil/agent-device-access/node"
 )
 
-const (
-	usageStart   = "usage: device-access <command> ..."
-	badStoreText = `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`
-	// DEVICE_ACCESS_ISSUER is a sign-in link: a bare project URL (DEVICE_ACCESS_ISSUER_KEY is gone) fails loud.
-	bareIssuerURL = "https://ref.supabase.co"
-	bareIssuerErr = `DEVICE_ACCESS_ISSUER is "https://ref.supabase.co", a URL without its key: DEVICE_ACCESS_ISSUER is now the sign-in link <project URL>#<publishable key> (the key DEVICE_ACCESS_ISSUER_KEY held goes after #), as device-access link prints it`
-)
+const usageStart = "usage: device-access <command> ..."
+
+var v4Commands = []string{
+	"login", "mfa", "logout", "status", "info", "exec", "version",
+	"add", "remove", "devices", "member", "link", "update",
+	"join", "run", "check", "uninstall", "upgrade",
+}
+
+// usageNames is the command of each line of the usage that starts with two spaces and a lowercase letter.
+func usageNames() []string {
+	var names []string
+	for _, line := range strings.Split(usage, "\n") {
+		if len(line) > 2 && strings.HasPrefix(line, "  ") && 'a' <= line[2] && line[2] <= 'z' {
+			name, _, _ := strings.Cut(line[2:], " ")
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+func TestTheUsageListsExactlyTheCommandsOfV4(t *testing.T) {
+	table := slices.Concat(slices.Collect(maps.Keys(commands)), slices.Collect(maps.Keys(deviceCommands)))
+	for what, names := range map[string][]string{"the usage": usageNames(), "the table": table} {
+		if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(v4Commands))) {
+			t.Errorf("%s names %v, want %v", what, slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(v4Commands)))
+		}
+	}
+	for _, gone := range []string{"--sender", "DEVICE_ACCESS_BUNDLE", "DEVICE_ACCESS_ISSUER", "bundle", "pass <"} {
+		if strings.Contains(usage, gone) {
+			t.Errorf("the usage still names %q", gone)
+		}
+	}
+}
+
+func TestTheDeviceCommandsOpenNoStore(t *testing.T) {
+	newFakeHub(t)
+	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
+	t.Setenv(hubEnv, "bogus")
+	if code, stdout, stderr := runMain("version"); code != 0 || stdout != node.Version+"\n" || stderr != "" {
+		t.Fatalf("version exit %d: %q %q", code, stdout, stderr)
+	}
+}
 
 type dispatchCase struct {
 	args   []string
@@ -34,107 +72,49 @@ func checkDispatch(t *testing.T, cases []dispatchCase) {
 	}
 }
 
-func TestTheDeviceCommandsOpenNoStoreAndNoIssuer(t *testing.T) {
-	newIssuerTest(t)
+func TestABadConfigurationBeatsTheUsage(t *testing.T) {
+	newFakeHub(t)
+	t.Setenv(hubEnv, "https://ref.supabase.co")
+	badLink := `device-access: DEVICE_ACCESS_HUB: "https://ref.supabase.co" is not a hub link https://<ref>.supabase.co#<publishable key>`
+	for _, args := range [][]string{{"bogus"}, {"status", "--nope"}, {"exec"}, {"login", "now"}, {"member", "a", "b"}, {"link"}} {
+		checkDispatch(t, []dispatchCase{{args, 1, badLink}})
+	}
 	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
-	t.Setenv(issuerEnv, bareIssuerURL)
-	if code, stdout, stderr := runMain("version"); code != 0 || stdout != node.Version+"\n" || stderr != "" {
-		t.Fatalf("version exit %d: %q %q", code, stdout, stderr)
-	}
-	checkDispatch(t, []dispatchCase{
-		{[]string{"check", "now"}, 2, usageStart},
-		{[]string{"uninstall", "--bogus"}, 2, usageStart},
-		{[]string{"uninstall", "--purge", "now"}, 2, usageStart},
-		{[]string{"join"}, 2, usageStart},
-		{[]string{"join", "--nope"}, 2, usageStart},
-		{[]string{"join", "eyJ2IjozfQ.c2ln"}, 2, usageStart},
-		{[]string{"join", "-", "now"}, 2, usageStart},
-		{[]string{"join", "-", "--gateways", "https://gateway.test"}, 2, usageStart},
-	})
+	checkDispatch(t, []dispatchCase{{[]string{"exec", testDevice, "--", "true"}, 1, `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`}})
 }
 
-func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
-	newIssuerTest(t)
-	checkDispatch(t, []dispatchCase{{[]string{"bogus"}, 2, usageStart}, {[]string{"use"}, 2, usageStart}})
-
-	t.Setenv(issuerEnv, bareIssuerURL)
-	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"add"}, {"login", "now"}, {"mfa"}, {"request"}, {"member", "a", "b"}}
-	for _, args := range commands {
-		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + bareIssuerErr}})
-	}
-	checkDispatch(t, []dispatchCase{{[]string{"exec"}, execFailed, "device-access: " + bareIssuerErr}})
-
-	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
-	for _, args := range commands {
-		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + badStoreText}})
-	}
+func TestUsageErrorsAndWhatACommandNeedsFirst(t *testing.T) {
+	newFakeHub(t)
+	t.Setenv(hubEnv, "")
 	checkDispatch(t, []dispatchCase{
-		{[]string{"exec", "jetson-1", "--", "true"}, execFailed, "device-access: " + badStoreText},
-		{[]string{"info", "jetson-1"}, 1, "device-access: " + badStoreText},
-	})
-}
-
-func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testing.T) {
-	newIssuerTest(t)
-	t.Setenv(issuerEnv, "")
-	checkDispatch(t, []dispatchCase{
-		{[]string{"login", "now"}, 1, `device-access: "now" is not a sign-in link <project URL>#<publishable key>`},
-		{[]string{"login", "https://ref.supabase.test#key", "now"}, 2, usageStart},
-		{[]string{"login", "--nope"}, 2, usageStart},
-		{[]string{"login", "--provider", "google"}, 2, usageStart},
-		{[]string{"login", "--email", testEmail}, 1, "device-access: --email goes with --password; the browser's login asks Google for the email"},
-		{[]string{"login"}, 1, "device-access: login works only in the issuer mode"},
-		{[]string{"login", "--password"}, 1, "device-access: login works only in the issuer mode"},
-		{[]string{"mfa"}, 2, usageStart},
-		{[]string{"mfa", "nope"}, 2, usageStart},
-		{[]string{"mfa", "enroll", "now"}, 2, usageStart},
-		{[]string{"mfa", "enroll"}, 1, "device-access: mfa enroll works only in the issuer mode"},
-		{[]string{"request"}, 2, usageStart},
-		{[]string{"request", "--kinds", "info"}, 2, usageStart},
-		{[]string{"request", "jetson-1", "now"}, 2, usageStart},
-		{[]string{"request", "jetson-1", "--nope"}, 2, usageStart},
-		{[]string{"request", "bad/name"}, 1, "device-access: request works only in the issuer mode"},
-		{[]string{"request", "jetson-1", "--days", "0"}, 1, "device-access: request works only in the issuer mode"},
-		{[]string{"import"}, 2, usageStart}, // gone: an unknown command
-		{[]string{"member", "remove", "-x"}, 2, usageStart},
-		{[]string{"member", "remove", "a", "b"}, 2, usageStart},
-	})
-}
-
-func TestExecExits255WhenDeviceAccessFails(t *testing.T) {
-	newIssuerTest(t)
-	t.Setenv(issuerEnv, "")
-	noUser := "device-access: no user: set " + bundleEnv
-	checkDispatch(t, []dispatchCase{
-		{[]string{"exec", "jetson-1", "--", "true"}, execFailed, noUser},
-		{[]string{"info", "jetson-1"}, 1, noUser},
+		{[]string{}, 2, usageStart},
+		{[]string{"bogus"}, 2, usageStart},
+		{[]string{"pass", "alice"}, 2, usageStart},
 		{[]string{"exec"}, 2, usageStart},
-		{[]string{"exec", "jetson-1"}, 2, usageStart},
+		{[]string{"exec", testDevice}, 2, usageStart},
 		{[]string{"exec", "--timeout-s", "5"}, 2, usageStart},
+		{[]string{"exec", testDevice, "--sender", "claude", "--", "true"}, 2, usageStart},
+		{[]string{"exec", testDevice, "--timeout-s", "0", "--", "true"}, 1, "--timeout-s 0 is not 1 to 600"},
+		{[]string{"info", testDevice, "now"}, 2, usageStart},
+		{[]string{"status", "--nope"}, 2, usageStart},
+		{[]string{"login", "--email", testEmail}, 2, usageStart},
+		{[]string{"login", "--password", "--provider", "github"}, 2, usageStart},
+		{[]string{"login", "a", "b"}, 2, usageStart},
+		{[]string{"login", "--provider", "gitlab"}, 1, `--provider "gitlab" is not google or github`},
+		{[]string{"login", "now"}, 1, `"now" is not a hub link`},
+		{[]string{"mfa"}, 2, usageStart},
+		{[]string{"mfa", "enroll", "now"}, 2, usageStart},
+		{[]string{"member", "remove", "-x"}, 2, usageStart},
+		{[]string{"member", "list", "now"}, 2, usageStart},
+		{[]string{"devices", "now"}, 2, usageStart},
+		{[]string{"login"}, 1, "no hub link: run device-access login <hub link>"},
+		{[]string{"status"}, 1, "no hub link: run device-access login <hub link>"},
+		{[]string{"link"}, 1, "no hub link"},
 	})
-}
-
-func usageCommands() map[string][]string {
-	named := map[string][]string{}
-	role := ""
-	for _, line := range strings.Split(usage, "\n") {
-		if line != "" && line[0] != ' ' {
-			role, _, _ = strings.Cut(line, " ")
-			continue
-		}
-		if len(line) > 2 && strings.HasPrefix(line, "  ") && 'a' <= line[2] && line[2] <= 'z' {
-			name, _, _ := strings.Cut(line[2:], " ")
-			if !slices.Contains(named[role], name) {
-				named[role] = append(named[role], name)
-			}
-		}
-	}
-	return named
 }
 
 func TestABadFlagReachesOnlyTheCLIsOwnStderr(t *testing.T) {
-	newIssuerTest(t)
-	t.Setenv(issuerEnv, "")
+	newFakeHub(t)
 	file, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
 	if err != nil {
 		t.Fatal(err)
@@ -145,45 +125,16 @@ func TestABadFlagReachesOnlyTheCLIsOwnStderr(t *testing.T) {
 		os.Stderr = previous
 		_ = file.Close()
 	})
-	for _, names := range usageCommands() {
-		for _, name := range names {
-			if name == "run" {
-				continue
-			}
-			runMain(name, "--nope")
-			if raw, _ := os.ReadFile(file.Name()); len(raw) > 0 {
-				t.Errorf("%s --nope wrote to the process's stderr: %q", name, raw)
-				_ = file.Truncate(0)
-				_, _ = file.Seek(0, 0)
-			}
+	for _, name := range v4Commands {
+		if name == "run" {
+			continue
 		}
-	}
-	if code, _, stderr := runMain("status", "--nope"); code != 2 || stderr != usage {
-		t.Fatalf("status --nope: exit %d, stderr %q", code, stderr)
-	}
-	if code, _, stderr := runMain("status", "jetson-1", "--sender", "claude"); code != 2 || stderr != usage {
-		t.Fatalf("status jetson-1 --sender claude: exit %d, stderr %q", code, stderr)
-	}
-}
-
-func sameNames(a, b []string) bool {
-	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
-}
-
-func TestUsageAndTheRouterNameTheSameCommands(t *testing.T) {
-	table := map[string][]string{}
-	for name, c := range commands {
-		table[c.role] = append(table[c.role], name)
-	}
-	named := usageCommands()
-	for role, names := range table {
-		if !sameNames(named[role], names) {
-			t.Errorf("usage names the %s commands %v, the table %v", role, named[role], names)
-		}
-	}
-	for role, names := range named {
-		if table[role] == nil {
-			t.Errorf("usage names %v under the heading %q, which is no role of the table", names, role)
+		runMain(name, "x", "--nope")
+		runMain(name, "--nope")
+		if raw, _ := os.ReadFile(file.Name()); len(raw) > 0 {
+			t.Errorf("%s --nope wrote to the process's stderr: %q", name, raw)
+			_ = file.Truncate(0)
+			_, _ = file.Seek(0, 0)
 		}
 	}
 }

@@ -1,107 +1,146 @@
 package cli
 
 import (
-	"context"
 	"crypto/ed25519"
-	"crypto/rand"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/internal/fakes"
-	"github.com/litvak-daniil/agent-device-access/pkarr"
-	"github.com/litvak-daniil/agent-device-access/records"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
-// publishEnrollment plays a device's join: its enrollment record for name, under the invite, on the gateway.
-func publishEnrollment(t *testing.T, gateway *fakes.Gateway, invite ed25519.PrivateKey, name string) {
+// addLine runs add jetson-1 against a fake hub; lines are stdout's.
+func addLine(t *testing.T, args ...string) (int, []string, string) {
 	t.Helper()
-	nodePub, _, _ := ed25519.GenerateKey(rand.Reader)
-	v, err := pkarr.BuildRecord(invite.Public().(ed25519.PublicKey), records.EnrollmentEntries(name, nodePub))
-	if err != nil {
-		t.Fatal(err)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	code, stdout, stderr := runMain(append([]string{"add", testDevice}, args...)...)
+	return code, strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"), stderr
+}
+
+func TestAddPrintsTheLineWithTheInviteAndTheSha256(t *testing.T) {
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	sum := strings.Repeat("ab", 32)
+	code, stdout, stderr := runMain("add", testDevice, "--kinds", "info", "--download-url", "https://dl.example.invalid/device-access", "--sha256", sum)
+	head := `f=$(mktemp) && curl -fsSLo "$f" 'https://dl.example.invalid/device-access' && echo "` + sum + `  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '`
+	blob, headFound := strings.CutPrefix(stdout, head)
+	blob, tailFound := strings.CutSuffix(blob, "' | sudo \"$f\" join - && rm -f \"$f\"\n")
+	if code != 0 || !headFound || !tailFound {
+		t.Fatalf("add exit %d, stdout %q, stderr %s", code, stdout, stderr)
 	}
-	packet, err := pkarr.Sign(invite, uint64(time.Now().UnixMicro()), v)
-	if err != nil {
-		t.Fatal(err)
+	invite, err := wire.OpenInvite(blob, time.Now())
+	if err != nil || invite.Name != testDevice || invite.Hub != f.url || invite.HubKey != testKey || strings.Join(invite.Kinds, ",") != "info" {
+		t.Fatalf("the line's invite %+v, %v", invite, err)
 	}
-	client := &pkarr.Client{Gateways: []string{gateway.URL()}, HTTP: pkarr.HTTPClient()}
-	if results := client.PutAll(context.Background(), invite.Public().(ed25519.PublicKey), packet); !pkarr.AnyOK(results) {
-		t.Fatalf("put: %s", pkarr.ResultsText(results))
+	var body map[string]any
+	_ = json.Unmarshal([]byte(f.body("POST /functions/v1/hub/devices/add")), &body)
+	if got, _ := json.Marshal(body); string(got) != fmt.Sprintf(`{"hub":%q,"hub_key":%q,"kinds":["info"],"name":"jetson-1"}`, f.url, testKey) {
+		t.Errorf("the body of /devices/add %s", got)
+	}
+	if !strings.Contains(stderr, "on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):") ||
+		!strings.Contains(stderr, "the line works once, until ") {
+		t.Errorf("add said %s", stderr)
 	}
 }
 
-func ownerOnBoard(gateways ...*fakes.Gateway) *owner {
-	urls := make([]string, 0, len(gateways))
-	for _, gateway := range gateways {
-		urls = append(urls, gateway.URL())
-	}
-	return &owner{board: &board{client: &pkarr.Client{Gateways: urls, HTTP: pkarr.HTTPClient()}}}
-}
-
-// Two gateways serve enrollment records under one invite for different node keys: add pins neither.
-func TestEnrollmentRefusesRecordsForDifferentDevices(t *testing.T) {
-	first, second := fakes.NewGateway(), fakes.NewGateway()
-	t.Cleanup(first.Stop)
-	t.Cleanup(second.Stop)
-	_, invite, _ := ed25519.GenerateKey(rand.Reader)
-	publishEnrollment(t, first, invite, "raced-box")
-	publishEnrollment(t, second, invite, "raced-box")
-	o := ownerOnBoard(first, second)
-	if _, err := o.enrollment("raced-box", invite.Public().(ed25519.PublicKey)); err == nil || !strings.Contains(err.Error(), "for different devices") {
-		t.Fatalf("enrollment of two different records: %v", err)
-	}
-}
-
-// A record read after the wait ended is not taken: the line may have been run after add gave up, near the invite's end.
-func TestWaitForEnrollmentTakesNoRecordAfterTheDeadline(t *testing.T) {
-	gateway := fakes.NewGateway()
-	t.Cleanup(gateway.Stop)
-	_, invite, _ := ed25519.GenerateKey(rand.Reader)
-	publishEnrollment(t, gateway, invite, "late-box")
-	_, err := ownerOnBoard(gateway).waitForEnrollment("late-box", invite.Public().(ed25519.PublicKey), time.Now().Add(-time.Second))
-	if err == nil || !strings.Contains(err.Error(), "late-box did not join in time") {
-		t.Fatalf("a record found after the deadline: %v", err)
-	}
-}
-
-func TestAddRefusesAWaitThatIsNotPositive(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	for _, wait := range []string{"0s", "-1m"} {
-		code, stdout, _ := runMain("add", "jetson-1", "--arch", "arm64", "--sha256", strings.Repeat("ab", 32), "--wait", wait)
-		if code != 2 || stdout != "" {
-			t.Errorf("add --wait %s: exit %d, printed %q", wait, code, stdout)
-		}
-	}
+func TestAddPrintsNoLineForAnInviteOfAnotherDeviceOrHub(t *testing.T) {
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	other := wire.Invite{V: wire.Version, Typ: "invite", Name: "other", OwnerKey: wire.B64(f.owner.Public().(ed25519.PublicKey)), Hub: f.url, HubKey: testKey,
+		Token: wire.B64(make([]byte, 32)), Kinds: []string{"info"}, Exp: float64(time.Now().Add(time.Hour).Unix())}
+	signed, _ := wire.Sign(f.owner, other)
 	f.with(func() {
-		if len(f.invites) != 0 {
-			t.Errorf("add signed %d invites", len(f.invites))
-		}
+		f.replies["/devices/add"] = fakeReply{200, `{"invite":"` + signed + `' ; rm -rf ~ ; '","exp":1}`}
 	})
+	sum := strings.Repeat("ab", 32)
+	code, stdout, stderr := runMain("add", testDevice, "--download-url", "https://dl.example.invalid/d", "--sha256", sum)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "the hub's invite is not one for jetson-1 on "+f.url) {
+		t.Fatalf("add exit %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	f.with(func() { f.replies["/devices/add"] = fakeReply{200, `{"invite":"` + signed + `","exp":1}`} })
+	if code, stdout, stderr := runMain("add", testDevice, "--download-url", "https://dl.example.invalid/d", "--sha256", sum); code != 1 || stdout != "" ||
+		!strings.Contains(stderr, "(it names other on "+f.url+"): no line is printed") {
+		t.Fatalf("add exit %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
 }
 
-// The invite lives as long as add waits, plus the margin for the device's clock, at most a day: a line pasted after
-// add gave up does not install a device that no add pins.
-func TestTheInviteExpiresWhenAddStopsWaiting(t *testing.T) {
+func TestAddChecksItsFlagsBeforeItCallsTheHub(t *testing.T) {
+	f := newFakeHub(t)
+	f.loggedIn(t)
 	for _, c := range []struct {
-		wait   string
-		expiry time.Duration
-	}{{"1m", 6 * time.Minute}, {"24h", 24 * time.Hour}} {
-		f, store := newIssuerTest(t)
-		f.loggedIn(t, store)
-		f.with(func() { f.joinOnSign = true })
-		fakeGitHubRelease(t)
-		before := time.Now()
-		if code, _, stderr := runMain("add", "jetson-1", "--wait", c.wait); code != 0 {
-			t.Fatalf("add --wait %s exit %d: %s", c.wait, code, stderr)
+		args []string
+		says string
+	}{
+		{[]string{"--os", "bsd"}, `--os "bsd" is not one of linux, macos, windows`},
+		{[]string{"--os", "macos", "--arch", "armv7"}, `--arch "armv7" is not one of the release's for macos: arm64, amd64`},
+		{[]string{"--sha256", strings.Repeat("ab", 32)}, "--sha256 is the sha256 of one file: give it with --arch or --download-url"},
+		{[]string{"--arch", "amd64", "--download-url", "https://dl.example.invalid/d"}, "give --arch or --download-url, not both"},
+		{[]string{"--download-url", "https://dl.example.invalid/d'x"}, "is not http(s)://"},
+		{[]string{"--arch", "amd64", "--sha256", "AB"}, "is not 64 lowercase hex characters"},
+		{[]string{"--kinds", "info,shell"}, `the unknown kind "shell"`},
+	} {
+		code, stdout, stderr := runMain(append([]string{"add", "jetson-2"}, c.args...)...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, c.says) {
+			t.Errorf("add %v: exit %d %q %s", c.args, code, stdout, stderr)
 		}
-		var invites []wire.Invite
-		f.with(func() { invites = f.invites })
-		exp := time.Unix(int64(invites[0].Exp), 0)
-		if exp.Before(before.Add(c.expiry-2*time.Second)) || exp.After(time.Now().Add(c.expiry)) {
-			t.Errorf("add --wait %s: the invite expires %s after add started, want %s", c.wait, exp.Sub(before), c.expiry)
+	}
+	if code, _, stderr := runMain("add", "bad/name"); code != 1 || !strings.Contains(stderr, `"bad/name" is not a name`) {
+		t.Errorf("add bad/name: exit %d %s", code, stderr)
+	}
+	if n := f.count("POST /functions/v1/hub/devices/add"); n != 0 {
+		t.Fatalf("%d calls of /devices/add", n)
+	}
+}
+
+func TestMemberAddPrintsTheAgentsTwoLines(t *testing.T) {
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	code, stdout, stderr := runMain("member", "add", "bot.one+ci@example.invalid", "--devices", "jetson-1,pi-2", "--kinds", "info")
+	if code != 0 || stdout != "DEVICE_ACCESS_EMAIL=bot.one+ci@example.invalid\nDEVICE_ACCESS_PASSWORD=generated-password-1\n" {
+		t.Fatalf("member add exit %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if body := f.body("POST /functions/v1/hub/members/add"); body != `{"devices":["jetson-1","pi-2"],"email":"bot.one+ci@example.invalid","kinds":["info"],"name":"bot-one-ci"}` {
+		t.Errorf("the body of /members/add %s", body)
+	}
+	useStdin(t, "a password of the owner's\n")
+	code, stdout, stderr = runMain("member", "add", "carol@example.invalid", "--devices", "*", "--name", "carol", "--password-stdin")
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "carol@example.invalid is the member carol: devices *, kinds info,exec") {
+		t.Fatalf("member add --password-stdin exit %d, stdout %q, stderr %s", code, stdout, stderr)
+	}
+	if body := f.body("POST /functions/v1/hub/members/add"); !strings.Contains(body, `"password":"a password of the owner's"`) {
+		t.Errorf("the body of /members/add %s", body)
+	}
+	if code, _, _ := runMain("member", "add", "dave@example.invalid"); code != 2 {
+		t.Errorf("member add without --devices: exit %d", code)
+	}
+}
+
+func TestTheOwnersListsAndRemovals(t *testing.T) {
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() {
+		f.me = `{"email":"` + testEmail + `","name":"owner","owner":true,"aal":"aal2","kinds":["echo","sleep","info","exec"],"devices":[]}`
+	})
+	for _, c := range []struct {
+		args           []string
+		stdout, stderr string
+		call           string
+	}{
+		{[]string{"status"}, "hub " + f.url + "\n" + testEmail + ": the owner (aal2)\n", "no device here yet", "GET /functions/v1/hub/me"},
+		{[]string{"member", "list"}, "bot  bot@example.invalid  devices *  kinds info  added 2025-12-03\n", "", "GET /functions/v1/hub/members"},
+		{[]string{"member", "remove", "bot@example.invalid"}, "", "removed bot@example.invalid", "POST /functions/v1/hub/members/remove"},
+		{[]string{"remove", testDevice}, "", "removed jetson-1: its login and its orders are deleted", "POST /functions/v1/hub/devices/remove"},
+		{[]string{"link"}, f.url + "#" + testKey + "\n", "give it to the members", ""},
+	} {
+		code, stdout, stderr := runMain(c.args...)
+		if code != 0 || stdout != c.stdout || !strings.Contains(stderr, c.stderr) || (c.call != "" && f.count(c.call+"?") != 1) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", c.args, code, stdout, stderr)
 		}
+	}
+	if body := f.body("POST /functions/v1/hub/devices/remove"); body != `{"name":"jetson-1"}` {
+		t.Errorf("the body of /devices/remove %s", body)
 	}
 }

@@ -1,5 +1,6 @@
-// Package cli is the command line of the owner, a user and the device (ARCHITECTURE.md has the paths).
-// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 when it failed (as ssh(1)).
+// Package cli is the command line of the owner, a member and the device (CONTRACT.md, "The CLI").
+// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 when the order was refused or
+// interrupted.
 package cli
 
 import (
@@ -8,95 +9,100 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
+
+	"github.com/litvak-daniil/agent-device-access/hub"
 )
 
 const execFailed = 255
 
 const usage = `usage: device-access <command> ...
 
-A member starts with: login <sign-in link>, then exec <device> -- <command>.
-The owner starts with: add <device>, then member add <email> or pass <user> --devices <device>.
+A member starts with: login <hub link>, then exec <device> -- <command>.
+The owner starts with: login <hub link>, add <device>, then member add <email> --devices <device>.
 Every command in detail: docs/reference.md, https://github.com/litvak-daniil/agent-device-access
 
-owner (on the owner's computer):
-  add <device> [--os linux|macos|windows] [--arch A | --download-url URL [--sha256 HEX]] [--kinds info,exec] [--wait 10m]
-  remove <device>                       sign no new pass for the device
-  pass <user> --devices a,b [--kinds info,exec] [--days 7]
-  revoke <pass id>
-  devices
-  member add <email> [--devices '*'|a,b] [--kinds info,exec] [--days 1] [--no-add]
-  member list
-  member remove <email>
-  link                                  print the sign-in link for the members
-user (a person or an agent):
-  use <bundle>|-                        keep a bundle as the default user; - reads it from stdin
-  status [--sender NAME]
-  info <device> [--sender NAME]
-  exec <device> [--timeout-s 60] [--sender NAME] -- <command>
-  update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m] [--sender NAME]
-  login [<sign-in link>]                sign in with Google in the browser
-  login [<sign-in link>] --password [--email E]
+everyone:
+  login [<hub link>] [--provider google|github]
+  login --password [--email E] [<hub link>]   the email, the password and a TOTP code: one line each of stdin
   mfa enroll                            add a second factor (TOTP)
-  logout                                delete this machine's passes, keys and session
-  request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
-issuer mode (without these and without a kept sign-in link: the local mode, the owner key on this machine):
-  DEVICE_ACCESS_ISSUER                  the sign-in link https://<ref>.supabase.co#<publishable key>
-  DEVICE_ACCESS_ISSUER_TOKEN            optional: an access token instead of login (CI)
+  logout
+  status                                who you are, your kinds and your devices
+  info <device> [--agent NAME]
+  exec <device> [--timeout-s 60] [--agent NAME] -- <command>
+  version
+owner:
+  add <device> [--kinds info,exec] [--os linux|macos|windows] [--arch A | --download-url URL] [--sha256 HEX]
+  remove <device>
+  devices
+  member add <email> --devices a,b|'*' [--kinds info,exec] [--name NAME] [--password-stdin]
+  member remove <email>
+  member list
+  link                                  print the hub link for the members
+  update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m]
 device (as root, or Administrator on Windows):
-  join -                                the invite on stdin, as the line add prints pipes it
-  check
-  run [--env-file PATH]                 the node itself, what the service starts
+  join - [--dir D] [--no-service] [--health-addr A]   the invite on stdin, as the line add prints pipes it
+  run [--dir D]                         the node itself, what the service starts
+  check [--dir D]
   uninstall [--purge]
   upgrade --binary PATH [--wait 2m] [--detach]
   upgrade --rollback [--wait 2m] [--detach]
-  version
+environment:
+  DEVICE_ACCESS_HUB                     the hub link; wins over the one login <hub link> kept
+  DEVICE_ACCESS_EMAIL, DEVICE_ACCESS_PASSWORD   an agent's login, used when no session of that email is kept
 `
 
-type command struct {
-	role string
-	run  func(e *env, args []string) error
+// The device's commands open no store and read no hub link.
+var deviceCommands = map[string]func(*env, []string) error{
+	"join":      runJoin,
+	"run":       runNode,
+	"check":     runCheck,
+	"uninstall": runUninstall,
+	"upgrade":   runUpgrade,
+	"version":   runVersion,
 }
 
-var commands = map[string]command{
-	"add":       {"owner", runAdd},
-	"remove":    {"owner", runRemove},
-	"pass":      {"owner", runPass},
-	"revoke":    {"owner", runRevoke},
-	"devices":   {"owner", runDevices},
-	"member":    {"owner", runMember},
-	"link":      {"owner", runLink},
-	"use":       {"user", runUse},
-	"status":    {"user", runStatus},
-	"info":      {"user", runInfo},
-	"exec":      {"user", runExec},
-	"login":     {"user", runLogin},
-	"mfa":       {"user", runMFA},
-	"logout":    {"user", runLogout},
-	"request":   {"user", runRequest},
-	"update":    {"user", runUpdate},
-	"join":      {"device", runJoin},
-	"check":     {"device", runCheck},
-	"run":       {"device", runNode},
-	"uninstall": {"device", runUninstall},
-	"upgrade":   {"device", runUpgrade},
-	"version":   {"device", runVersion},
+var commands = map[string]func(*env, []string) error{
+	"login":   runLogin,
+	"mfa":     runMFA,
+	"logout":  runLogout,
+	"status":  runStatus,
+	"info":    runInfo,
+	"exec":    runExec,
+	"add":     runAdd,
+	"remove":  runRemove,
+	"devices": runDevices,
+	"member":  runMember,
+	"link":    runLink,
+	"update":  runUpdate,
 }
 
-// A device's command gets only out: a device has no store, board or issuer configured.
+// A device's command gets only out.
 type env struct {
 	store Store
-	board *board
-	known knownDevices
-	iss   *issuer // nil in the local mode
+	link  hub.Link // URL is "" when no hub link is configured
 	out   *output
 }
 
-// Results go to stdout and explanations to stderr, so that $(device-access pass ...) is the bundle.
+// Results go to stdout and explanations to stderr, so that $(device-access link) is the link. Both drop control and
+// format characters, which a text from the hub could carry to the terminal; exec's and info's output is the device's
+// and goes to stdout as it is.
 type output struct{ stdout, stderr io.Writer }
 
-func (o *output) print(text string) { fmt.Fprintln(o.stdout, text) }
+func (o *output) print(text string) { fmt.Fprintln(o.stdout, withoutControls(text)) }
 
-func (o *output) say(format string, args ...any) { fmt.Fprintf(o.stderr, format+"\n", args...) }
+func (o *output) say(format string, args ...any) {
+	fmt.Fprintln(o.stderr, withoutControls(fmt.Sprintf(format, args...)))
+}
+
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, text)
+}
 
 // Main runs one command and returns its exit code.
 func Main(args []string, stdout, stderr io.Writer) int {
@@ -117,9 +123,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	out.say("device-access: %v", err)
-	if args[0] == "exec" {
-		return execFailed
-	}
 	return 1
 }
 
@@ -129,42 +132,24 @@ type exitCode int
 
 func (c exitCode) Error() string { return fmt.Sprintf("exit code %d", int(c)) }
 
-// Every non-device command, an unknown one too, opens its config first: a bad configuration beats the usage error.
+// Every other command, an unknown one too, opens the store and the hub link first: a bad configuration beats the
+// usage error.
 func dispatch(name string, args []string, out *output) error {
-	c, found := commands[name]
-	if found && c.role == "device" {
-		return c.run(&env{out: out}, args)
+	if run, found := deviceCommands[name]; found {
+		return run(&env{out: out}, args)
 	}
 	e, err := openEnv(out)
 	if err != nil {
 		return err
 	}
+	run, found := commands[name]
 	if !found {
 		return errUsage
 	}
-	return c.run(e, args)
+	return run(e, args)
 }
 
-func openEnv(out *output) (*env, error) {
-	store, err := openStore()
-	if err != nil {
-		return nil, err
-	}
-	b, err := openBoard()
-	if err != nil {
-		return nil, err
-	}
-	known, err := openKnownDevices()
-	if err != nil {
-		return nil, err
-	}
-	iss, err := openIssuer(store)
-	if err != nil {
-		return nil, err
-	}
-	return &env{store: store, board: b, known: known, iss: iss, out: out}, nil
-}
-
+// positional takes the first argument as the command's object and the flags after it.
 func positional(args []string, flags *flag.FlagSet) (string, []string, error) {
 	flags.SetOutput(io.Discard)
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
@@ -174,4 +159,15 @@ func positional(args []string, flags *flag.FlagSet) (string, []string, error) {
 		return "", nil, errUsage
 	}
 	return args[0], flags.Args(), nil
+}
+
+// commaList is the items of "a,b", without empty ones.
+func commaList(text string) []string {
+	var items []string
+	for _, item := range strings.Split(text, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
 }
