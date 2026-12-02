@@ -1,4 +1,4 @@
-# CodeQL analysis of the Go code, the issuer (TypeScript), the test harness (Python) and these workflows.
+# CodeQL analysis of the Go code, the hub function (TypeScript), the test harness (Python) and these workflows.
 name: codeql
 
 on:

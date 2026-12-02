@@ -59,7 +59,7 @@ jobs:
         run: go test -count=1 ./...
 
   typescript:
-    name: TypeScript (issuer function)
+    name: TypeScript (hub function)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -70,7 +70,7 @@ jobs:
         with:
           node-version: "26" # supabase/README.md: the tests run on Node 26
       - name: node --test
-        run: node --test supabase/functions/issuer/*.test.ts
+        run: node --test supabase/functions/hub/*.test.ts
 
   python:
     name: Python (test harness, transcripts)
