@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// A relay that stays down would otherwise log a line per retry, about 43,000 a day at the 2 s backoff.
+// A failure that goes on is logged when it starts, at most once a minute while it lasts, and when it ends.
 const outageLogEvery = time.Minute
 
 // One goroutine uses each outageLog.

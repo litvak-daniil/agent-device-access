@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +16,6 @@ import (
 
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/internal/filelock"
-	"github.com/litvak-daniil/agent-device-access/pkarr"
-	"github.com/litvak-daniil/agent-device-access/records"
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 // Each service_<os>.go also declares restartService, stopService, serviceInstalled, detachUpgrade and nodeLogTail.
@@ -53,13 +49,13 @@ type deviceOps struct {
 	start   func() error
 	restart func() error
 	state   func() (running bool, line string)
-	health  func() (healthReply, error)
+	health  func(addr string) (healthReply, error)
 	logTail func() string
 }
 
 var ops = deviceOps{
-	stop: stopService, start: startService, restart: restartService, state: serviceState,
-	health: func() (healthReply, error) { return readHealth(installDirect) }, logTail: nodeLogTail,
+	stop: stopService, start: func() error { return startService(installed.stateDir) }, restart: restartService,
+	state: serviceState, health: readHealth, logTail: nodeLogTail,
 }
 
 // The values of UpgradeStatus.Status.
@@ -341,8 +337,8 @@ func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
 	prev := installed.prevDir()
-	if err := r.stopAndSnapshot(prev, before.NodeVersion); err != nil {
-		return r.startAgain(node, before.NodeVersion, wait, "nothing was changed: "+err.Error())
+	if err := r.stopAndSnapshot(prev, before); err != nil {
+		return r.startAgain(node, before, wait, "nothing was changed: "+err.Error())
 	}
 	err = copyFile(candidate, installed.binary, 0o755)
 	if err == nil {
@@ -350,16 +346,16 @@ func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	}
 	if err != nil {
 		r.say("install %s as %s: %v", candidate, installed.binary, err)
-		return r.putBack(prev, node, before.NodeVersion, wait)
+		return r.putBack(prev, node, before, wait)
 	}
 	r.say("installed %s as %s and started the service %s", candidate, installed.binary, serviceName)
-	if !r.waitHealthy(node, r.status.To, before.Timestamp, wait) {
-		return r.putBack(prev, node, before.NodeVersion, wait)
+	if !r.waitHealthy(node, r.status.To, wait) {
+		return r.putBack(prev, node, before, wait)
 	}
-	return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before.NodeVersion, prev))
+	return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before, prev))
 }
 
-// The state directory stays the running node's: the snapshot's would drop the answers and revocations taken since.
+// The state directory stays the running node's: the snapshot's would drop the answers written since.
 func (r *upgradeRun) rollback(wait time.Duration) error {
 	r.settle()
 	prev, swap := installed.prevDir(), installed.swapDir()
@@ -367,8 +363,8 @@ func (r *upgradeRun) rollback(wait time.Duration) error {
 	if err != nil {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
-	if err := r.stopAndSnapshot(swap, before.NodeVersion); err != nil {
-		return r.startAgain(node, before.NodeVersion, wait, "nothing was changed: "+err.Error())
+	if err := r.stopAndSnapshot(swap, before); err != nil {
+		return r.startAgain(node, before, wait, "nothing was changed: "+err.Error())
 	}
 	_, err = restoreSnapshot(prev, installed.stateDir)
 	if err == nil {
@@ -377,13 +373,13 @@ func (r *upgradeRun) rollback(wait time.Duration) error {
 	}
 	if err != nil {
 		r.say("roll back to %s: %v", prev, err)
-	} else if r.waitHealthy(node, r.status.To, before.Timestamp, wait) {
+	} else if r.waitHealthy(node, r.status.To, wait) {
 		if err := replaceDir(swap, prev); err != nil {
-			return r.finish(UpgradeOK, fmt.Sprintf("node %s runs, but the install of node %s stays in %s, not in %s: %v", r.status.To, before.NodeVersion, swap, prev, err))
+			return r.finish(UpgradeOK, fmt.Sprintf("node %s runs, but the install of node %s stays in %s, not in %s: %v", r.status.To, before, swap, prev, err))
 		}
-		return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before.NodeVersion, prev))
+		return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; the install of node %s is kept in %s for upgrade --rollback", r.status.To, before, prev))
 	}
-	err = r.putBack(swap, node, before.NodeVersion, wait)
+	err = r.putBack(swap, node, before, wait)
 	if errors.Is(err, ErrRolledBack) {
 		_ = os.RemoveAll(swap) // the install it holds runs again, and prev still holds the older one
 	}
@@ -410,19 +406,23 @@ func (r *upgradeRun) settle() {
 	time.Sleep(upgradeSettle)
 }
 
-// Without the board nothing goes on: the health check after the restart needs it.
-func (r *upgradeRun) readRunningNode() (installedNode, records.Device, error) {
+// readRunningNode returns the running node's version. A node that is not healthy now stops the run: the check after
+// the restart could not tell a failed upgrade from a node that was failing before.
+func (r *upgradeRun) readRunningNode() (installedNode, string, error) {
 	node, err := readInstalledNode()
 	if err != nil {
-		return node, records.Device{}, err
+		return node, "", err
 	}
-	record, err := node.boardRecord()
+	if missing := node.missing(""); missing != "" {
+		return node, "", fmt.Errorf("the node is not healthy now: %s", missing)
+	}
+	health, err := ops.health(node.addr)
 	if err != nil {
-		return node, record, fmt.Errorf("the board does not serve this node's record now, and the check after the restart needs it: %w", err)
+		return node, "", err
 	}
-	r.status.From = record.NodeVersion
-	r.say("node %s runs as %s; the board serves its record of %s", record.NodeVersion, node.name, time.UnixMicro(int64(record.Timestamp)).UTC().Format(time.RFC3339))
-	return node, record, writeStatus(r.status)
+	r.status.From = health.Version
+	r.say("node %s runs as %s and is healthy", health.Version, node.name)
+	return node, health.Version, writeStatus(r.status)
 }
 
 func (r *upgradeRun) stopAndSnapshot(dir, version string) error {
@@ -451,24 +451,20 @@ func (r *upgradeRun) putBack(dir string, node installedNode, version string, wai
 }
 
 func (r *upgradeRun) startAgain(node installedNode, version string, wait time.Duration, what string) error {
-	var after uint64
-	if record, err := node.boardRecord(); err == nil {
-		after = record.Timestamp
-	}
 	if err := ops.restart(); err != nil {
 		return r.finish(UpgradeRollbackFailed, fmt.Sprintf("%s, but the service did not start: %v", what, err))
 	}
-	if !r.waitHealthy(node, version, after, wait) {
+	if !r.waitHealthy(node, version, wait) {
 		return r.finish(UpgradeRollbackFailed, fmt.Sprintf("%s, but it is not healthy within %v", what, wait))
 	}
 	return r.finish(UpgradeRolledBack, what)
 }
 
-func (r *upgradeRun) waitHealthy(node installedNode, version string, after uint64, wait time.Duration) bool {
+func (r *upgradeRun) waitHealthy(node installedNode, version string, wait time.Duration) bool {
 	r.say("waiting up to %v for node %s to be healthy", wait, version)
 	last := ""
 	for deadline := time.Now().Add(wait); ; time.Sleep(upgradeProbeEvery) {
-		missing := node.missing(version, after)
+		missing := node.missing(version)
 		if missing == "" {
 			r.say("node %s is healthy; watching it for %v", version, upgradeStable)
 			if missing = node.stayedUp(); missing == "" {
@@ -488,56 +484,40 @@ func (r *upgradeRun) waitHealthy(node installedNode, version string, after uint6
 }
 
 type installedNode struct {
-	name     string
-	key      ed25519.PublicKey
-	gateways []string
+	name    string
+	nodeKey string
+	addr    string // the health address
 }
 
 func readInstalledNode() (installedNode, error) {
-	env, err := readEnvFile(installed.envFile)
+	cfg, err := loadConfig(installed.stateDir)
 	if err != nil {
 		return installedNode{}, err
 	}
-	priv, err := readNodeKey(filepath.Join(installed.stateDir, nodeKeyFile))
+	priv, err := readNodeKey(installed.stateDir)
 	if err != nil {
 		return installedNode{}, err
 	}
-	return installedNode{name: env["NODE_NAME"], key: priv.Public().(ed25519.PublicKey), gateways: wire.CommaList(env["PKARR_GATEWAYS"])}, nil
+	return installedNode{name: cfg.Name, nodeKey: publicKeyText(priv), addr: cfg.HealthAddr}, nil
 }
 
-func (n installedNode) boardRecord() (records.Device, error) {
-	client := &pkarr.Client{Gateways: n.gateways, HTTP: pkarr.HTTPClient()}
-	packet, results := client.GetNewest(context.Background(), n.key)
-	if packet == nil {
-		return records.Device{}, fmt.Errorf("no gateway serves it (%s)", pkarr.ResultsText(results))
-	}
-	return records.ParseDevice(n.key, *packet)
-}
-
-// missing is "" when the node is healthy as check sees it, else what is missing.
-func (n installedNode) missing(version string, after uint64) string {
+// missing is "" when the node is healthy as check sees it and runs version (any, when ""), else what is missing.
+func (n installedNode) missing(version string) string {
 	if running, line := ops.state(); !running {
 		return line
 	}
-	health, err := ops.health()
+	health, err := ops.health(n.addr)
 	if err != nil {
-		return fmt.Sprintf("the direct port %s: %v", installDirect, err)
+		return fmt.Sprintf("/health on %s: %v", n.addr, err)
 	}
-	if health.Name != n.name || health.NodeKey != wire.B64(n.key) {
-		return fmt.Sprintf("the direct port %s answers as %s with node key %s", installDirect, health.Name, health.NodeKey)
+	if health.Name != n.name || health.NodeKey != n.nodeKey {
+		return fmt.Sprintf("/health on %s answers as %s with node key %s", n.addr, health.Name, health.NodeKey)
 	}
-	if !health.LinkUp {
-		return "no relay holds the node's subscription yet"
+	if !health.HubUp {
+		return "the node's channel to the hub is not joined"
 	}
-	record, err := n.boardRecord()
-	if err != nil {
-		return "the device record on the board: " + err.Error()
-	}
-	if record.Timestamp <= after {
-		return fmt.Sprintf("the board serves the record node %s published before the restart", record.NodeVersion)
-	}
-	if version != "" && record.NodeVersion != version {
-		return fmt.Sprintf("the board serves a record of node %s, not of %s", record.NodeVersion, version)
+	if version != "" && health.Version != version {
+		return fmt.Sprintf("node %s answers, not %s", health.Version, version)
 	}
 	return ""
 }
@@ -547,8 +527,8 @@ func (n installedNode) stayedUp() string {
 		if running, line := ops.state(); !running {
 			return "it stopped within " + upgradeStable.String() + ": " + line
 		}
-		if health, err := ops.health(); err != nil || health.NodeKey != wire.B64(n.key) {
-			return fmt.Sprintf("the direct port %s stopped answering within %v", installDirect, upgradeStable)
+		if health, err := ops.health(n.addr); err != nil || health.NodeKey != n.nodeKey {
+			return fmt.Sprintf("/health on %s stopped answering within %v", n.addr, upgradeStable)
 		}
 	}
 	return ""
@@ -562,7 +542,7 @@ func findInstall() error {
 	if !exists(installed.binary) {
 		missing = append(missing, installed.binary)
 	}
-	for _, path := range []string{installed.envFile, filepath.Join(installed.stateDir, nodeKeyFile)} {
+	for _, path := range []string{filepath.Join(installed.stateDir, configFile), filepath.Join(installed.stateDir, nodeKeyFile)} {
 		if !exists(path) {
 			missing = append(missing, path)
 		}

@@ -2,41 +2,32 @@ package node
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/litvak-daniil/agent-device-access/clock"
+	"github.com/litvak-daniil/agent-device-access/hub"
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
-	"github.com/litvak-daniil/agent-device-access/keys"
-	"github.com/litvak-daniil/agent-device-access/pkarr"
-	"github.com/litvak-daniil/agent-device-access/records"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 // Per OS: paths_<os>.go says where an install goes, service_<os>.go drives the service manager.
 
-const (
-	installDirect            = "127.0.0.1:7701"
-	installOwnerRecordEveryS = 300
-	installReannounceEveryS  = 3600
-)
-
-var joinWaitLimit = 15 * time.Second
+// joinWaitLimit is a variable so that a test does not wait it out.
+var joinWaitLimit = 20 * time.Second
 
 type installPaths struct {
 	binary          string
-	configDir       string
-	envFile         string
-	stateDir        string // NODE_STATE_DIR
+	stateDir        string
 	removed, purged []string
 	// owned is what an upgrade snapshots and a restore puts back.
 	owned []string
@@ -52,124 +43,91 @@ func upgradeDirs(stateDir string) []string {
 	return []string{p.prevDir(), p.swapDir(), p.upgradeDir()}
 }
 
-// node.env holds no secret: the invite seed is used up at join.
-func envText(invite wire.Invite) string {
-	lines := []string{
-		"NODE_NAME=" + invite.Name,
-		"OWNER_KEY=" + invite.OwnerKey,
-		"PKARR_GATEWAYS=" + strings.Join(invite.Gateways, ","),
-		"NOSTR_RELAYS=" + strings.Join(invite.Relays, ","),
-		"NODE_STATE_DIR=" + installed.stateDir,
-		"DIRECT_ADDR=" + installDirect,
-		"ALLOWED_KINDS=" + strings.Join(invite.Kinds, ","),
-		fmt.Sprintf("OWNER_RECORD_EVERY_S=%d", installOwnerRecordEveryS),
-		fmt.Sprintf("REANNOUNCE_EVERY_S=%d", installReannounceEveryS),
-	}
-	return strings.Join(lines, "\n") + "\n"
+type JoinOptions struct {
+	Dir        string
+	NoService  bool
+	HealthAddr string
 }
 
-// Join installs or re-installs the node with the invite on stdin; the enrollment record goes first, so nothing installs
-// without the gateways.
-func Join(stdin io.Reader) error {
+// serviceDir is a state directory the unit, the plist and the service's command line take without quoting.
+var serviceDir = regexp.MustCompile(`^[A-Za-z0-9/._:\\-]+$`)
+
+// Join installs the node with the invite on stdin; print shows one line.
+func Join(stdin io.Reader, print func(string), opts JoinOptions) error {
 	if err := requireAdmin(); err != nil {
 		return err
+	}
+	if !opts.NoService {
+		if err := requireServiceManager(); err != nil {
+			return err
+		}
 	}
 	text, err := inviteText(stdin)
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
-	invite, clk, board, err := readInvite(ctx, text)
+	return join(context.Background(), text, print, opts)
+}
+
+// join writes nothing but the node key before the hub took the join.
+func join(ctx context.Context, text string, print func(string), opts JoinOptions) error {
+	invite, err := wire.OpenInvite(text, time.Now())
 	if err != nil {
 		return err
 	}
-	enrolled, err := enrollAndConfigure(ctx, installed, invite, clk, board, replaceBinary)
+	if err := checkHealthAddr(opts.HealthAddr); err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(opts.Dir)
 	if err != nil {
 		return err
 	}
-	if err := startService(); err != nil {
+	if !opts.NoService && !serviceDir.MatchString(dir) {
+		return fmt.Errorf("the directory %q has a character the service definition cannot hold: use letters, digits and / . _ : - \\", dir)
+	}
+	if err := privateDir(dir); err != nil {
 		return err
 	}
-	health, err := waitForHealth(installDirect, invite.Name)
+	priv, err := loadOrCreateKey(dir)
+	if err != nil {
+		return fmt.Errorf("the node key: %w", err)
+	}
+	nodeKey := publicKeyText(priv)
+	device, err := joinHub(ctx, invite, nodeKey)
 	if err != nil {
 		return err
 	}
-	nodeKey, err := joinedNodeKey(installed.stateDir, health)
-	if err != nil {
+	cfg := Config{Name: invite.Name, OwnerKey: invite.OwnerKey, Hub: invite.Hub, HubKey: invite.HubKey, Kinds: invite.Kinds,
+		HealthAddr: opts.HealthAddr}
+	if err := writeJSONFile(filepath.Join(dir, configFile), cfg); err != nil {
 		return err
 	}
-	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, serviceName)
-	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, pins this device; if it stopped waiting, the owner runs device-access add %s again and this device runs the new line\n",
-		enrolled, invite.Name)
-	if !health.LinkUp {
-		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: %s\n", logFollow)
-	} else {
-		fmt.Println("channel up: a relay holds the node's subscription")
+	if err := writeJSONFile(filepath.Join(dir, loginFile), login{Email: device.Email, Password: device.Password}); err != nil {
+		return err
 	}
+	print(fmt.Sprintf("device-access %s joined %s as %s for the owner key %s; node key %s; kinds %s; state in %s",
+		Version, invite.Hub, invite.Name, invite.OwnerKey, nodeKey, strings.Join(invite.Kinds, ","), dir))
+	if opts.NoService {
+		print("no service installed; start the node with: device-access run --dir " + dir)
+		return nil
+	}
+	if err := installBinary(installed.binary, replaceBinary); err != nil {
+		return fmt.Errorf("install the binary as %s: %w", installed.binary, err)
+	}
+	if err := startService(dir); err != nil {
+		return err
+	}
+	if err := waitForHealth(opts.HealthAddr, invite.Name, nodeKey); err != nil {
+		return err
+	}
+	print(fmt.Sprintf("service %s enabled and running; its channel to the hub is up", serviceName))
 	return nil
-}
-
-// Another owner's record goes only after node.env names the new owner, so a failed join keeps its revocations.
-func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Invite, clk *clock.Clock, board *pkarr.Client, replace func(staged, target string) error) (string, error) {
-	ownerKey, err := wire.PublicKey(invite.OwnerKey)
-	if err != nil {
-		return "", err
-	}
-	if err := privateDir(paths.stateDir); err != nil {
-		return "", err
-	}
-	priv, err := loadOrCreateKey(paths.stateDir)
-	if err != nil {
-		return "", fmt.Errorf("node key: %w", err)
-	}
-	if err := checkDeviceRecordFits(priv, invite.Relays); err != nil {
-		return "", err
-	}
-	enrolled, err := publishEnrollment(ctx, board, clk, invite, priv.Public().(ed25519.PublicKey))
-	if err != nil {
-		return "", err
-	}
-	if err := installBinary(paths.binary, replace); err != nil {
-		return "", fmt.Errorf("install the binary as %s: %w", paths.binary, err)
-	}
-	if err := privateDir(paths.configDir); err != nil {
-		return "", err
-	}
-	if err := atomicfile.Write(paths.envFile, []byte(envText(invite)), 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", paths.envFile, err)
-	}
-	// A restart before this removal finds a record OWNER_KEY does not check and stops loud; running join again removes it.
-	forgotten, err := forgetOwnerRecordOfAnotherOwner(paths.stateDir, ownerKey)
-	if err != nil {
-		return "", fmt.Errorf("check %s/%s: %w", paths.stateDir, ownerRecordFile, err)
-	}
-	if forgotten {
-		fmt.Printf("removed %s/%s: an owner record of another owner key\n", paths.stateDir, ownerRecordFile)
-	}
-	return enrolled, nil
-}
-
-// The expiry is checked against the gateways' Date headers, not the local clock.
-func readInvite(ctx context.Context, text string) (wire.Invite, *clock.Clock, *pkarr.Client, error) {
-	invite, err := wire.OpenInvite(text)
-	if err != nil {
-		return invite, nil, nil, err
-	}
-	clk := clock.New()
-	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
-	board.Ping(ctx)
-	if !clk.Settled() {
-		fmt.Println("the gateways' Date headers do not agree, or a gateway did not answer: the invite's expiry is checked against the local clock (the owner's add stops waiting before it expires)")
-	}
-	if err := checkInviteExpiry(invite, clk.Now()); err != nil {
-		return invite, nil, nil, err
-	}
-	return invite, clk, board, nil
 }
 
 const maxInviteBytes = 64 << 10
 
-// The invite comes on stdin, so that its key never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's log.
+// The invite comes on stdin, so that its token never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's
+// log.
 func inviteText(stdin io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxInviteBytes))
 	if err != nil {
@@ -183,40 +141,29 @@ func trimPasted(text string) string {
 	return strings.TrimFunc(text, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
 }
 
-func publishEnrollment(ctx context.Context, board *pkarr.Client, clk *clock.Clock, invite wire.Invite, nodeKey ed25519.PublicKey) (string, error) {
-	key, err := wire.Seed(invite.InviteSeed)
-	if err != nil {
-		return "", fmt.Errorf("the invite's seed: %w", err)
-	}
-	keyPub := key.Public().(ed25519.PublicKey)
-	v, err := pkarr.BuildRecord(keyPub, records.EnrollmentEntries(invite.Name, nodeKey))
-	if err != nil {
-		return "", err
-	}
-	packet, err := pkarr.Sign(key, uint64(clk.Now().UnixMicro()), v)
-	if err != nil {
-		return "", err
-	}
-	results := board.PutAll(ctx, keyPub, packet)
-	if !pkarr.AnyOK(results) {
-		return "", fmt.Errorf("no gateway took the enrollment record (%s); nothing was installed; check the network and run the line again", pkarr.ResultsText(results))
-	}
-	return pkarr.ResultsText(results), nil
+type joinReply struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
-func checkDeviceRecordFits(priv ed25519.PrivateKey, relays []string) error {
-	transport, err := keys.Derive(priv.Seed())
-	if err != nil {
-		return err
+// joinHub trades the invite's one-time token for the device's login.
+func joinHub(ctx context.Context, invite wire.Invite, nodeKey string) (joinReply, error) {
+	client := hub.New(hub.Link{URL: invite.Hub, Key: invite.HubKey})
+	var reply joinReply
+	body := map[string]string{"token": invite.Token, "node_key": nodeKey}
+	if err := client.Function(ctx, "", http.MethodPost, "/join", body, &reply); err != nil {
+		return reply, fmt.Errorf("POST /join: %w; nothing was installed", err)
 	}
-	if _, err := pkarr.BuildRecord(priv.Public().(ed25519.PublicKey), records.DeviceEntries(transport, relays, Version)); err != nil {
-		return fmt.Errorf("the invite names too many relays for one board record: %w", err)
+	if reply.Name != invite.Name || reply.Email == "" || reply.Password == "" {
+		return reply, fmt.Errorf("POST /join answered for the device %q without an email or a password, not for %q; nothing was installed",
+			reply.Name, invite.Name)
 	}
-	return nil
+	return reply, nil
 }
 
 // Uninstall keeps the state directory with the node key unless purge.
-func Uninstall(purge bool) error {
+func Uninstall(purge bool, print func(string)) error {
 	if err := requireAdmin(); err != nil {
 		return err
 	}
@@ -238,12 +185,12 @@ func Uninstall(purge bool) error {
 		removed = append(removed, path)
 	}
 	if len(removed) == 0 {
-		fmt.Println("device-access was not installed here: nothing to remove")
+		print("device-access was not installed here: nothing to remove")
 	} else {
-		fmt.Printf("device-access uninstalled; gone now: %s\n", strings.Join(removed, ", "))
+		print("device-access uninstalled; gone now: " + strings.Join(removed, ", "))
 	}
 	if !purge {
-		fmt.Printf("kept %s (node key, answers, journal); remove it with: device-access uninstall --purge\n", strings.Join(installed.purged, ", "))
+		print(fmt.Sprintf("kept %s (node key, answers, journal); remove it with: device-access uninstall --purge", installed.stateDir))
 	}
 	return nil
 }
@@ -302,56 +249,42 @@ func replaceMovingAside(staged, target string) error {
 	return nil
 }
 
-type healthReply struct {
-	Name    string          `json:"name"`
-	NodeKey string          `json:"node_key"`
-	LinkUp  bool            `json:"link_up"`
-	Relays  map[string]bool `json:"relays"`
-}
-
-func waitForHealth(addr, name string) (healthReply, error) {
-	client := wire.NoRedirectHTTP(time.Second)
-	var last healthReply
-	answered := false
-	var lastErr error
+// waitForHealth waits for /health with this node's name and key and hub_up.
+func waitForHealth(addr, name, nodeKey string) error {
+	var last error
 	for deadline := time.Now().Add(joinWaitLimit); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		resp, err := client.Get("http://" + addr + "/health")
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		var reply healthReply
-		decodeErr := json.NewDecoder(resp.Body).Decode(&reply)
-		resp.Body.Close()
-		if decodeErr != nil {
-			lastErr = fmt.Errorf("the answer is not a health reply: %w", decodeErr)
-			continue
-		}
-		if reply.Name != name {
-			lastErr = fmt.Errorf("the port answers as %q, not %q", reply.Name, name)
-			continue
-		}
-		last, answered = reply, true
-		if reply.LinkUp {
-			return reply, nil
+		health, err := readHealth(addr)
+		switch {
+		case err != nil:
+			last = err
+		case health.Name != name || health.NodeKey != nodeKey:
+			last = fmt.Errorf("%s answers as %q with node key %s: another program holds the address", addr, health.Name, health.NodeKey)
+		case !health.HubUp:
+			last = errors.New("the node runs, but its channel to the hub is not joined yet")
+		default:
+			return nil
 		}
 	}
-	if !answered {
-		return last, fmt.Errorf("the service did not answer on %s within %s (the last attempt: %v); see: %s", addr, joinWaitLimit, lastErr, logTail)
-	}
-	return last, nil
+	return fmt.Errorf("the node is not healthy within %v (the last attempt: %v); see: %s", joinWaitLimit, last, logTail)
 }
 
-// Read from node-key.txt; the health answer only confirms it, since another process may hold the port.
-func joinedNodeKey(stateDir string, health healthReply) (string, error) {
-	priv, err := readNodeKey(filepath.Join(stateDir, nodeKeyFile))
+var healthClient = &http.Client{
+	Timeout:       5 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func readHealth(addr string) (healthReply, error) {
+	var reply healthReply
+	resp, err := healthClient.Get("http://" + addr + "/health")
 	if err != nil {
-		return "", err
+		return reply, err
 	}
-	nodeKey := wire.B64(priv.Public().(ed25519.PublicKey))
-	if health.NodeKey != nodeKey {
-		return "", fmt.Errorf("the process answering on %s reports node key %s, but %s holds %s: another program holds the port; see: %s",
-			installDirect, health.NodeKey, filepath.Join(stateDir, nodeKeyFile), nodeKey, logTail)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return reply, fmt.Errorf("GET /health answered %s", resp.Status)
 	}
-	return nodeKey, nil
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&reply); err != nil {
+		return reply, fmt.Errorf("the answer to GET /health is not a health reply: %w", err)
+	}
+	return reply, nil
 }

@@ -41,7 +41,7 @@ func TestAnUpgradeKeepsItsDirectoriesBesideTheState(t *testing.T) {
 			t.Errorf("--purge leaves %s", dir)
 		}
 	}
-	for _, path := range []string{installed.binary, installed.envFile, installed.stateDir} {
+	for _, path := range []string{installed.binary, installed.stateDir} {
 		if !slices.ContainsFunc(installed.owned, func(owned string) bool { return inside(path, owned) }) {
 			t.Errorf("a snapshot leaves out %s (it holds %v)", path, installed.owned)
 		}

@@ -3,176 +3,133 @@ package node
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/clock"
-	"github.com/litvak-daniil/agent-device-access/pkarr"
-
 	"github.com/litvak-daniil/agent-device-access/wire"
-
-	"github.com/litvak-daniil/agent-device-access/records"
 )
 
-func goldenSeed(start byte) []byte {
-	seed := make([]byte, 32)
-	for i := range seed {
-		seed[i] = start + byte(i)
-	}
-	return seed
-}
-
-func TestTheEnrollmentRecordMatchesTheGoldenFile(t *testing.T) {
-	invite := ed25519.NewKeyFromSeed(goldenSeed(0))
-	node := ed25519.NewKeyFromSeed(goldenSeed(32))
-	v, err := pkarr.BuildRecord(invite.Public().(ed25519.PublicKey), records.EnrollmentEntries("box", node.Public().(ed25519.PublicKey)))
+func invite(t *testing.T, hubURL string) string {
+	t.Helper()
+	blob, err := wire.Sign(ownerPriv, wire.Invite{V: wire.Version, Typ: "invite", Name: "box",
+		OwnerKey: wire.B64(ownerPriv.Public().(ed25519.PublicKey)), Hub: hubURL, HubKey: testHubKey,
+		Token: wire.B64(make([]byte, 32)), Kinds: []string{"info", "exec"}, Exp: unixSeconds(time.Now()) + 3600})
 	if err != nil {
 		t.Fatal(err)
 	}
-	packet, err := pkarr.Sign(invite, 1795000000000000, v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	golden, err := os.ReadFile("testdata/enrollment-record.hex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := hex.EncodeToString(packet.Payload()); got != strings.TrimSpace(string(golden)) {
-		t.Fatalf("the enrollment record changed:\n%s", got)
-	}
+	return blob
 }
 
-func TestJoinPublishesTheEnrollmentRecordThroughEveryGatewayAndNeedsOne(t *testing.T) {
-	var mu sync.Mutex
-	bodies := map[string][]byte{}
-	gateway := func(status int) *httptest.Server {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			body, _ := io.ReadAll(req.Body)
-			mu.Lock()
-			bodies[req.Host] = body
-			mu.Unlock()
-			w.WriteHeader(status)
-		}))
-		t.Cleanup(server.Close)
-		return server
+func TestJoinWithoutAServiceWritesTheConfigAndTheLoginAndKeepsTheNodeKey(t *testing.T) {
+	h := newFakeHub(t)
+	bodies := make(chan string, 1)
+	h.joinReply = func(body string) (int, string) {
+		bodies <- body
+		return 200, `{"name":"box","email":"device-box-0123abcd@devices.invalid","password":"pw-box"}`
 	}
-	taking, refusing := gateway(http.StatusNoContent), gateway(http.StatusTooManyRequests)
-	inviteKey := ed25519.NewKeyFromSeed(goldenSeed(0))
-	invite := wire.Invite{Name: "box", InviteSeed: wire.B64(goldenSeed(0))}
-	node := ed25519.NewKeyFromSeed(goldenSeed(32)).Public().(ed25519.PublicKey)
-	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }}
-	board := &pkarr.Client{Gateways: []string{taking.URL, refusing.URL}, HTTP: http.DefaultClient}
-	report, err := publishEnrollment(context.Background(), board, clk, invite, node)
-	if err != nil || !strings.Contains(report, ": 204") || !strings.Contains(report, ": 429") {
-		t.Fatalf("report %q err %v", report, err)
+	dir := filepath.Join(t.TempDir(), "state")
+	write(t, filepath.Join(dir, nodeKeyFile), wire.B64(nodePriv.Seed()), 0o600)
+	var printed []string
+	opts := JoinOptions{Dir: dir, NoService: true, HealthAddr: "127.0.0.1:7702"}
+	if err := join(context.Background(), invite(t, h.url), func(line string) { printed = append(printed, line) }, opts); err != nil {
+		t.Fatal(err)
 	}
-	for host, body := range bodies {
-		packet, err := pkarr.Open(inviteKey.Public().(ed25519.PublicKey), body)
-		if err != nil || packet.Timestamp != uint64(testNow)*1_000_000 {
-			t.Fatalf("%s got %v ts %d", host, err, packet.Timestamp)
-		}
-		fields, _ := pkarr.RecordFields(inviteKey.Public().(ed25519.PublicKey), packet.V)
-		if !slices.Equal(fields["name"], []string{"box"}) || !slices.Equal(fields["device"], []string{wire.B64(node)}) {
-			t.Fatalf("fields %v", fields)
+	var body map[string]string
+	if err := json.Unmarshal([]byte(receive(t, bodies, time.Second)), &body); err != nil || body["node_key"] != publicKeyText(nodePriv) ||
+		body["token"] != wire.B64(make([]byte, 32)) || len(body) != 2 {
+		t.Fatalf("POST /join with %v (%v)", body, err)
+	}
+	if priv, err := readNodeKey(dir); err != nil || !priv.Equal(nodePriv) {
+		t.Fatalf("the node key was replaced: %v", err)
+	}
+	cfg, err := loadConfig(dir)
+	want := Config{Name: "box", OwnerKey: wire.B64(ownerPriv.Public().(ed25519.PublicKey)), Hub: h.url, HubKey: testHubKey,
+		Kinds: []string{"info", "exec"}, HealthAddr: "127.0.0.1:7702"}
+	if err != nil || cfg.Name != want.Name || cfg.OwnerKey != want.OwnerKey || cfg.Hub != want.Hub || cfg.HubKey != want.HubKey ||
+		!slices.Equal(cfg.Kinds, want.Kinds) || cfg.HealthAddr != want.HealthAddr {
+		t.Fatalf("node.json %+v (%v); want %+v", cfg, err, want)
+	}
+	if stored, err := loadLogin(dir); err != nil || stored != (login{Email: "device-box-0123abcd@devices.invalid", Password: "pw-box"}) {
+		t.Fatalf("login.json %+v (%v)", stored, err)
+	}
+	if runtime.GOOS != "windows" {
+		for path, mode := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, loginFile): 0o600, filepath.Join(dir, nodeKeyFile): 0o600} {
+			if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+				t.Errorf("%s: %v (%v), want %v", path, info.Mode().Perm(), err, mode)
+			}
 		}
 	}
-	board.Gateways = []string{refusing.URL}
-	if _, err := publishEnrollment(context.Background(), board, clk, invite, node); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
-		t.Fatalf("with no gateway taking it: %v", err)
+	if len(printed) != 2 || !strings.Contains(printed[1], "device-access run --dir "+dir) {
+		t.Fatalf("join printed %q", printed)
+	}
+	if _, err := open(dir); err != nil {
+		t.Fatalf("run cannot open what join wrote: %v", err)
 	}
 }
 
-func TestAJoinThatFailsKeepsTheRunningInstallsOwnerRecord(t *testing.T) {
-	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }))
-	defer refusing.Close()
-	taking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
-	defer taking.Close()
-	r := newRig(t)
-	dir := t.TempDir()
-	paths := installPaths{stateDir: dir + "/state", binary: dir + "/bin/device-access", configDir: dir + "/etc", envFile: dir + "/etc/node.env"}
-	store, err := openStore(paths.stateDir)
-	if err != nil || store.saveOwnerRecord(r.ownerRecord(10, 1, testID("revoked by A"))) != nil {
-		t.Fatalf("the running install's owner record: %v", err)
+func TestARefusedJoinWritesNothing(t *testing.T) {
+	h := newFakeHub(t)
+	h.joinReply = func(string) (int, string) { return 401, `{"error":"the invite's token is unknown, used or expired"}` }
+	dir := filepath.Join(t.TempDir(), "state")
+	err := join(context.Background(), invite(t, h.url), func(string) {}, JoinOptions{Dir: dir, NoService: true, HealthAddr: DefaultHealthAddr})
+	if err == nil || !strings.Contains(err.Error(), "401: the invite's token is unknown, used or expired") || !strings.Contains(err.Error(), "nothing was installed") {
+		t.Fatalf("a refused join: %v", err)
 	}
-	ownerB := newParty(t)
-	invite := wire.Invite{V: wire.Version, Typ: "invite", Name: "box", OwnerKey: wire.B64(ownerB.pub), InviteSeed: wire.B64(goldenSeed(0)),
-		Gateways: []string{refusing.URL}, Relays: []string{"wss://relay.example"}, Kinds: []string{"info"}, Exp: testNow + 60}
-	clk := &clock.Clock{Local: func() time.Time { return time.Unix(testNow, 0) }}
-	board := &pkarr.Client{Gateways: []string{refusing.URL}, HTTP: http.DefaultClient}
-	stopped := 0
-	stopTheService := func(staged, target string) error { stopped++; return os.Rename(staged, target) }
-	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err == nil || !strings.Contains(err.Error(), "nothing was installed") {
-		t.Fatalf("a join no gateway took: %v", err)
-	}
-	if stopped != 0 {
-		t.Fatal("a join no gateway took ran replace: on Windows it would have moved the running binary aside")
-	}
-	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); err != nil {
-		t.Fatalf("a failed join removed the running install's owner record: %v", err)
-	}
-	if _, err := os.Stat(paths.envFile); !os.IsNotExist(err) {
-		t.Fatalf("a failed join wrote node.env: %v", err)
-	}
-	board.Gateways = []string{taking.URL}
-	if _, err := enrollAndConfigure(context.Background(), paths, invite, clk, board, stopTheService); err != nil || stopped != 1 {
-		t.Fatalf("join: %v; replace ran %d times", err, stopped)
-	}
-	env, _ := os.ReadFile(paths.envFile)
-	if _, err := os.Stat(paths.stateDir + "/" + ownerRecordFile); !os.IsNotExist(err) || !strings.Contains(string(env), "OWNER_KEY="+wire.B64(ownerB.pub)+"\n") {
-		t.Fatalf("after the join: owner record %v, node.env %q", err, env)
-	}
-}
-
-func TestRunSetsTheEnvironmentFromTheEnvFile(t *testing.T) {
-	path := t.TempDir() + "/node.env"
-	text := envText(wire.Invite{Name: "box", OwnerKey: "key", Gateways: []string{"https://g1", "https://g2"}, Kinds: []string{"info", "exec"}})
-	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
-		name, _, _ := strings.Cut(line, "=")
-		t.Setenv(name, "")
-	}
-	t.Setenv("NODE_NAME", "from-the-environment")
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := setEnvFrom(path); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range map[string]string{"NODE_NAME": "box", "PKARR_GATEWAYS": "https://g1,https://g2", "ALLOWED_KINDS": "info,exec", "NODE_STATE_DIR": installed.stateDir, "DIRECT_ADDR": "127.0.0.1:7701"} {
-		if got := os.Getenv(name); got != want {
-			t.Errorf("%s=%q, want %q", name, got, want)
+	for _, name := range []string{configFile, loginFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("a refused join wrote %s: %v", name, err)
 		}
 	}
-	if err := setEnvFrom(path + ".missing"); err == nil {
-		t.Fatal("a missing env file is no error")
+}
+
+func TestJoinChecksTheInviteBeforeAnything(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	edited := invite(t, "http://127.0.0.1:9")
+	edited = edited[:10] + strings.Map(func(r rune) rune { return r ^ 1 }, edited[10:11]) + edited[11:]
+	err := join(context.Background(), edited, func(string) {}, JoinOptions{Dir: dir, NoService: true, HealthAddr: DefaultHealthAddr})
+	if err == nil {
+		t.Fatal("an edited invite joined")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("a bad invite made the directory: %v", err)
 	}
 }
 
-func TestInstallPathsKeepTheStateUnlessPurged(t *testing.T) {
+func TestAServiceTakesOnlyADirectoryItCanNameWithoutQuoting(t *testing.T) {
+	err := join(context.Background(), invite(t, "http://127.0.0.1:9"), func(string) {},
+		JoinOptions{Dir: filepath.Join(t.TempDir(), "a dir"), HealthAddr: DefaultHealthAddr})
+	if err == nil || !strings.Contains(err.Error(), "cannot hold") {
+		t.Fatalf("a directory with a space: %v", err)
+	}
+}
+
+func TestInstallPathsKeepTheNodeKeyUnlessPurged(t *testing.T) {
 	for _, path := range installed.removed {
-		if path == installed.stateDir || strings.HasPrefix(installed.stateDir, path+string(os.PathSeparator)) || path == installed.stateDir+string(os.PathSeparator)+nodeKeyFile {
-			t.Errorf("uninstall removes %s, which holds the state %s", path, installed.stateDir)
+		if path == installed.stateDir || strings.HasPrefix(installed.stateDir, path+string(os.PathSeparator)) || path == filepath.Join(installed.stateDir, nodeKeyFile) {
+			t.Errorf("uninstall removes %s, which holds the node key in %s", path, installed.stateDir)
+		}
+	}
+	for _, path := range []string{installed.binary, filepath.Join(installed.stateDir, loginFile)} {
+		if !slices.Contains(installed.removed, path) && !slices.ContainsFunc(installed.removed, func(dir string) bool {
+			return strings.HasPrefix(path, dir+string(os.PathSeparator))
+		}) {
+			t.Errorf("uninstall leaves %s (it removes %v)", path, installed.removed)
 		}
 	}
 	if !slices.Contains(installed.purged, installed.stateDir) {
 		t.Errorf("--purge leaves the state %s (it removes %v)", installed.stateDir, installed.purged)
 	}
-	if !slices.Contains(installed.removed, installed.envFile) && !slices.Contains(installed.removed, installed.configDir) {
-		t.Errorf("uninstall leaves node.env %s (it removes %v)", installed.envFile, installed.removed)
+	if DefaultDir != installed.stateDir {
+		t.Errorf("join and run default to %s, not to the install's %s", DefaultDir, installed.stateDir)
 	}
-}
-
-func testInvite() wire.Invite {
-	return wire.Invite{Name: "box", OwnerKey: "key", Kinds: []string{"info"}}
 }
 
 func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
@@ -187,23 +144,29 @@ func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
 	}
 }
 
-func TestAJoinThatGetsNoHealthAnswerSaysWhyTheLastAttemptFailed(t *testing.T) {
+func TestAJoinThatGetsNoHealthySaysWhyTheLastAttemptFailed(t *testing.T) {
 	previous := joinWaitLimit
 	joinWaitLimit = time.Second
 	defer func() { joinWaitLimit = previous }()
-	closed := httptest.NewServer(http.NotFoundHandler())
+	closed := httptest.NewServer(nil)
 	addr := closed.Listener.Addr().String()
 	closed.Close()
-	_, err := waitForHealth(addr, "box")
-	if err == nil || !strings.Contains(err.Error(), "the last attempt:") || !strings.Contains(err.Error(), "connect") {
-		t.Fatalf("%v", err)
+	if err := waitForHealth(addr, "box", "key"); err == nil || !strings.Contains(err.Error(), "the last attempt:") || !strings.Contains(err.Error(), "connect") {
+		t.Fatalf("nobody on the address: %v", err)
 	}
-}
-
-func TestAnInviteWithABadSeedFailsLoud(t *testing.T) {
-	_, err := publishEnrollment(context.Background(), &pkarr.Client{}, clock.New(), wire.Invite{InviteSeed: "x"}, make(ed25519.PublicKey, 32))
-	if err == nil || !strings.Contains(err.Error(), "the invite's seed") {
-		t.Fatalf("%v", err)
+	r := newRig(t)
+	server := httptest.NewServer(r.node.healthHandler())
+	defer server.Close()
+	addr = server.Listener.Addr().String()
+	if err := waitForHealth(addr, "box", r.node.nodeKey); err == nil || !strings.Contains(err.Error(), "not joined yet") {
+		t.Fatalf("a node whose channel is down: %v", err)
+	}
+	if err := waitForHealth(addr, "box", "another key"); err == nil || !strings.Contains(err.Error(), "another program holds the address") {
+		t.Fatalf("another node: %v", err)
+	}
+	r.node.up.Store(true)
+	if err := waitForHealth(addr, "box", r.node.nodeKey); err != nil {
+		t.Fatalf("a healthy node: %v", err)
 	}
 }
 

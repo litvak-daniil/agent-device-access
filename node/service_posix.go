@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func runService(node func()) { node() }
+func runService(_ string, node func()) { node() }
 
 // Atomic, and the running process goes on from its own inode until the restart.
 func replaceBinary(staged, target string) error { return os.Rename(staged, target) }

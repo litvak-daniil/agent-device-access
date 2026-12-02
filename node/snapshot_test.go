@@ -44,7 +44,7 @@ func (i testInstall) layOutOld(t *testing.T) {
 func (i testInstall) installNew(t *testing.T, content string) {
 	t.Helper()
 	write(t, i.binary, content, 0o755)
-	write(t, filepath.Join(i.state, publishedFile), "1795000000000000", 0o600)
+	write(t, filepath.Join(i.state, loginFile), `{"access_token":"new"}`, 0o600)
 	write(t, filepath.Join(i.state, "answers.jsonl"), "{\"order_id\":\"1\"}\n{\"order_id\":\"2\"}\n", 0o600)
 	if err := os.Chmod(i.env, 0o644); err != nil {
 		t.Fatal(err)

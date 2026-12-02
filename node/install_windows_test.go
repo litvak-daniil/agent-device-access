@@ -13,12 +13,11 @@ import (
 
 func TestTheWindowsPaths(t *testing.T) {
 	paths := windowsPaths(`C:\ProgramData`, `C:\Program Files`)
-	if paths.binary != `C:\Program Files\device-access\device-access.exe` || paths.configDir != `C:\ProgramData\device-access` ||
-		paths.envFile != `C:\ProgramData\device-access\node.env` || paths.stateDir != `C:\ProgramData\device-access` {
+	if paths.binary != `C:\Program Files\device-access\device-access.exe` || paths.stateDir != `C:\ProgramData\device-access` {
 		t.Fatalf("paths %+v", paths)
 	}
 	removed := strings.Join(paths.removed, "|")
-	if removed != `C:\Program Files\device-access|C:\ProgramData\device-access\node.env|C:\ProgramData\device-access\node.env.tmp` ||
+	if removed != `C:\Program Files\device-access|C:\ProgramData\device-access\node.json|C:\ProgramData\device-access\login.json` ||
 		strings.Join(paths.purged, "|") != `C:\ProgramData\device-access|C:\ProgramData\device-access.prev|C:\ProgramData\device-access.swap|C:\ProgramData\device-access.upgrade` {
 		t.Fatalf("uninstall removes %v, --purge %v", paths.removed, paths.purged)
 	}
@@ -31,11 +30,8 @@ func TestTheWindowsPaths(t *testing.T) {
 }
 
 func TestTheServiceRunsTheInstalledNode(t *testing.T) {
-	want := `"` + installed.binary + `" run --env-file ` + installed.envFile
-	if strings.Contains(installed.envFile, " ") {
-		want = `"` + installed.binary + `" run --env-file "` + installed.envFile + `"`
-	}
-	if got := serviceCommandLine(); got != want {
+	want := `"` + installed.binary + `" run --dir C:\ProgramData\device-access`
+	if got := serviceCommandLine(`C:\ProgramData\device-access`); got != want {
 		t.Fatalf("the command line %s, want %s", got, want)
 	}
 	for _, state := range []svc.State{svc.Stopped, svc.StartPending, svc.StopPending, svc.Running, svc.ContinuePending, svc.PausePending, svc.Paused} {
@@ -67,7 +63,7 @@ func TestInstallSaysToRunAsAdministrator(t *testing.T) {
 		}
 		return
 	}
-	if err == nil || !strings.Contains(err.Error(), "install must run as Administrator") {
+	if err == nil || !strings.Contains(err.Error(), "this must run as Administrator") {
 		t.Fatalf("error %v", err)
 	}
 }

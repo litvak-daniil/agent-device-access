@@ -1,46 +1,32 @@
 package node
 
 import (
-	"context"
-	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/litvak-daniil/agent-device-access/internal/fakes"
-	"github.com/litvak-daniil/agent-device-access/keys"
-	"github.com/litvak-daniil/agent-device-access/pkarr"
-	"github.com/litvak-daniil/agent-device-access/records"
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 // The stand-in node's binary content is its version; "sick" starts and answers an order but is never healthy.
 type upgradeRig struct {
-	t       *testing.T
-	i       testInstall
-	gateway *fakes.Gateway
-	priv    ed25519.PrivateKey
-	run     *upgradeRun
-	stops   int
+	t   *testing.T
+	i   testInstall
+	run *upgradeRun
 	// failStopFrom: the n-th stop and the ones after it fail; 0 never.
 	failStopFrom int
+	stops        int
 	running      bool
-	published    uint64
+	version      string // what /health reports
 }
 
 func newUpgradeRig(t *testing.T) *upgradeRig {
 	t.Helper()
-	rig := &upgradeRig{t: t, i: newTestInstall(t), gateway: fakes.NewGateway()}
-	t.Cleanup(rig.gateway.Stop)
-	rig.priv = ed25519.NewKeyFromSeed(goldenSeed(32))
+	rig := &upgradeRig{t: t, i: newTestInstall(t)}
 	rig.i.layOutOld(t)
-	write(t, filepath.Join(rig.i.state, nodeKeyFile), wire.B64(rig.priv.Seed()), 0o600)
-	write(t, rig.i.env, "NODE_NAME=box\nPKARR_GATEWAYS="+rig.gateway.URL()+"\n", 0o600)
+	writeNodeFiles(t, rig.i.state, "http://127.0.0.1:9", joinedLogin)
 
 	previousInstalled, previousOps := installed, ops
 	previousSettle, previousStable, previousProbe := upgradeSettle, upgradeStable, upgradeProbeEvery
@@ -48,7 +34,7 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 		installed, ops = previousInstalled, previousOps
 		upgradeSettle, upgradeStable, upgradeProbeEvery = previousSettle, previousStable, previousProbe
 	})
-	installed = installPaths{binary: rig.i.binary, configDir: rig.i.config, envFile: rig.i.env, stateDir: rig.i.state, owned: rig.i.owned()}
+	installed = installPaths{binary: rig.i.binary, stateDir: rig.i.state, owned: rig.i.owned()}
 	upgradeSettle, upgradeStable, upgradeProbeEvery = 0, time.Millisecond, 10*time.Millisecond
 	ops = deviceOps{
 		stop: rig.stop, start: rig.start, restart: rig.restart, state: rig.state, health: rig.health, logTail: func() string { return "the node's log" },
@@ -72,26 +58,9 @@ func (r *upgradeRig) startNode() {
 	if !r.running {
 		return
 	}
-	published := version
+	r.version = version
 	if version == "sick" {
-		published = "another-version"
-	}
-	transport, err := keys.Derive(r.priv.Seed())
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	v, err := pkarr.BuildRecord(r.priv.Public().(ed25519.PublicKey), records.DeviceEntries(transport, []string{"wss://relay.example"}, published))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.published = max(r.published+1, uint64(time.Now().UnixMicro()))
-	packet, err := pkarr.Sign(r.priv, r.published, v)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	client := &pkarr.Client{Gateways: []string{r.gateway.URL()}, HTTP: http.DefaultClient}
-	if results := client.PutAll(context.Background(), r.priv.Public().(ed25519.PublicKey), packet); !pkarr.AnyOK(results) {
-		r.t.Fatalf("the board took no record: %s", pkarr.ResultsText(results))
+		r.version = "another-version"
 	}
 	answers, err := os.OpenFile(filepath.Join(r.i.state, answersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -121,11 +90,14 @@ func (r *upgradeRig) restart() error { r.startNode(); return nil }
 
 func (r *upgradeRig) state() (bool, string) { return r.running, fmt.Sprintf("running %v", r.running) }
 
-func (r *upgradeRig) health() (healthReply, error) {
+func (r *upgradeRig) health(addr string) (healthReply, error) {
 	if !r.running {
 		return healthReply{}, errors.New("connection refused")
 	}
-	return healthReply{Name: "box", NodeKey: wire.B64(r.priv.Public().(ed25519.PublicKey)), LinkUp: true}, nil
+	if addr != DefaultHealthAddr {
+		return healthReply{}, fmt.Errorf("asked %s, not the address in node.json", addr)
+	}
+	return healthReply{Name: "box", NodeKey: publicKeyText(nodePriv), HubUp: true, Version: r.version}, nil
 }
 
 func (r *upgradeRig) candidate(content string) string {

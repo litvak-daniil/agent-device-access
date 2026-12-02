@@ -20,8 +20,10 @@ const (
 	unloadWait    = 10 * time.Second
 )
 
-// PATH is that of macOS's /etc/paths, so that exec finds /usr/local/bin; launchd's own default lacks it.
-const plistText = `<?xml version="1.0" encoding="UTF-8"?>
+// PATH is that of macOS's /etc/paths, so that exec finds /usr/local/bin; launchd's own default lacks it. dir holds no
+// character XML would read as markup: join checks it.
+func plistText(dir string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -31,8 +33,8 @@ const plistText = `<?xml version="1.0" encoding="UTF-8"?>
 	<array>
 		<string>` + installedBinary + `</string>
 		<string>run</string>
-		<string>--env-file</string>
-		<string>` + envFile + `</string>
+		<string>--dir</string>
+		<string>` + dir + `</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -50,18 +52,22 @@ const plistText = `<?xml version="1.0" encoding="UTF-8"?>
 </dict>
 </plist>
 `
+}
 
-// Root: a job in the system domain starts at boot with nobody logged in.
+// Root: the node key and the login are root's alone, and a job in the system domain starts at boot with nobody logged
+// in.
 func requireAdmin() error {
 	if os.Geteuid() != 0 {
-		return errors.New("install must run as root: put sudo in front")
+		return errors.New("this must run as root: put sudo in front")
 	}
 	return nil
 }
 
+func requireServiceManager() error { return nil }
+
 // bootout first, so that launchd reads the new plist; enable undoes a disable, which would make bootstrap fail.
-func startService() error {
-	if err := atomicfile.Write(plistFile, []byte(plistText), 0o644); err != nil {
+func startService(dir string) error {
+	if err := atomicfile.Write(plistFile, []byte(plistText(dir)), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", plistFile, err)
 	}
 	return restartService()
