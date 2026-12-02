@@ -59,7 +59,8 @@ For a group that signs in with Google, as in "Use it", set up [an issuer](docs/i
 ## More
 
 1. [How it works](docs/how-it-works.md)
-2. [Reference](docs/reference.md): the tested quick start, configuration, updating a device, known limits
+2. [Reference](docs/reference.md): the tested quick start, configuration, updating a device,
+   [when something fails](docs/reference.md#when-something-fails), known limits
 3. [A group with an issuer](docs/issuer.md)
 4. [For AI agents](.claude/skills/agent-to-device/SKILL.md)
 5. [Security](SECURITY.md)

@@ -60,7 +60,8 @@ whose members sign in with Google needs [an issuer](issuer.md), one Supabase pro
 ## More
 
 1. [How it works](how-it-works.md)
-2. [Reference](reference.md): configuration, updating a device, known limits
+2. [Reference](reference.md): configuration, updating a device,
+   [when something fails](reference.md#when-something-fails), known limits
 3. [Which file to download](release.md)
 4. [Security](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md)
 5. [For AI agents](https://github.com/litvak-daniil/agent-device-access/blob/main/.claude/skills/agent-to-device/SKILL.md)

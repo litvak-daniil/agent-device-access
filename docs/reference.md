@@ -189,6 +189,24 @@ device-access: raspberry refused the order: token revoked
    is an error. With an issuer, every owner signing goes through it.
    `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to use instead of the session `login` keeps (tests, CI).
 
+## When something fails
+
+Start with `device-access status` on the computer that sends the order: it names the issuer, your rule, your pass
+and when it expires, and each device with the age of its board record. A device whose record is older than 70
+minutes is offline: look at the device itself.
+
+On the device, `sudo device-access check` tests the service, the node key, the direct port, the board record and the
+relays one by one. The service log tells why the node stopped or what it refused: `journalctl -u device-access-node`
+on Linux, `/var/log/device-access.log` on macOS, `node.log` in `%ProgramData%\device-access` on Windows.
+
+To see what users did on a device, read its journal: who sent each order, which kind, the decision and its reason,
+never the command. It is served only on the device, so ask the device for it:
+`device-access exec raspberry -- curl -s 127.0.0.1:7701/journal` (the newest 1000 entries).
+
+With an issuer, the owner sees every grant, refusal and revocation in the `audit` table of the Supabase project, for
+example `select at, action, detail from public.audit order by at desc limit 50`, and the function's own errors under
+Edge Functions, `issuer`, Logs in the dashboard.
+
 ## Known limits
 
 1. In the local mode the owner key is online whenever the owner's computer is: anyone who runs code as the owner
