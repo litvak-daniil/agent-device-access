@@ -39,10 +39,10 @@ owner (on the owner's computer: macOS, Linux or Windows):
   import                                issuer mode, once, on the machine that held the owner key: send its passes
                                         and revocations (never the owner key) to the issuer, so that the issuer
                                         publishes above its owner record and can revoke its passes
-  member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]
+  member add <email> [--devices all|a,b] [--kinds info,exec] [--days 1] [--no-add]
                                         issuer mode: make the person a member: their user (Google sign-in under
                                         that email) and their rule; by default every device, info and exec,
-                                        passes up to 7 days (1 to 30), and they may add devices; for a member
+                                        passes up to 1 day (1 to 30), and they may add devices; for a member
                                         already added, a narrower rule revokes their live passes wider than it
   member list                           issuer mode: the members and their rules
   member remove <email>                 issuer mode: delete the member's rule and the devices they added, then
@@ -77,9 +77,9 @@ user (a person or an agent, on macOS, Linux or Windows):
   mfa enroll                            issuer mode: add a TOTP second factor: prints its otpauth URI and secret
                                         for an authenticator app, asks one code; from then on the owner's
                                         commands need a login with its code
-  logout                                release the passes this machine got from the issuer, then delete them,
-                                        this machine's keys and that session from the store (Supabase Auth
-                                        ends the session only when its tokens expire); a kept sign-in link stays
+  logout                                delete the passes this machine got from the issuer, this machine's keys
+                                        and that session from the store, without asking the issuer: the passes
+                                        stay valid until they expire; a kept sign-in link stays
   request <device>,..|'*' [--kinds info] [--days 1] [--agent NAME]
                                         issuer mode: get a pass by your rule now, for this machine's own key
                                         (one per agent name: --agent gets <you>_<agent> a key and pass of its

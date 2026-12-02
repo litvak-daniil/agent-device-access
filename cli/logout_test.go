@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"fmt"
-	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -24,12 +23,6 @@ func storeFiles(t *testing.T, store fileStore) []string {
 	return files
 }
 
-func releasedJtis(f *fakeIssuer) []string {
-	var released []string
-	f.with(func() { released = slices.Clone(f.released) })
-	return released
-}
-
 // keepOwnersBundle keeps a bundle of another key, which logout must leave alone.
 func keepOwnersBundle(t *testing.T) {
 	t.Helper()
@@ -42,11 +35,13 @@ func keepOwnersBundle(t *testing.T) {
 	}
 }
 
-func releasedLine(id identity) string {
-	return "released " + id.token.Jti + ", a pass of " + id.name + " this machine held: it no longer counts toward your live passes (valid until " + passExpiry(id.token.Exp) + ")"
+func stayValidLine(latest float64, jtis ...string) string {
+	slices.Sort(jtis)
+	return "the passes this machine held stay valid until " + passExpiry(latest) +
+		" at the latest; if a key may have leaked, ask the owner to revoke them: " + strings.Join(jtis, ", ")
 }
 
-func TestLogoutReleasesEveryPassThisMachineGotThenDeletesThem(t *testing.T) {
+func TestLogoutDeletesThisMachinesPassesAndKeysWithoutAskingTheIssuer(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
@@ -60,28 +55,21 @@ func TestLogoutReleasesEveryPassThisMachineGotThenDeletesThem(t *testing.T) {
 	}
 	claude := requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
 	keepOwnersBundle(t)
+	calls := len(issuerCalls(f))
 
 	code, stdout, stderr := runMain("logout")
 	if code != 0 || stdout != "" {
 		t.Fatalf("logout exit %d: %q %s", code, stdout, stderr)
 	}
-	want := []string{old.token.Jti, renewed.token.Jti, claude.token.Jti}
-	slices.Sort(want)
-	if got := releasedJtis(f); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
-		t.Fatalf("POST /release for %v, want %v", got, want)
+	if got := issuerCalls(f); len(got) != calls {
+		t.Fatalf("logout called the issuer: %v", got[calls:])
 	}
-	if calls := issuerCalls(f); slices.Contains(calls, "POST /functions/v1/issuer/revoke") {
-		t.Fatalf("logout revoked: %v", calls)
-	}
-	for _, id := range []identity{old, renewed, claude} {
-		if line := releasedLine(id); !strings.Contains(stderr, line) {
-			t.Errorf("stderr lacks %q:\n%s", line, stderr)
-		}
-	}
+	latest := max(old.token.Exp, renewed.token.Exp, claude.token.Exp)
 	for _, line := range []string{
 		"deleted the passes of anna, anna_claude from " + store.dir,
 		"deleted request-key, request-key:claude from " + store.dir + ": the next pass is for a new key",
 		"deleted the issuer session from " + store.dir + " (Supabase Auth ends it only when its tokens expire)",
+		stayValidLine(latest, old.token.Jti, renewed.token.Jti, claude.token.Jti),
 	} {
 		if !strings.Contains(stderr, line) {
 			t.Errorf("stderr lacks %q:\n%s", line, stderr)
@@ -118,36 +106,17 @@ func TestLogoutDeletesTheKeyOfAnAgentAnOlderCLIDidNotList(t *testing.T) {
 	}
 }
 
-func TestLogoutThatCannotReleaseStillDeletesAndSaysUntilWhen(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		fail func(t *testing.T, f *fakeIssuer) (why string)
-	}{
-		{"the issuer is down", func(t *testing.T, _ *fakeIssuer) string {
-			down := downIssuerURL(t)
-			t.Setenv(issuerEnv, down)
-			return `Post "` + down + `/functions/v1/issuer/release": dial tcp ` + strings.TrimPrefix(down, "http://") + ": " + refusal(t, down)
-		}},
-		{"a function without the route", func(_ *testing.T, f *fakeIssuer) string {
-			f.with(func() { f.releaseStatus = http.StatusNotFound })
-			return "the issuer answered 404 to POST /release: no route /release; the routes are /owner-key /me /pass /revoke"
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f, store := newIssuerTest(t)
-			f.loggedIn(t, store)
-			f.with(func() { f.devices["jetson-1"] = randomKey() })
-			id := requestGranted(t, f, store, 0, "jetson-1")
-			why := c.fail(t, f)
-			code, _, stderr := runMain("logout")
-			line := "the issuer did not release " + id.token.Jti + " of anna (" + why + "): it stays valid until " + passExpiry(id.token.Exp) + " and counts toward your live passes until then\n"
-			if code != 0 || !strings.HasPrefix(stderr, line) || !strings.Contains(stderr, "deleted the issuer session from "+store.dir) {
-				t.Fatalf("logout exit %d, want 0 with %q:\n%s", code, line, stderr)
-			}
-			if files := storeFiles(t, store); len(files) != 0 {
-				t.Fatalf("the store holds %v, want nothing", files)
-			}
-		})
+func TestLogoutWorksWithTheIssuerDown(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.devices["jetson-1"] = randomKey() })
+	id := requestGranted(t, f, store, 0, "jetson-1")
+	t.Setenv(issuerEnv, downIssuerURL(t))
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, stayValidLine(id.token.Exp, id.token.Jti)) {
+		t.Fatalf("logout exit %d: %s", code, stderr)
+	}
+	if files := storeFiles(t, store); len(files) != 0 {
+		t.Fatalf("the store holds %v", files)
 	}
 }
 
@@ -165,15 +134,12 @@ func TestLogoutWithoutPassesDeletesTheKeyAndTheSession(t *testing.T) {
 	if code != 0 || stdout != "" || stderr != want {
 		t.Fatalf("logout exit %d: %q %q, want %q", code, stdout, stderr, want)
 	}
-	if got := releasedJtis(f); len(got) != 0 {
-		t.Fatalf("logout released %v", got)
-	}
 	if files, want := storeFiles(t, store), []string{"default-sender", "sender_bob"}; !slices.Equal(files, want) {
 		t.Fatalf("the store holds %v, want %v", files, want)
 	}
 }
 
-func TestLogoutReleasesAPassKeptBeforeIssuerPassesExisted(t *testing.T) {
+func TestLogoutFindsAPassKeptBeforeIssuerPassesExisted(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.devices["jetson-1"] = randomKey() })
@@ -183,11 +149,8 @@ func TestLogoutReleasesAPassKeptBeforeIssuerPassesExisted(t *testing.T) {
 	}
 	code, _, stderr := runMain("logout")
 	note := store.dir + " holds no issuer-passes, so a device-access that did not list its passes kept it: logout knows the passes of anna only"
-	if code != 0 || !strings.Contains(stderr, releasedLine(id)) || !strings.Contains(stderr, note) {
+	if code != 0 || !strings.Contains(stderr, stayValidLine(id.token.Exp, id.token.Jti)) || !strings.Contains(stderr, note) {
 		t.Fatalf("logout exit %d: %s", code, stderr)
-	}
-	if got := releasedJtis(f); !slices.Equal(got, []string{id.token.Jti}) {
-		t.Fatalf("POST /release for %v", got)
 	}
 	if files := storeFiles(t, store); len(files) != 0 {
 		t.Fatalf("the store holds %v", files)
@@ -210,13 +173,9 @@ func TestARenewalListsThePassItReplaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runMain("logout")
-	if code != 0 || strings.Contains(stderr, "holds no issuer-passes") {
+	if code != 0 || strings.Contains(stderr, "holds no issuer-passes") ||
+		!strings.Contains(stderr, stayValidLine(max(old.token.Exp, renewed.token.Exp), old.token.Jti, renewed.token.Jti)) {
 		t.Fatalf("logout exit %d: %s", code, stderr)
-	}
-	want := []string{old.token.Jti, renewed.token.Jti}
-	slices.Sort(want)
-	if got := releasedJtis(f); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
-		t.Fatalf("POST /release for %v, want %v", got, want)
 	}
 }
 
@@ -237,7 +196,7 @@ func TestALogoutWhoseDeleteFailsKeepsTheListForTheNextLogout(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.devices["jetson-1"] = randomKey() })
-	id := requestGranted(t, f, store, 0, "jetson-1")
+	requestGranted(t, f, store, 0, "jetson-1")
 	iss, err := openIssuer(store)
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +209,33 @@ func TestALogoutWhoseDeleteFailsKeepsTheListForTheNextLogout(t *testing.T) {
 	if files := storeFiles(t, store); !slices.Contains(files, "issuer-passes") || !slices.Contains(files, "sender_anna") {
 		t.Fatalf("the store holds %v: the list went before the pass", files)
 	}
-	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, releasedLine(id)) {
+	if code, _, stderr := runMain("logout"); code != 0 {
+		t.Fatalf("logout again exit %d: %s", code, stderr)
+	}
+	if files := storeFiles(t, store); len(files) != 0 {
+		t.Fatalf("the store holds %v after the second logout", files)
+	}
+}
+
+// The agent's key, unlisted by an older CLI, is found through its renewal item; a logout that fails after deleting
+// that item must leave the merged list behind.
+func TestALogoutThatFailsMidwayLeavesEveryKeyForTheNextOne(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.devices["jetson-1"] = randomKey() })
+	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
+	if err := store.Delete(requestAgentsAccount); err != nil {
+		t.Fatal(err)
+	}
+	iss, err := openIssuer(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := logout(deleteRefused{fileStore: store, account: requestKeyAccount("")}, iss, &output{stdout: &stdout, stderr: &stderr}); err == nil {
+		t.Fatal("logout did not fail")
+	}
+	if code, _, stderr := runMain("logout"); code != 0 {
 		t.Fatalf("logout again exit %d: %s", code, stderr)
 	}
 	if files := storeFiles(t, store); len(files) != 0 {

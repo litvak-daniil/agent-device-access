@@ -93,7 +93,7 @@ reason is on stderr).
    `known_devices`; the device runs until `uninstall`, and a pass granted before works on it until it expires);
    `pass <user> --devices a,b [--kinds info,exec] [--days 7]` (`--days` 1 to 30); `revoke <jti>` (the jti `pass`
    printed); `devices`.
-2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 7] [--no-add]`,
+2. Owner with an issuer: `member add <email> [--devices all|a,b] [--kinds info,exec] [--days 1] [--no-add]`,
    `member list`, `member remove <email>`, `link` (prints the sign-in link), `import` ([`issuer.md`](issuer.md)).
 3. User: `use <bundle>|-`; `status`; `info <device>`; `exec <device> [--timeout-s 60] -- <command>`; with several kept
    passes, `--sender <name>` or `DEVICE_ACCESS_SENDER` picks one. With an issuer ([`issuer.md`](issuer.md)): `login
@@ -157,7 +157,7 @@ device-access: jetson-1 refused the order: kind not in token
 
 ```console
 $ device-access member add anna@example.com
-anna  anna@example.com  devices all  kinds info,exec  up to 7 days  adds devices
+anna  anna@example.com  devices all  kinds info,exec  up to 1 days  adds devices
 $ device-access link
 https://<ref>.supabase.co#<publishable key>
 ```
@@ -187,7 +187,7 @@ device-access: jetson-1 refused the order: token revoked
 ```console
 $ device-access status
 issuer https://<ref>.supabase.co (from the sign-in link in ~/.config/device-access/sign-in-link)
-member anna (anna@example.com): devices all; kinds info,exec; passes of up to 7 days; may add devices
+member anna (anna@example.com): devices all; kinds info,exec; passes of up to 1 days; may add devices
 user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
 renews itself by your rule from 2026-12-02 01:10 UTC (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again
 jetson-1  online (record published 12m0s ago, node v0.9.0)

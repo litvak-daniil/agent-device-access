@@ -91,12 +91,12 @@ issuer` from v0.8.0. The old function alone keeps failing as in step 3.
 
 ### Updating a project of v0.9.0
 
-1. `supabase db push --remote` applies `20261202120000_issuer_own_devices_release.sql`.
-2. `supabase functions deploy issuer`. Between steps 1 and 2 the old function works as before; in the other order
-   GET /me answers 500.
+1. `supabase db push --remote` applies `20261202120000_issuer_retired_keys.sql`.
+2. `supabase functions deploy issuer`.
 
-No secret changes. A CLI of v0.9.0 keeps working; its `logout` still revokes. Rollback: deploy the v0.9.0 function; it
-runs on the new schema.
+No secret changes. The v0.9.0 function runs on the new schema, between the steps and after a rollback to it; there
+members still revoke their own passes. A CLI of v0.9.0 keeps working; its `logout` gets 403 from the new function,
+deletes its passes all the same and exits 1.
 
 ## Secrets and settings the function reads
 

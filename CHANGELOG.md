@@ -5,12 +5,13 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 ## Unreleased
 
 1. README and docs shortened.
-2. `logout` releases this machine's passes instead of revoking them: they leave the cap of 8 live passes, and nothing
-   takes a place in the owner record. It also deletes this machine's keys: the next pass is for a new key.
-3. A member's rule covers the devices the member added, with the rule's kinds and days. A node key the issuer held is
-   re-registered only by the owner or by the member who added it.
-4. `member remove` revokes released passes while the owner record has room, and exits 1 naming the rest.
-5. Upgrade: `supabase/README.md`, "Updating a project of v0.9.0". A key that an older CLI made for an agent whose pass
+2. `logout` asks the issuer nothing: it deletes this machine's passes, its keys (the next pass is for a new key) and
+   the session; the passes stay valid until they expire.
+3. Only the owner revokes: `POST /revoke` answers a member 403.
+4. `member add` gives passes of up to 1 day by default (was 7).
+5. A node key the issuer held is registered again only by the owner or by the member who added it; the owner's
+   registration makes a device his.
+6. Upgrade: `supabase/README.md`, "Updating a project of v0.9.0". A key that an older CLI made for an agent whose pass
    has expired is not found by `logout`: delete its `request-key:<agent>` by hand.
 
 ## 0.9.0 (2026-12-01)

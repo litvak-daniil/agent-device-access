@@ -121,10 +121,8 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    ([`docs/issuer.md`](docs/issuer.md), "Renewal"). [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
    [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go).
 7. **`use`** keeps a bundle under the same lock. [`cli.use`](cli/user.go).
-8. **`logout`** releases this machine's passes at the issuer (nothing is published), then deletes them, the request
-   keys and the session. [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go),
-   [`cli.deleteRequestKeys`](cli/logout.go), [`issuer.release`](cli/issuer.go),
-   [`handlers.releaseRoute`](supabase/functions/issuer/handlers.ts).
+8. **`logout`** deletes this machine's passes, the request keys and the session; the issuer is not asked.
+   [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go), [`cli.deleteRequestKeys`](cli/logout.go).
 
 ## Run a command
 

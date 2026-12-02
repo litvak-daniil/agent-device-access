@@ -120,11 +120,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         "GET",
         `rules?select=sub,devices,kinds,max_days,may_add_devices&user_id=${eq(userId)}`,
       ) as RuleRow[];
-      if (rows.length === 0) return null;
-      const added = await rest("GET", `devices?select=name&added_by=${eq(userId)}&order=name.asc`) as Array<
-        { name: string }
-      >;
-      return { ...ruleOf(rows[0]), added: added.map((row) => row.name) };
+      return rows.length === 0 ? null : ruleOf(rows[0]);
     },
     async devices(names) {
       const list = encodeURIComponent(`(${names.join(",")})`); // names match wire.NamePattern: no comma or quote
@@ -174,10 +170,6 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       }
       if (outcome === "too_many") return { outcome, count: answer.count as number, limit: answer.limit as number };
       return { outcome };
-    },
-    async release(jti, by) {
-      const answer = await rpc("issuer_release", { p_jti: jti, p_by: by }) as SqlAnswer;
-      return outcomeOf("issuer_release", answer, ["released", "not_yours"]);
     },
     async upsertDevice(by, name, nodeKey) {
       const answer = await rpc("issuer_upsert_device", { p_by: by, p_name: name, p_key: nodeKey }) as SqlAnswer;
@@ -234,8 +226,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     async livePasses(userId, nowS) {
       const rows = await rest(
         "GET",
-        `passes?select=jti,exp&user_id=${eq(userId)}&revoked_at=is.null&released_at=is.null&exp=gt.${nowS}` +
-          "&order=exp.asc,jti.asc",
+        `passes?select=jti,exp&user_id=${eq(userId)}&revoked_at=is.null&exp=gt.${nowS}&order=exp.asc,jti.asc`,
       ) as LivePass[];
       return rows.map((row) => ({ jti: row.jti, exp: row.exp }));
     },
@@ -266,7 +257,6 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       return {
         outcome,
         revoked: answer.revoked as string[],
-        left: answer.left as LivePass[],
         revSeq: answer.rev_seq as number,
         timestampUs: answer.timestamp_us as number,
         jtis: answer.jtis as string[],

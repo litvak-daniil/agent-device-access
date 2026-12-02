@@ -146,8 +146,6 @@ type fakeIssuer struct {
 	devicesStatus int
 	revokeStatus  int
 	revoked       []string
-	released      []string
-	releaseStatus int    // 404 plays a function deployed before POST /release
 	tamper        string // "invite", "jti", "sender" or "escapes"
 
 	aal        string
@@ -170,7 +168,6 @@ type fakeIssuer struct {
 
 	admin               bool
 	rule                *ruleAnswer
-	added               []string // the caller's own devices, which his rule covers too
 	members             map[string]contractMember
 	memberRequests      []contractMember
 	liveOfMember        []string
@@ -280,19 +277,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(w, f.revokeStatus, answer)
 		}
-	case "POST /release":
-		var body contractRevoke
-		if decode(f.t, w, r, &body) {
-			f.released = append(f.released, body.Jti)
-			if f.releaseStatus != 0 {
-				reply(w, f.releaseStatus, map[string]any{"error": "no route /release; the routes are /owner-key /me /pass /revoke"})
-				return
-			}
-			if pass, ok := f.granted[body.Jti]; ok {
-				pass.released = true
-			}
-			reply(w, http.StatusOK, map[string]any{"released": body.Jti})
-		}
 	case "POST /sign-invite":
 		if f.adderRefused(w, route) {
 			return
@@ -329,9 +313,6 @@ func (f *fakeIssuer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			f.devices[body.Name] = body.Key
-			if !f.admin {
-				f.added = append(f.added, body.Name)
-			}
 			reply(w, http.StatusOK, map[string]any{"ok": true})
 		}
 	default:
@@ -477,9 +458,8 @@ func (f *fakeIssuer) token(w http.ResponseWriter, r *http.Request) {
 }
 
 type grantedPass struct {
-	exp      float64
-	revoked  bool
-	released bool
+	exp     float64
+	revoked bool
 }
 
 const (
@@ -504,7 +484,7 @@ func (f *fakeIssuer) pass(w http.ResponseWriter, r *http.Request) {
 	if isAllDevices(body.Devices) {
 		body.Devices = nil
 		for _, name := range slices.Sorted(maps.Keys(f.devices)) {
-			if body.Sub != nil || f.rule == nil || f.covers(name) {
+			if body.Sub != nil || f.rule == nil || f.rule.covers(name) {
 				body.Devices = append(body.Devices, name)
 			}
 		}
@@ -564,7 +544,7 @@ func (f *fakeIssuer) insideRule(body contractPass) bool {
 		return false
 	}
 	for _, device := range body.Devices {
-		if !f.covers(device) {
+		if !f.rule.covers(device) {
 			return false
 		}
 	}
@@ -574,10 +554,6 @@ func (f *fakeIssuer) insideRule(body contractPass) bool {
 		}
 	}
 	return true
-}
-
-func (f *fakeIssuer) covers(device string) bool {
-	return f.rule != nil && (f.rule.covers(device) || slices.Contains(f.added, device))
 }
 
 func (f *fakeIssuer) adderRefused(w http.ResponseWriter, route string) bool {
@@ -597,7 +573,7 @@ func (f *fakeIssuer) me(w http.ResponseWriter) {
 	for _, name := range slices.Sorted(maps.Keys(f.devices)) {
 		device := map[string]string{"name": name, "node_key": f.devices[name]}
 		all = append(all, device)
-		if f.covers(name) {
+		if f.rule != nil && f.rule.covers(name) {
 			registered = append(registered, device)
 		}
 	}
@@ -608,7 +584,7 @@ func (f *fakeIssuer) me(w http.ResponseWriter) {
 	if !f.noLive {
 		live := []string{}
 		for _, jti := range slices.Sorted(maps.Keys(f.granted)) {
-			if pass := f.granted[jti]; !pass.revoked && !pass.released && pass.exp > float64(time.Now().Unix()) {
+			if pass := f.granted[jti]; !pass.revoked && pass.exp > float64(time.Now().Unix()) {
 				live = append(live, jti)
 			}
 		}

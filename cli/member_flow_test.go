@@ -229,7 +229,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	code, stdout, stderr := runMain("member", "add", "dora@example.com")
-	if code != 0 || stdout != "dora  dora@example.com  devices all  kinds info,exec  up to 7 days  adds devices\n" ||
+	if code != 0 || stdout != "dora  dora@example.com  devices all  kinds info,exec  up to 1 days  adds devices\n" ||
 		!strings.Contains(stderr, "added dora@example.com as dora, a new user of the project, confirmed, without a password: they sign in with Google under that email") {
 		t.Fatalf("member add exit %d: %q %s", code, stdout, stderr)
 	}
@@ -245,7 +245,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	}
 	f.with(func() {
 		want := []contractMember{
-			{Email: "dora@example.com", Devices: []string{"*"}, Kinds: []string{"info", "exec"}, MaxDays: 7, MayAddDevices: true},
+			{Email: "dora@example.com", Devices: []string{"*"}, Kinds: []string{"info", "exec"}, MaxDays: 1, MayAddDevices: true},
 			{Email: "dora@example.com", Devices: []string{"jetson-1", "pi-2"}, Kinds: []string{"info"}, MaxDays: 3},
 		}
 		if len(f.memberRequests) != 2 || !sameMember(f.memberRequests[0], want[0]) || !sameMember(f.memberRequests[1], want[1]) {
@@ -254,7 +254,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	})
 	runMain("member", "add", "eve@example.com")
 	if code, stdout, _ := runMain("member", "list"); code != 0 ||
-		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices all  kinds info,exec  up to 7 days  adds devices\n" {
+		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices all  kinds info,exec  up to 1 days  adds devices\n" {
 		t.Fatalf("member list exit %d: %q", code, stdout)
 	}
 	f.with(func() { f.liveOfMember = []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} })
@@ -314,23 +314,6 @@ func TestMemberRemoveSaysWhatWentAndWhatStays(t *testing.T) {
 	}
 }
 
-func TestMemberRemoveNamesTheReleasedPassesThatStayValid(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	runMain("member", "add", "dora@example.com")
-	revoked, left := strings.Repeat("d", 32), strings.Repeat("e", 32)
-	f.with(func() {
-		f.liveOfMember = []string{revoked}
-		f.removeFields = map[string]any{"not_revoked": []map[string]any{{"jti": left, "exp": 1795187811}}}
-	})
-	code, _, stderr := runMain("member", "remove", "dora@example.com")
-	want := "no room in the owner record for every released pass of dora@example.com; still valid: " + left + " until " + passExpiry(1795187811) +
-		"; run the same device-access member remove again once a listed pass has left the record (a day after it expires)"
-	if code != 1 || !strings.Contains(stderr, "their live passes are revoked (1: "+revoked+")") || !strings.Contains(stderr, want) {
-		t.Fatalf("member remove exit %d: %s", code, stderr)
-	}
-}
-
 func sameMember(a, b contractMember) bool {
 	return a.Email == b.Email && slices.Equal(a.Devices, b.Devices) && slices.Equal(a.Kinds, b.Kinds) && a.MaxDays == b.MaxDays && a.MayAddDevices == b.MayAddDevices
 }
@@ -354,29 +337,6 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	})
 	if code, _, stderr := runMain("add", "pi-8", "--wait", "1m"); code != 1 || !strings.Contains(stderr, "the issuer answered 403 to POST /sign-invite: /sign-invite is for the owner and for the members who may add devices") {
 		t.Fatalf("add without the flag exit %d: %s", code, stderr)
-	}
-}
-
-func TestAMemberUsesTheDevicesTheyAdded(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	newFakeDevice(t, f, "jetson-1")
-	pi := newFakeDevice(t, f, "pi-7")
-	f.with(func() {
-		f.admin, f.added = false, []string{"pi-7"}
-		f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"jetson-1"}, Kinds: []string{"info", "exec"}, MaxDays: 3, MayAddDevices: true}
-	})
-	code, stdout, stderr := runMain("exec", "pi-7", "--", "true")
-	id, err := loadIdentity(store, "")
-	if err != nil || code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || !names(id, "jetson-1") || !names(id, "pi-7") {
-		t.Fatalf("exec exit %d: %q %s; %+v %v", code, stdout, stderr, id.token, err)
-	}
-	if got := pi.received(t); len(got) != 1 || got[0] != id.pass {
-		t.Fatalf("pi-7 got %d orders", len(got))
-	}
-	code, stdout, stderr = runMain("devices")
-	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key ") || !strings.Contains(stdout, "\npi-7  node key ") {
-		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
 	}
 }
 

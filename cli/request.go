@@ -153,12 +153,11 @@ func coverErr(me meAnswer, device string) error {
 		return fmt.Errorf("no pass of yours names %s, and %s has no rule in this group: ask the owner to run device-access member add %s", device, who, who)
 	}
 	rule := *me.Rule
-	registered := registeredNames(me)
-	// registered also holds the member's own devices, which rule.Devices does not name.
-	if !rule.covers(device) && !slices.Contains(registered, device) {
+	if !rule.covers(device) {
 		return fmt.Errorf("no pass of yours names %s, and your rule covers only %s: a pass comes only from your rule, so ask the owner to widen it: %s",
 			device, withoutControls(devicesText(rule.Devices)), widenCommand(who, rule, device))
 	}
+	registered := registeredNames(me)
 	if !slices.Contains(registered, device) {
 		return fmt.Errorf("the issuer has no device %s (it holds %s): check the name with device-access devices", device, withoutControls(strings.Join(registered, ",")))
 	}
@@ -229,7 +228,7 @@ func passFor(store Store, iss *issuer, wanted passRequest, me meAnswer) (identit
 }
 
 // getPass asks the issuer for the pass `asked` on this machine's key of asked.Agent and keeps it: listed in
-// issuer-passes first (logout releases it from then on), then its renewal item (a pass is never stored without the
+// issuer-passes first (logout deletes it from then on), then its renewal item (a pass is never stored without the
 // request that renews it), then the pass as sender:<name>. The one way a pass from the issuer reaches the store, for
 // request, firstPass and checkedPass alike; the caller holds the renewal lock and makes it the default user or not.
 func getPass(store Store, iss *issuer, asked passRequest) (identity, error) {

@@ -135,10 +135,10 @@ checked by `go test ./internal/issuervectors`; the TypeScript tests compare agai
 
 ### 3.9 A cap on each user's live passes
 
-A user holds at most 8 live passes (unrevoked, unreleased, unexpired) not granted via `owner`: `issuer_grant` counts
-them under a per-user advisory lock, and `POST /pass` answers 409 with the time the first of them expires and that
-`logout` on another machine frees places; nothing is recorded. 8 is the number of places member remove has (§3.12.3).
-`logout` releases its passes (`POST /release`): out of the cap and of GET /me's `live`, nothing published.
+A user holds at most 8 live passes (unrevoked, unexpired) not granted via `owner`: `issuer_grant` counts them under a
+per-user advisory lock, and `POST /pass` answers 409 with the time the first of them expires; nothing is recorded. 8 is
+the number of places member remove has (§3.12.3). Only the owner revokes, so `logout` asks the issuer nothing and a
+place frees when a pass expires; passes are 1 day by default.
 
 ### 3.10 Renewal of a pass from the issuer, in the CLI
 
@@ -204,15 +204,13 @@ Migration `20261201200000_issuer_rules_only.sql`; the SQL scenarios are `supabas
    `issuer_revoke_member` take too): no rule is `no_rule`, a pass the rule does not cover `outside_rule`, both a 409
    "your rule changed while the pass was being signed: run the command again"; the cap of §3.9 counts the passes not
    via `owner`.
-3. **Room in the owner record.** One record lists at most 24. Every revoke that adds a jti (a user's own, a v0.9.0
-   `logout`, the owner's revoke of one pass, a narrowed rule's) and `/import` stop at 16 listed (409, nothing stored).
-   Only member remove fills the last 8 (`issuer_revoke_member` with `p_remove`), so it always lists every unreleased
-   live pass of a member (§3.9), unless an earlier member remove's passes are still listed. Released passes take what
-   room is left, the latest to expire first; the rest are named with their exp (`not_revoked`), and the CLI exits 1.
-   A member remove that finds no room deletes the rule and the devices all the same and answers 409 with each pass
-   that stays valid and its exp. A revoke of a jti listed already adds nothing: it stores and publishes the next
-   record whatever the count. Rejected: three levels (users 8, the owner 16, member remove 24), which halves the
-   places users' revokes use; revisit when users' revokes fill the 16 the owner's single revokes need.
+3. **Room in the owner record.** One record lists at most 24. Every revoke that adds a jti (the owner's revoke of one
+   pass, a narrowed rule's) and `/import` stop at 16 listed (409, nothing stored). Only member remove fills the last 8
+   (`issuer_revoke_member` with `p_remove`), so it always lists every live pass of a member (§3.9), unless an earlier
+   member remove's passes are still listed. A member remove that finds no room deletes the rule and the devices all
+   the same and answers 409 with each pass that stays valid and its exp. A revoke of a jti listed already adds
+   nothing: it stores and publishes the next record whatever the count. Members do not revoke: v0.9.0's logout
+   revoked, and one member's logouts of a day filled the 16 on a live project.
 4. **Member remove in two steps.** `issuer_member_remove(p_by, p_user_id, p_email)`, under the user's grant lock,
    deletes the rule and the devices the member added, with no publication and no room needed, and answers `live`,
    `listed`, `owner_passes` and `found`. Then the function checks the board (§3.8.2), `issuer_revoke_member` revokes

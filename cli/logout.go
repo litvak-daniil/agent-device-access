@@ -38,7 +38,7 @@ func recordIssued(store Store, id identity) error {
 	return writeJSON(store, issuerPassesAccount, held)
 }
 
-// logout releases rather than revokes: a revoke takes one of the owner record's places, which every revoke shares.
+// logout asks the issuer nothing: only the owner revokes, so the passes stay valid until they expire.
 func logout(store Store, iss *issuer, out *output) error {
 	unlock, err := lockRenewal(runOutLockPatience)
 	if err != nil {
@@ -52,16 +52,6 @@ func logout(store Store, iss *issuer, out *output) error {
 	if !listed && len(ours) > 0 {
 		out.say("%s holds no %s, so a device-access that did not list its passes kept it: logout knows the passes of %s only; one such a version got under another name (request --agent) stays valid until its exp, and device-access status --sender <name> shows it",
 			store.Where(), issuerPassesAccount, strings.Join(ours, ", "))
-	}
-	for _, jti := range slices.Sorted(maps.Keys(held)) {
-		pass := held[jti]
-		until := passExpiry(float64(pass.Exp))
-		if err := releaseHeld(iss, jti); err != nil {
-			out.say("the issuer did not release %s of %s (%s): it stays valid until %s and counts toward your live passes until then",
-				jti, pass.Sub, withoutControls(err.Error()), until)
-			continue
-		}
-		out.say("released %s, a pass of %s this machine held: it no longer counts toward your live passes (valid until %s)", jti, pass.Sub, until)
 	}
 	agents, err := requestAgents(store, ours)
 	if err != nil {
@@ -82,6 +72,14 @@ func logout(store Store, iss *issuer, out *output) error {
 		return err
 	}
 	out.say("deleted the issuer session from %s (Supabase Auth ends it only when its tokens expire)", store.Where())
+	if len(held) > 0 {
+		var latest int64
+		for _, pass := range held {
+			latest = max(latest, pass.Exp)
+		}
+		out.say("the passes this machine held stay valid until %s at the latest; if a key may have leaked, ask the owner to revoke them: %s",
+			passExpiry(float64(latest)), strings.Join(slices.Sorted(maps.Keys(held)), ", "))
+	}
 	if iss != nil && !iss.fromEnv {
 		out.say("the sign-in link stays (%s): device-access login logs in again; delete that file to forget the group", iss.source)
 	}
@@ -148,14 +146,7 @@ func issuerPassOf(store Store, name string) (identity, bool, error) {
 	return id, id.token.SenderKey == r.SenderKey, nil
 }
 
-func releaseHeld(iss *issuer, jti string) error {
-	if iss == nil {
-		return needIssuer("releasing a pass")
-	}
-	return iss.release(jti)
-}
-
-// deletePasses deletes the items of the passes logout released or tried to: sender:<name> and renewal:<name> of each
+// deletePasses deletes the items of the passes logout found: sender:<name> and renewal:<name> of each
 // name, default-sender when it names one of them, and last issuer-passes, so that a delete that fails before it leaves
 // the list for the next logout.
 func deletePasses(store Store, names []string) error {
@@ -178,7 +169,8 @@ func deletePasses(store Store, names []string) error {
 	return nil
 }
 
-// requestAgents also reads the agents of the passes found: a CLI before request-agents did not list their keys.
+// requestAgents adds the agents of the passes found, which a CLI before request-agents did not list, and stores the
+// list before any delete: a logout that fails midway has deleted the renewal items they were found in.
 func requestAgents(store Store, names []string) ([]string, error) {
 	agents, err := readJSON[map[string]bool](store, requestAgentsAccount)
 	if err != nil {
@@ -191,6 +183,11 @@ func requestAgents(store Store, names []string) ([]string, error) {
 		}
 		if r.Agent != "" {
 			agents[r.Agent] = true
+		}
+	}
+	if len(agents) > 0 {
+		if err := writeJSON(store, requestAgentsAccount, agents); err != nil {
+			return nil, err
 		}
 	}
 	return slices.Sorted(maps.Keys(agents)), nil

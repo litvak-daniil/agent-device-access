@@ -152,7 +152,7 @@ func runMember(e *env, args []string) error {
 		flags := flag.NewFlagSet("member add", flag.ContinueOnError)
 		devices := flags.String("devices", "all", "")
 		kinds := flags.String("kinds", "info,exec", "")
-		days := flags.Int("days", 7, "")
+		days := flags.Int("days", 1, "")
 		noAdd := flags.Bool("no-add", false, "")
 		email, rest, err := positional(args[1:], flags)
 		if err != nil || len(rest) > 0 {
@@ -220,7 +220,7 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 				len(answer.Revoked), withoutControls(strings.Join(answer.Revoked, ",")), answer.RevSeq)
 		}
 		out.say("updated the rule of %s (%s): %s", who, withoutControls(answer.Sub), revoked)
-		return releasedLeft(who, answer.NotRevoked, "member add")
+		return nil
 	}
 	created := "an existing user of the project"
 	if answer.UserCreated {
@@ -320,17 +320,5 @@ func memberRemove(iss *issuer, email string, out *output) error {
 	default:
 		return errors.New(who + " has no rule, added no device and holds no live pass: nothing changed")
 	}
-	return releasedLeft(who, answer.NotRevoked, "member remove")
-}
-
-// releasedLeft fails the command when released passes did not fit, so the owner runs it again later.
-func releasedLeft(who string, left []struct {
-	Jti string `json:"jti"`
-	Exp int64  `json:"exp"`
-}, command string) error {
-	if len(left) == 0 {
-		return nil
-	}
-	return fmt.Errorf("no room in the owner record for every released pass of %s%s; run the same device-access %s again once a listed pass has left the record (a day after it expires)",
-		who, stillLive(left), command)
+	return nil
 }
