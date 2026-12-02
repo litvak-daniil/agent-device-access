@@ -10,7 +10,7 @@ does not hold:
   S11 a user of its own: an info-only pass is refused exec; with the S4 bundle exec prints stdout and stderr, exits 3.
   S12 a revoked pass is refused within 6 minutes; the S4 bundle still works.
   S6  `update` to the second build exits 0; info, exec and check then work.
-  S7  `rollback` exits 0; info, exec and check then work.
+  S7  `update --rollback` exits 0; info, exec and check then work.
   S8  `update` to a broken candidate exits 1 saying "rolled back"; info, exec and check then work.
   S13 `remove`: devices lists none and no pass names it; the S4 bundle still runs on the device.
   S5  `uninstall --purge` leaves no service and no installed path.
@@ -385,7 +385,7 @@ def update_and_roll_back(
     updated = run([*cli, "update", name, "--download-url", url, "--sha256", sha256], env, timeout_s=UPDATE_TIMEOUT_S)
     expect(updated.returncode == 0, "S6", f"update exited {updated.returncode}")
     runs_version(cli, device, env, "S6", version_of(next_binary))
-    rolled = run([*cli, "rollback", name], env, timeout_s=UPDATE_TIMEOUT_S)
+    rolled = run([*cli, "update", name, "--rollback"], env, timeout_s=UPDATE_TIMEOUT_S)
     expect(rolled.returncode == 0, "S7", f"rollback exited {rolled.returncode}")
     runs_version(cli, device, env, "S7", version_of(binary))
 
