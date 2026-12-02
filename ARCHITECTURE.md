@@ -129,10 +129,10 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go).
 6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0, 1 and 4
    (an order id, kind and reply key; a pass the owner key signed; an order the pass's sender key signed) before an
-   order takes a place in the queue; an order under a pass that does not name this device, is revoked, or is expired
-   once the clock's sources agree takes at most half of it. [`relayPool.relayLoop`](node/relays.go),
+   order takes a place in the queue; an order under a pass that does not name this device, is revoked, or is expired,
+   or one issued outside the order window, takes at most half of it, the time judged once the clock's sources agree. [`relayPool.relayLoop`](node/relays.go),
    [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go), [`inbound.openOrder`](node/inbound.go),
-   [`node.openToken`](node/node.go), [`node.openOrderOfPass`](node/node.go), [`inbound.passRefused`](node/inbound.go),
+   [`node.openToken`](node/node.go), [`node.openOrderOfPass`](node/node.go), [`inbound.refusedLater`](node/inbound.go),
    [`Node.self`](node/node.go), [`dropLog.drop`](node/inbound.go).
 7. **One order at a time**, once the clock's sources agree; the direct port, with its timeouts, hands its orders to the
    same function. [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),

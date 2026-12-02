@@ -263,9 +263,10 @@ redirect of the websocket upgrade: it fails like a refused upgrade.
       the order must pass Node checks 0, 1 and 4; anything else is dropped, and drops are logged at once and then at
       most once a minute, counted by reason. At most 64 orders wait; **(v3, E30, E31)** an order whose token has no
       `hosts` entry with this node's name and key, is revoked (its `jti` is in the newest owner record the node holds)
-      or, once the clock's sources have agreed, is expired (`exp <=` the corrected time) is dropped while 32 or more
-      wait, else queued, checked and answered (checks 2, 3, 6); before the sources agree no token counts as expired
-      here.
+      or, once the clock's sources have agreed, is expired (`exp <=` the corrected time), and once they have agreed an
+      order whose signed `issued_at` is outside the window of check 8 (more than 600 s behind or more than 60 s ahead of
+      the corrected time), is dropped while 32 or more wait, else queued, checked and answered (checks 2, 3, 6, 8, or
+      its stored answer as a repeat); before the sources agree neither the expiry nor the window is judged here.
       **(v3, E17)** A copy of an order still queued or running (another event, the same order id) is dropped, so a
       long order that the sender resubmits is answered once. **(v3, E24)** A repeat (Node checks 9) gets its stored
       answer on the channel at most once per 5 s per order id (half the sender's 10 s, so a sender's copy is never the
@@ -622,15 +623,18 @@ Taken while implementing (E1-E30), each the smallest option that keeps the trust
     signed order, which only the sender and the device have, and a valid token for the sender's key. A node of v0.10.0
     reads the new lines, as JSON ignores unknown fields.
 31. E31 The channel also runs Node check 4 before an order takes a place in the queue and drops an order that fails it
-    without an answer, and lets orders under a token that is revoked, or expired once the clock's sources agree, fill
-    at most half of the queue, as orders under a token for another device. Reason: a token is no secret (it stays with
-    a member after `member remove` and after it expires, and lands in logs and commits), and the channel checked only
-    the owner's signature on it before the queue: 64 envelopes under any token ever signed for this device, each with
-    an order nobody signed, or with orders its former sender signed under his expired or revoked token, filled the
-    queue while a long `exec` ran, and the owner's order was dropped. Check 4 needs no clock, so it is a drop like checks
-    0 and 1; checks 2 and 3 are answered (a sender is told to get a new token), so their orders are only held to half.
-    Expiry is not judged before the clock's sources agree: the local clock may be far off then, and orders wait
-    unchecked (E18). Its costs: on the channel a refusal `bad order signature` is no longer sent (no sender that signs
+    without an answer, and lets orders under a token that is revoked, or expired once the clock's sources agree, and
+    orders whose signed `issued_at` is outside the window of check 8 once they agree, fill at most half of the queue, as
+    orders under a token for another device. Reason: a token is no secret (it stays with a member after `member remove`
+    and after it expires, and lands in logs and commits), and the channel checked only the owner's signature on it
+    before the queue: 64 envelopes under any token ever signed for this device, each with an order nobody signed, or
+    with orders its former sender signed under his expired or revoked token, filled the queue while a long `exec` ran,
+    and the owner's order was dropped; so did 64 orders a sender signed under a token still valid, recorded from a
+    public relay and rewrapped after their window (E24). Check 4 needs no clock, so it is a drop like checks 0 and 1;
+    checks 2, 3 and 8 are answered (a sender is told to get a new token), and a repeat gets its stored answer, so their
+    orders are only held to half. Neither the expiry nor the window is judged before the clock's sources agree: the
+    local clock may be far off then, and orders wait unchecked (E18). A sender's own copy of a long `exec`, resubmitted
+    after 600 s, also counts against that half, which drops it only while 32 or more wait. Its costs: on the channel a refusal `bad order signature` is no longer sent (no sender that signs
     its orders with the key of its own token gets one), and check 4 now comes before checks 2 and 3 there, so an
     expired or revoked token with an order its sender did not sign gets no answer instead of `token expired` or
     `token revoked`; the direct port is unchanged.

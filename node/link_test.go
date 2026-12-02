@@ -217,12 +217,29 @@ func TestPassesThatAreExpiredOrRevokedDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy
 	}
 }
 
-func TestExpiryIsNotJudgedBeforeTheQueueUntilTheClockSettles(t *testing.T) {
+func TestRecordedOrdersOutsideTheirWindowDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	pass := r.token(nil) // still valid: a stranger rewraps the orders its sender sent, recorded from a public relay
+	for name, issuedAt := range map[string]float64{"old": testNow - maxOrderAgeS - 1, "ahead": testNow + maxOrderFutureS + 1} {
+		link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+		for i := range ordersQueued + 8 {
+			recorded := r.order(fmt.Sprint(name, " ", i), map[string]any{"issued_at": issuedAt})
+			link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, recorded)))
+		}
+		legit := r.orderEvent(t, mustKey(t), orderMessage(pass, r.order("legit "+name, nil)))
+		link.in.deliver("wss://b", legit)
+		if queued, found := drainQueue(link, legit.ID); !found || queued > ordersQueued/2+1 {
+			t.Errorf("%s: %d orders queued, the owner's among them: %v; want at most %d outside the window and the owner's", name, queued, found, ordersQueued/2)
+		}
+	}
+}
+
+func TestExpiryAndTheOrderWindowAreNotJudgedBeforeTheQueueUntilTheClockSettles(t *testing.T) {
 	r := newRig(t)
 	dayAhead := time.Unix(testNow, 0).Add(24 * time.Hour) // no source has agreed yet: the local clock may be far off
 	r.node.clock = &clock.Clock{Local: func() time.Time { return dayAhead }, Monotonic: func() time.Duration { return 0 }}
 	link := newLink(r.node)
-	pass := r.token(nil) // valid at the true time, expired by the local clock
+	pass := r.token(nil) // valid at the true time, expired by the local clock, as the orders are a day old by it
 	for i := range ordersQueued {
 		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), orderMessage(pass, r.order(fmt.Sprint("valid ", i), nil))))
 	}
