@@ -52,20 +52,11 @@ func githubRelease(body string) http.HandlerFunc {
 	}
 }
 
-func addAndJoin(t *testing.T, args ...string) (int, []string, string) {
-	t.Helper()
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.joinOnSign = true })
-	code, stdout, stderr := runMain(append([]string{"add", "jetson-1"}, args...)...)
-	return code, strings.Split(strings.TrimSuffix(stdout, "\n"), "\n"), stderr
-}
-
 func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	url := serveRelease(t, githubRelease(testReleaseSHA+"  device-access-linux-arm64\n")) + "/download/" + ReleaseTag + "/device-access-linux-arm64"
-	code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
+	code, lines, stderr := addLine(t, "--download-url", url)
 	t.Logf("add printed on stdout:\n%s\nand on stderr:\n%s", strings.Join(lines, "\n"), stderr)
-	if code != 0 || len(lines) != 1 || !strings.Contains(stderr, "jetson-1 is ready") {
+	if code != 0 || len(lines) != 1 {
 		t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 	}
 	head := fmt.Sprintf(`f=$(mktemp) && curl -fsSLo "$f" '%s' && echo "%s  $f" | sha256sum -c - && chmod +x "$f" && printf '%%s\n' '`, url, testReleaseSHA)
@@ -109,12 +100,12 @@ func TestAddWithoutTheReleasesSha256StopsAndSaysWhy(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			url := serveRelease(t, c.release) + "/download/" + ReleaseTag + "/device-access-linux-arm64"
-			code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
+			code, lines, stderr := addLine(t, "--download-url", url)
 			t.Logf("add said first: %s", strings.SplitN(stderr, "\n", 2)[0])
 			if code != 1 || len(lines) != 1 || lines[0] != "" {
 				t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 			}
-			if !strings.Contains(stderr, "add prints no line without the download's sha256: ") || !strings.Contains(stderr, c.says) || strings.Contains(stderr, "waiting") {
+			if !strings.Contains(stderr, "add prints no line without the download's sha256: ") || !strings.Contains(stderr, c.says) {
 				t.Fatalf("add said %q", stderr)
 			}
 		})
@@ -155,11 +146,11 @@ func TestAddFetchesNoChecksumGivenSha256OrAnHTTPDownload(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(count))
 	defer plain.Close()
 	given := strings.Repeat("ab", 32)
-	code, lines, stderr := addAndJoin(t, "--download-url", host+"/device-access-linux-arm64", "--sha256", given, "--wait", "1m")
+	code, lines, stderr := addLine(t, "--download-url", host+"/device-access-linux-arm64", "--sha256", given)
 	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], `echo "`+given+`  $f"`) {
 		t.Fatalf("add --sha256 exit %d: %q %s", code, lines, stderr)
 	}
-	code, lines, stderr = addAndJoin(t, "--download-url", plain.URL+"/device-access-linux-arm64", "--wait", "1m")
+	code, lines, stderr = addLine(t, "--download-url", plain.URL+"/device-access-linux-arm64")
 	if code != 1 || lines[0] != "" ||
 		!strings.Contains(stderr, "add prints no line without the download's sha256: the download URL is not https, and add reads a sha256 over https only; give --sha256") {
 		t.Fatalf("add of an http download exit %d: %q %s", code, lines, stderr)

@@ -16,8 +16,7 @@ import (
 // update and update --rollback use only the orders info and exec, which every node answers, an old one too.
 
 const (
-	updateDefaultWait = 5 * time.Minute
-	// A few events a minute, well under what a relay takes from one address (docs/reference.md, "Known limits").
+	updateDefaultWait   = 5 * time.Minute
 	updatePollEvery     = 10 * time.Second
 	updateStartTimeoutS = 300
 	updateReadTimeoutS  = 20
@@ -30,7 +29,6 @@ var releaseTagShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]
 // update --rollback starts the device's upgrade --rollback instead of a new install: it takes no target.
 func runUpdate(e *env, args []string) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
-	sender := flags.String("sender", "", "")
 	version := flags.String("version", "", "")
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
@@ -40,7 +38,7 @@ func runUpdate(e *env, args []string) error {
 	if err != nil || len(rest) > 0 || *wait <= 0 {
 		return errUsage
 	}
-	u := updater{device: device, orders: channelOrders{e: e, sender: *sender, device: device}, wait: *wait, every: updatePollEvery, out: e.out}
+	u := updater{device: device, orders: hubOrders{e: e, device: device}, wait: *wait, every: updatePollEvery, out: e.out}
 	if *rollback {
 		if *version != "" || *url != "" || *sum != "" {
 			return errors.New("--rollback returns to the install before the last upgrade: give it no --version, --download-url or --sha256")
@@ -96,35 +94,33 @@ type deviceFacts struct {
 	NodeVersion string  `json:"node_version"`
 }
 
-type channelOrders struct {
+type hubOrders struct {
 	e      *env
-	sender string
 	device string
 }
 
-func (c channelOrders) info() (deviceFacts, error) {
-	answer, err := ask(c.e.store, c.e.board, c.e.iss, c.sender, c.device, "info", map[string]any{}, infoPatience, c.e.out)
+func (h hubOrders) info() (deviceFacts, error) {
+	answer, err := h.e.order(h.device, "info", map[string]any{}, "", 0)
 	if err != nil {
 		return deviceFacts{}, err
 	}
 	if answer.Decision != "accepted" {
-		return deviceFacts{}, fmt.Errorf("%s %s the order: %s", c.device, answer.Decision, answer.Reason)
+		return deviceFacts{}, fmt.Errorf("%s %s the order: %s", h.device, answer.Decision, answer.Reason)
 	}
 	var facts deviceFacts
 	if err := json.Unmarshal([]byte(answer.Output), &facts); err != nil {
-		return facts, fmt.Errorf("the info of %s is not the JSON of a node: %w", c.device, err)
+		return facts, fmt.Errorf("the info of %s is not the JSON of a node: %w", h.device, err)
 	}
 	return facts, nil
 }
 
-func (c channelOrders) exec(line string, timeoutS int) (string, int, error) {
-	patience := time.Duration(timeoutS)*time.Second + execPatienceExtra
-	answer, err := ask(c.e.store, c.e.board, c.e.iss, c.sender, c.device, "exec", map[string]any{"cmd": line, "timeout_s": timeoutS}, patience, c.e.out)
+func (h hubOrders) exec(line string, timeoutS int) (string, int, error) {
+	answer, err := h.e.order(h.device, "exec", map[string]any{"cmd": line, "timeout_s": timeoutS}, "", timeoutS)
 	if err != nil {
 		return "", 0, err
 	}
 	if answer.Decision != "accepted" || answer.ExitCode == nil {
-		return answer.Output, 0, fmt.Errorf("%s %s the order: %s", c.device, answer.Decision, answer.Reason)
+		return answer.Output, 0, fmt.Errorf("%s %s the order: %s", h.device, answer.Decision, answer.Reason)
 	}
 	return answer.Output, *answer.ExitCode, nil
 }

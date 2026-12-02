@@ -13,40 +13,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
-// Accounts of the secret store: what each item holds.
-const (
-	ownerKeyAccount      = "owner-key"      // the owner's Ed25519 seed (b64)
-	passesAccount        = "passes"         // b64 of JSON {jti: exp}: every pass granted, until a day after it expired
-	revocationsAccount   = "revocations"    // b64 of JSON {"rev_seq","timestamp_us","revoked":{jti: exp}}
-	defaultSenderAccount = "default-sender" // the user `use` stored last
-	// issuerSessionAccount: b64 of JSON {"access_token","refresh_token","expires_at","user_id","email"}, from login.
-	issuerSessionAccount = "issuer-session"
-	// issuerPassesAccount: b64 of JSON {jti: {"exp","sub"}}, every pass this machine got from the issuer for its own
-	// key (request, a pass by the rule, a renewal) until it expires, which logout deletes (cli/logout.go).
-	issuerPassesAccount = "issuer-passes"
-	// issuerNamesAccount: b64 of JSON {"<name>": true}, every <name> whose sender:<name> got a pass from the issuer,
-	// kept until logout (an expired pass leaves issuer-passes, its sender:<name> stays), which deletes them.
-	issuerNamesAccount = "issuer-names"
-	// requestAgentsAccount: b64 of JSON {"<agent>": true}, every agent name with a request-key:<agent>, for logout.
-	requestAgentsAccount = "request-agents"
-)
-
-func senderAccount(name string) string { return "sender:" + name } // `<seed>:<pass>`
-
-// renewalAccount: b64 of JSON {"jti","sender_key","devices","kinds","days","agent","granted","failed_at","failure"},
-// next to sender:<name> when `request` got that pass from the issuer: the request to send again and how its renewal
-// went (cli/renewal.go). It holds no secret.
-func renewalAccount(name string) string { return "renewal:" + name }
-
-// requestKeyAccount: the user's own Ed25519 seed (b64) that `request` made, one per agent name ("" is no agent).
-func requestKeyAccount(agent string) string {
-	if agent == "" {
-		return "request-key"
-	}
-	return "request-key:" + agent
-}
-
-// Store keeps the owner's and the users' secrets.
+// Store keeps the hub link and the session.
 type Store interface {
 	// Read returns the item, or "" and false when it does not exist.
 	Read(account string) (string, bool, error)
@@ -132,7 +99,7 @@ func (k keychain) run(stdin string, args ...string) (string, int, error) {
 		return "", exit.ExitCode(), nil
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("there is no macOS Keychain here (%v): set DEVICE_ACCESS_STORE=file or DEVICE_ACCESS_BUNDLE", err)
+		return "", 0, fmt.Errorf("there is no macOS Keychain here (%v): set DEVICE_ACCESS_STORE=file", err)
 	}
 	return string(out), 0, nil
 }

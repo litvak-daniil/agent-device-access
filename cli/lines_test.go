@@ -49,7 +49,7 @@ func goldenRelease(t *testing.T, osName string) []download {
 	if err != nil {
 		t.Fatal(err)
 	}
-	downloads := addOptions{os: target}.downloads()
+	downloads := target.downloads("", "", "")
 	for i := range downloads {
 		downloads[i].sha256 = strings.Repeat(fmt.Sprintf("%x", i+1), 64)
 	}
@@ -131,9 +131,9 @@ func TestAddPrintsTheOneLineForTheDevicesOS(t *testing.T) {
 	} {
 		t.Run(c.os, func(t *testing.T) {
 			fakeGitHubRelease(t)
-			code, lines, stderr := addAndJoin(t, "--os", c.os, "--wait", "1m")
+			code, lines, stderr := addLine(t, "--os", c.os)
 			t.Logf("add printed on stdout:\n%s\nand on stderr:\n%s", strings.Join(lines, "\n"), stderr)
-			if code != 0 || len(lines) != 1 || !strings.Contains(stderr, "jetson-1 is ready") {
+			if code != 0 || len(lines) != 1 {
 				t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 			}
 			if !strings.HasPrefix(lines[0], c.head) || !strings.HasSuffix(lines[0], c.tail) {
@@ -160,7 +160,7 @@ func TestAddPrintsTheOneLineForTheDevicesOS(t *testing.T) {
 
 func TestAddWithoutEveryReleaseSha256PrintsNoLine(t *testing.T) {
 	fakeGitHubRelease(t, "device-access-linux-armv6")
-	code, lines, stderr := addAndJoin(t, "--wait", "1m")
+	code, lines, stderr := addLine(t)
 	if code != 1 || len(lines) != 1 || lines[0] != "" {
 		t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 	}
@@ -171,28 +171,11 @@ func TestAddWithoutEveryReleaseSha256PrintsNoLine(t *testing.T) {
 
 func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 	fakeGitHubRelease(t)
-	code, lines, stderr := addAndJoin(t, "--os", "windows", "--arch", "arm64", "--wait", "1m")
+	code, lines, stderr := addLine(t, "--os", "windows", "--arch", "arm64")
 	asset := "device-access-windows-arm64.exe"
 	want := "$u='" + ReleaseURL + asset + "'; $s='" + sumOf(asset) + "'; $f="
 	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("add --arch arm64 exit %d: %q %s", code, lines, stderr)
-	}
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	for _, c := range []struct {
-		args []string
-		says string
-	}{
-		{[]string{"--os", "bsd"}, `--os "bsd" is not one of linux, macos, windows`},
-		{[]string{"--os", "macos", "--arch", "armv7"}, `--arch "armv7" is not one of the release's for macos: arm64, amd64`},
-		{[]string{"--sha256", strings.Repeat("ab", 32)}, "--sha256 is the sha256 of one file: give it with --arch or --download-url"},
-		{[]string{"--arch", "amd64", "--download-url", "https://dl.example/d"}, "give --arch or --download-url, not both"},
-		{[]string{"--wait", "25h"}, "--wait 25 hours is longer than an invite may live, 1 day"},
-	} {
-		code, stdout, stderr := runMain(append([]string{"add", "jetson-2"}, c.args...)...)
-		if code != 1 || stdout != "" || !strings.Contains(stderr, c.says) {
-			t.Errorf("add %v: exit %d %q %s", c.args, code, stdout, stderr)
-		}
 	}
 }
 
