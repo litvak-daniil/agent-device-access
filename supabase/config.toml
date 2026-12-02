@@ -1,8 +1,7 @@
-# The issuer's Supabase project as code: `supabase config push` sends [auth] to the linked project, and
-# `supabase functions deploy issuer` reads [functions.issuer]. Only the keys written here are pushed.
+# The hub's Supabase project as code: `supabase config push` sends [auth] to the linked project, and
+# `supabase functions deploy hub` reads [functions.hub]. Only the keys written here are pushed.
 # Every key name is from the Supabase CLI config reference, https://supabase.com/docs/guides/local-development/cli/config,
-# and its schema for CLI 3.4.0, https://supabase.com/schemas/config/v1.json; `supabase config validate` passes on
-# this file (CLI 3.4.0).
+# and its schema for CLI 3.4.0, https://supabase.com/schemas/config/v1.json.
 
 project_id = "agent-device-access"
 
@@ -40,12 +39,12 @@ client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
 
 [auth.mfa.totp]
-# The second factor is optional (design §3.11): `device-access mfa enroll` adds a TOTP factor, and from then on the
-# issuer asks the owner's commands for a session that used it (`login` asks for its code, so the session is aal2).
+# The second factor is optional: `device-access mfa enroll` adds a TOTP factor, and from then on the hub asks the
+# owner's calls for a session that used it (`login` asks for its code, so the session is aal2).
 # Written out so `config push` keeps TOTP on.
 enroll_enabled = true
 verify_enabled = true
 
-[functions.issuer]
-# The platform rejects a call without a JWT; the function then checks the caller with Auth itself (GET /auth/v1/user).
-verify_jwt = true
+[functions.hub]
+# /join has no session; the function checks every other caller with Auth itself (GET /auth/v1/user).
+verify_jwt = false

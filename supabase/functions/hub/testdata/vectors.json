@@ -1,0 +1,43 @@
+{
+  "seed": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "public_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "blobs": [
+    {
+      "typ": "order",
+      "payload": {
+        "v": 4,
+        "typ": "order",
+        "order_id": "0123456789abcdef0123456789abcdef",
+        "sub": "anna/claude",
+        "host": "jetson",
+        "host_key": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+        "kind": "exec",
+        "args": {
+          "cmd": "uname -a && echo done > /dev/null",
+          "timeout_s": 30
+        },
+        "issued_at": 1796256000,
+        "exp": 1796256300
+      },
+      "blob": "eyJ2Ijo0LCJ0eXAiOiJvcmRlciIsIm9yZGVyX2lkIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJzdWIiOiJhbm5hL2NsYXVkZSIsImhvc3QiOiJqZXRzb24iLCJob3N0X2tleSI6IlFFRkNRMFJGUmtkSVNVcExURTFPVDFCUlVsTlVWVlpYV0ZsYVcxeGRYbDgiLCJraW5kIjoiZXhlYyIsImFyZ3MiOnsiY21kIjoidW5hbWUgLWEgXHUwMDI2XHUwMDI2IGVjaG8gZG9uZSBcdTAwM2UgL2Rldi9udWxsIiwidGltZW91dF9zIjozMH0sImlzc3VlZF9hdCI6MTc5NjI1NjAwMCwiZXhwIjoxNzk2MjU2MzAwfQ.KPpw3ZcsoELUW3X3pn9RMwFP20_4Wqdw44dGDUc3OGVP01tqOFYiUp_FHy3wXS87mlSJFznkaev9K-qCSU9GAA"
+    },
+    {
+      "typ": "invite",
+      "payload": {
+        "v": 4,
+        "typ": "invite",
+        "name": "jetson",
+        "owner_key": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "hub": "https://hub.example.invalid",
+        "hub_key": "sb_publishable_test",
+        "token": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+        "kinds": [
+          "info",
+          "exec"
+        ],
+        "exp": 1796259600
+      },
+      "blob": "eyJ2Ijo0LCJ0eXAiOiJpbnZpdGUiLCJuYW1lIjoiamV0c29uIiwib3duZXJfa2V5IjoiQTZFSHZfUE9FTDRkY04wWTUwdkFtV2ZrMWpDYnBRMWZIZHlHWkJKVk1iZyIsImh1YiI6Imh0dHBzOi8vaHViLmV4YW1wbGUuaW52YWxpZCIsImh1Yl9rZXkiOiJzYl9wdWJsaXNoYWJsZV90ZXN0IiwidG9rZW4iOiJJQ0VpSXlRbEppY29LU29yTEMwdUx6QXhNak0wTlRZM09EazZPenc5UGo4Iiwia2luZHMiOlsiaW5mbyIsImV4ZWMiXSwiZXhwIjoxNzk2MjU5NjAwfQ.zqflQVASiGP8JFcEqUd-vFmTYc3N4u-Msa5B0MIF9vFLDdFZ5Vf8SwhLXGGtvCQWGEl6aU0v_YgQdUoeroBhDw"
+    }
+  ]
+}

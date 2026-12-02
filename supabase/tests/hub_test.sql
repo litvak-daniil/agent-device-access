@@ -1,0 +1,293 @@
+-- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"): pgTAP scenarios
+-- that `supabase test db` runs in this one transaction and rolls back. A caller is played by `set local role` and the
+-- claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as the function hub's
+-- service role calls them.
+-- Run: supabase start, supabase db reset, supabase test db (supabase/README.md).
+begin;
+create extension if not exists pgtap with schema extensions;
+set local search_path = extensions, public;
+
+select plan(74);
+
+-- ---- the users: an owner, members anna and bob, eve (no member), the devices sql-jetson and sql-pi
+
+insert into auth.users (id, email) values
+  ('00000000-0000-4000-8000-00000000000a', 'sql-owner@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000a1', 'sql-anna@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000b0', 'sql-bob@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000c0', 'sql-carl@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000e0', 'sql-eve@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000d1', 'device-sql-jetson-00000001@devices.invalid'),
+  ('00000000-0000-4000-8000-0000000000d2', 'device-sql-pi-00000002@devices.invalid'),
+  ('00000000-0000-4000-8000-0000000000d3', 'device-sql-new-00000003@devices.invalid');
+
+insert into public.hub_devices (name, user_id, node_key, kinds, added_by) values
+  ('sql-jetson', '00000000-0000-4000-8000-0000000000d1', rpad('jetson', 43, 'k'), '{echo,exec}',
+   '00000000-0000-4000-8000-00000000000a'),
+  ('sql-pi', '00000000-0000-4000-8000-0000000000d2', rpad('pi', 43, 'k'), '{echo}',
+   '00000000-0000-4000-8000-00000000000a');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a1', 'sql-anna@example.invalid', 'sql-anna', '{sql-jetson}', '{echo}'),
+  ('00000000-0000-4000-8000-0000000000b0', 'sql-bob@example.invalid', 'sql-bob', '{*}', '{echo,exec}');
+
+-- The caller auth.uid() names; a role switch follows it.
+create function pg_temp.claims(p_id text) returns void language plpgsql as $$
+begin
+  perform set_config('request.jwt.claims', json_build_object('sub', p_id, 'role', 'authenticated')::text, true);
+end
+$$;
+
+-- An order as POST /order stores it: the outcome of hub_order_add. p_member null is the owner.
+create function pg_temp.order_add(p_by text, p_member text, p_id text, p_device text, p_kind text,
+                                  p_exp_in_s integer default 300, p_node_key text default null) returns text
+language sql as $$
+  select public.hub_order_add(p_by::uuid, p_member, p_id, p_device,
+                              coalesce(p_node_key, rpad(replace(p_device, 'sql-', ''), 43, 'k')),
+                              coalesce(p_member, 'owner'), p_kind, 'blob-' || p_id,
+                              extract(epoch from now())::double precision + p_exp_in_s)
+$$;
+
+-- ---- 1. hub_order_add: the rule and the device read again (o1..o4 are stored)
+
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('1', 32), 'sql-jetson', 'echo'),
+          'granted', 'anna orders echo on sql-jetson, inside her rule');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000b0', 'sql-bob', repeat('2', 32), 'sql-pi', 'echo'),
+          'granted', 'bob (devices *) orders echo on sql-pi');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000b0', 'sql-bob', repeat('3', 32), 'sql-jetson', 'exec'),
+          'granted', 'bob orders exec on sql-jetson');
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('4', 32), 'sql-pi', 'echo'),
+          'granted', 'the owner orders without a member row');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('5', 32), 'sql-pi', 'echo'),
+          'changed', 'anna''s rule does not name sql-pi');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('5', 32), 'sql-jetson', 'exec'),
+          'changed', 'anna''s rule does not allow exec');
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('5', 32), 'sql-pi', 'exec'),
+          'changed', 'sql-pi does not allow exec, for the owner either');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('5', 32), 'sql-jetson', 'echo',
+                            300, rpad('other', 43, 'k')),
+          'changed', 'a node key other than the one signed');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-renamed', repeat('5', 32), 'sql-jetson', 'echo'),
+          'changed', 'a member name other than the one signed');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000e0', 'sql-eve', repeat('5', 32), 'sql-jetson', 'echo'),
+          'changed', 'eve has no member row');
+select is((select count(*)::integer from public.hub_orders where order_id = repeat('5', 32)), 0,
+          'a changed order is not stored');
+select is((select count(*)::integer from public.hub_audit where action = 'order' and detail ->> 'order_id' = repeat('1', 32)),
+          1, 'a granted order has its audit row');
+
+-- ---- 2. who sees which rows
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+select is((select array_agg(order_id order by order_id) from public.hub_orders),
+          array[repeat('1', 32), repeat('3', 32)], 'sql-jetson sees its own orders only');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d2');
+set local role authenticated;
+select is((select array_agg(order_id order by order_id) from public.hub_orders),
+          array[repeat('2', 32), repeat('4', 32)], 'sql-pi sees its own orders only, never sql-jetson''s');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a1');
+set local role authenticated;
+select is((select array_agg(order_id order by order_id) from public.hub_orders), array[repeat('1', 32)],
+          'anna sees only the order she asked');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
+set local role authenticated;
+select is((select array_agg(order_id order by order_id) from public.hub_orders),
+          array[repeat('2', 32), repeat('3', 32)], 'bob sees only the orders he asked');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000e0');
+set local role authenticated;
+select is((select count(*)::integer from public.hub_orders), 0, 'eve sees no order');
+select throws_ok('select * from public.hub_devices', '42501', null, 'authenticated cannot read hub_devices');
+select throws_ok('select * from public.hub_members', '42501', null, 'authenticated cannot read hub_members');
+select throws_ok('select * from public.hub_invites', '42501', null, 'authenticated cannot read hub_invites');
+select throws_ok('select * from public.hub_audit', '42501', null, 'authenticated cannot read hub_audit');
+select throws_ok('insert into public.hub_orders (order_id) values (repeat(''9'', 32))', '42501', null,
+                 'authenticated cannot insert an order');
+select throws_ok('update public.hub_orders set status = ''taken''', '42501', null,
+                 'authenticated cannot update an order');
+select throws_ok($$select public.hub_order_add(null, null, null, null, null, null, null, null, null)$$, '42501', null,
+                 'authenticated cannot call the function hub''s SQL functions');
+reset role;
+
+set local role anon;
+select throws_ok('select * from public.hub_orders', '42501', null, 'anon cannot read hub_orders');
+select throws_ok('select * from public.hub_answers', '42501', null, 'anon cannot read hub_answers');
+select throws_ok('select * from public.hub_members', '42501', null, 'anon cannot read hub_members');
+select throws_ok($$select public.node_take('x')$$, '42501', null, 'anon cannot call node_take');
+reset role;
+
+select is(
+  (select count(*)::integer from pg_catalog.pg_proc as p join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname like 'hub\_%'
+     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))),
+  0, 'no hub_* SQL function is executable by anon or authenticated');
+select is(
+  (select array_agg(p.proname::text order by p.proname) from pg_catalog.pg_proc as p
+   join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname in ('node_take', 'node_answer', 'order_ring')
+     and has_function_privilege('authenticated', p.oid, 'execute')
+     and not has_function_privilege('anon', p.oid, 'execute')
+     and not has_function_privilege('service_role', p.oid, 'execute')),
+  array['node_answer', 'node_take', 'order_ring'], 'the RPCs are executable by authenticated only');
+
+-- ---- 3. node_take
+
+-- o6: an order of sql-jetson whose exp passed before the take.
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('6', 32), 'sql-jetson', 'echo', -10),
+          'granted', 'an order that expires before the take is stored');
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a1');
+set local role authenticated;
+select throws_ok($$select public.node_take('v-test')$$, 'P0001', 'not a device', 'a member is not a device');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+select is(public.node_take('v-test') -> 'orders',
+          jsonb_build_array(jsonb_build_object('order_id', repeat('1', 32), 'signed', 'blob-' || repeat('1', 32)),
+                            jsonb_build_object('order_id', repeat('3', 32), 'signed', 'blob-' || repeat('3', 32))),
+          'sql-jetson takes its new unexpired orders, with their blobs');
+select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'a second take returns nothing');
+select is(jsonb_typeof(public.node_take('v-test') -> 'now'), 'number', 'node_take returns the hub''s time');
+reset role;
+
+select is((select status from public.hub_orders where order_id = repeat('6', 32)), 'expired',
+          'the take expired the order past its exp');
+select is((select array_agg(status order by order_id) from public.hub_orders
+           where order_id in (repeat('1', 32), repeat('3', 32))), array['taken', 'taken'], 'the taken orders are taken');
+select ok((select taken_at is not null from public.hub_orders where order_id = repeat('1', 32)), 'taken_at is set');
+select is((select status from public.hub_orders where order_id = repeat('2', 32)), 'new',
+          'another device''s order stays new');
+select ok((select last_seen is not null and node_version = 'v-test' from public.hub_devices where name = 'sql-jetson'),
+          'the take sets last_seen and node_version');
+select is((select detail from public.hub_audit where action = 'take' and actor = '00000000-0000-4000-8000-0000000000d1'),
+          jsonb_build_object('taken', jsonb_build_array(repeat('1', 32), repeat('3', 32)),
+                             'expired', jsonb_build_array(repeat('6', 32))),
+          'one audit row for the take that took or expired orders, none for the empty ones');
+
+-- ---- 4. node_answer
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d2');
+set local role authenticated;
+select throws_ok(format($$select public.node_answer(%L, 'answer')$$, repeat('1', 32)), 'P0001',
+                 'not a taken order of this device', 'sql-pi cannot answer sql-jetson''s order');
+select throws_ok(format($$select public.node_answer(%L, 'answer')$$, repeat('2', 32)), 'P0001',
+                 'not a taken order of this device', 'sql-pi cannot answer its order that is not taken');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+select throws_ok(format($$select public.node_answer(%L, repeat('a', 262145))$$, repeat('3', 32)), 'P0001',
+                 'the answer is empty or over 256 KiB', 'an answer over 256 KiB is refused');
+select lives_ok(format($$select public.node_answer(%L, 'answer-1')$$, repeat('1', 32)),
+                'sql-jetson answers its taken order');
+select throws_ok(format($$select public.node_answer(%L, 'again')$$, repeat('1', 32)), 'P0001',
+                 'not a taken order of this device', 'an answered order is not answered again');
+select is((select signed from public.hub_answers where order_id = repeat('1', 32)), 'answer-1',
+          'the device sees the answer of its order');
+reset role;
+
+select ok((select status = 'answered' and answered_at is not null from public.hub_orders where order_id = repeat('1', 32)),
+          'the order is answered');
+select is((select count(*)::integer from public.hub_audit where action = 'answer' and detail ->> 'order_id' = repeat('1', 32)),
+          1, 'the answer has its audit row');
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a1');
+set local role authenticated;
+select is((select signed from public.hub_answers where order_id = repeat('1', 32)), 'answer-1',
+          'anna sees the answer of her order');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
+set local role authenticated;
+select is((select count(*)::integer from public.hub_answers), 0, 'bob does not see the answer of anna''s order');
+reset role;
+
+-- ---- 5. order_ring
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a1');
+set local role authenticated;
+select throws_ok(format($$select public.order_ring(%L)$$, repeat('2', 32)), 'P0001', 'not your order',
+                 'anna cannot ring bob''s order');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
+set local role authenticated;
+select is(public.order_ring(repeat('2', 32)), 'new', 'bob rings his new order');
+select is(public.order_ring(repeat('3', 32)), 'taken', 'a taken order answers its status');
+reset role;
+
+select ok((select rung_at is not null from public.hub_orders where order_id = repeat('2', 32)), 'the ring sets rung_at');
+select ok((select rung_at is null from public.hub_orders where order_id = repeat('3', 32)),
+          'a taken order is not rung');
+
+-- ---- 6. deleted users take their rows and orders with them
+
+delete from auth.users where id = '00000000-0000-4000-8000-0000000000d2';
+select is((select count(*)::integer from public.hub_orders where order_id in (repeat('2', 32), repeat('4', 32))), 0,
+          'a deleted device user loses its orders');
+select is((select count(*)::integer from public.hub_devices where name = 'sql-pi'), 0,
+          'a deleted device user loses its row');
+
+delete from auth.users where id = '00000000-0000-4000-8000-0000000000b0';
+select is((select count(*)::integer from public.hub_orders where order_id = repeat('3', 32)), 0,
+          'a deleted member loses the orders he asked');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000b0', 'sql-bob', repeat('7', 32), 'sql-jetson', 'echo'),
+          'changed', 'a member removed a moment ago is refused at once');
+
+-- ---- 7. invites and join
+
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('a', 64), 'sql-jetson', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'taken', 'no invite while a device of that name exists');
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('b', 64), 'sql-new', '{echo,info}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'an invite for a new name');
+select is(public.hub_join(repeat('b', 64), '00000000-0000-4000-8000-0000000000d3', rpad('new', 43, 'k')), 'joined',
+          'join with the token stores the device');
+select is((select kinds from public.hub_devices where name = 'sql-new'), '{echo,info}'::text[],
+          'the device gets the invite''s kinds');
+select is(public.hub_join(repeat('b', 64), '00000000-0000-4000-8000-0000000000d3', rpad('new', 43, 'k')), 'unknown',
+          'a used token is refused');
+select is(public.hub_join(repeat('c', 64), '00000000-0000-4000-8000-0000000000d3', rpad('new', 43, 'k')), 'unknown',
+          'an unknown token is refused');
+
+insert into public.hub_invites (token_sha256, name, kinds, created_by, exp) values
+  (repeat('d', 64), 'sql-late', '{echo}', '00000000-0000-4000-8000-00000000000a', now() - interval '1 second'),
+  (repeat('e', 64), 'sql-new', '{echo}', '00000000-0000-4000-8000-00000000000a', now() + interval '1 hour');
+select is(public.hub_join(repeat('d', 64), '00000000-0000-4000-8000-0000000000e0', rpad('late', 43, 'k')), 'unknown',
+          'an expired token is refused');
+select is(public.hub_join(repeat('e', 64), '00000000-0000-4000-8000-0000000000e0', rpad('dup', 43, 'k')), 'taken',
+          'a second invite of a name that joined meanwhile is refused');
+
+-- ---- 8. members
+
+select is(public.hub_user_id('SQL-Carl@Example.Invalid'), '00000000-0000-4000-8000-0000000000c0'::uuid,
+          'hub_user_id finds an email in any case');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000c0',
+                                'sql-carl@example.invalid', 'sql-carl', '{*}', '{info}'), 'added', 'a new member');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000c0',
+                                'sql-carl@example.invalid', 'sql-carl', '{sql-jetson}', '{info,echo}'), 'updated',
+          'the same user again replaces his rule');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000e0',
+                                'sql-eve@example.invalid', 'sql-carl', '{*}', '{info}'), 'name_taken',
+          'another user cannot take a member''s name');
+
+-- ---- 9. the doorbell and retention
+
+select is((select array_agg(tablename::text) from pg_catalog.pg_publication_tables
+           where pubname = 'supabase_realtime' and schemaname = 'public' and tablename like 'hub\_%'),
+          array['hub_orders'], 'hub_orders, and no other hub table, is in the publication supabase_realtime');
+select is((select schedule || ' ' || command from cron.job where jobname = 'hub-orders-retention'),
+          '17 3 * * * delete from public.hub_orders where created_at < now() - interval ''7 days''',
+          'once a day, the orders created more than 7 days ago are deleted');
+
+select * from finish();
+rollback;
