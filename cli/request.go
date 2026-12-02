@@ -61,27 +61,49 @@ func request(iss *issuer, store Store, devices, kinds []string, days int, agent 
 // loadIdentity finds. A user logged in to the issuer who has no pass yet first gets one by the rule (firstPass); a pass
 // from the issuer (one with its renewal item) is checked with the issuer before the order and replaced by a fresh pass
 // by the rule when it is stale or due (checkedPass). A bundle is used as it is: DEVICE_ACCESS_BUNDLE, or one kept with
-// `use`; so is every pass in the local mode.
-func userFor(store Store, iss *issuer, name, device string, out *output) (identity, error) {
+// `use`; so is every pass in the local mode. The GET /me answer comes back when userFor asked it, else nil.
+func userFor(store Store, iss *issuer, name, device string, out *output) (identity, *meAnswer, error) {
 	id, err := loadIdentity(store, name)
 	if errors.Is(err, errNoUser) && iss != nil {
 		loggedIn, loginErr := iss.loggedIn()
 		if loginErr != nil {
-			return id, loginErr
+			return id, nil, loginErr
 		}
 		if !loggedIn {
-			return id, errors.New("no pass yet, and not logged in to the issuer: run device-access login; then info and exec get a pass by your rule")
+			return id, nil, errors.New("no pass yet, and not logged in to the issuer: run device-access login; then info and exec get a pass by your rule")
 		}
-		return firstPass(store, iss, device, out)
+		me, err := iss.me()
+		if err != nil {
+			return id, nil, fmt.Errorf("no pass yet, and the issuer did not say what your rule covers: %w", err)
+		}
+		id, err = firstPass(store, iss, device, me, out)
+		return id, &me, err
 	}
 	if err != nil || iss == nil {
-		return id, err
+		return id, nil, err
 	}
 	r, err := renewalOf(store, id)
 	if err != nil || r == nil {
-		return id, err
+		return id, nil, err
 	}
-	return checkedPass(store, iss, id, *r, device, out)
+	loggedIn, err := iss.loggedIn()
+	if err != nil {
+		return id, nil, err
+	}
+	if !loggedIn {
+		id, err = asItIs(id, "not logged in to the issuer: run device-access login", out)
+		return id, nil, err
+	}
+	me, err := iss.within(orderCheckTimeout).me()
+	if err != nil {
+		if !names(id, device) {
+			return id, nil, fmt.Errorf("no pass of yours names %s, and the issuer did not say what your rule covers: %w", device, err)
+		}
+		id, err = asItIs(id, "GET /me failed: "+err.Error(), out)
+		return id, nil, err
+	}
+	id, err = checkedPass(store, iss, id, *r, device, me, out)
+	return id, &me, err
 }
 
 // names: the pass names the device.
@@ -97,15 +119,11 @@ func hostKey(id identity, device string) string {
 	return ""
 }
 
-// firstPass gets the first pass by the user's rule (docs/issuer.md, "Member" 2): GET /me says what the rule covers;
-// when it covers the device, a pass for every device it covers now ("*" for a rule of every device), its kinds, for one
-// day, on this machine's key, kept with its renewal item, and the default user. A rule that does not cover the device,
-// or no rule, stops the command with what to ask the owner for.
-func firstPass(store Store, iss *issuer, device string, out *output) (identity, error) {
-	me, err := iss.me()
-	if err != nil {
-		return identity{}, fmt.Errorf("no pass yet, and the issuer did not say what your rule covers: %w", err)
-	}
+// firstPass gets the first pass by the user's rule (docs/issuer.md, "Member" 2): me, GET /me, says what the rule
+// covers; when it covers the device, a pass for every device it covers now ("*" for a rule of every device), its kinds,
+// for one day, on this machine's key, kept with its renewal item, and the default user. A rule that does not cover the
+// device, or no rule, stops the command with what to ask the owner for.
+func firstPass(store Store, iss *issuer, device string, me meAnswer, out *output) (identity, error) {
 	if err := coverErr(me, device); err != nil {
 		return identity{}, err
 	}
@@ -125,24 +143,30 @@ func firstPass(store Store, iss *issuer, device string, out *output) (identity, 
 	if err := store.Write(defaultSenderAccount, id.name); err != nil {
 		return id, err
 	}
-	sayGot(id, "", out)
+	sayGot(id, out)
 	if !names(id, device) {
 		return id, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
 	}
 	return id, nil
 }
 
-// sayGot is the stderr line of a pass got by the rule; why says why a pass was replaced ("" for the first one).
-func sayGot(id identity, why string, out *output) {
-	if why != "" {
-		why = " (" + why + ")"
-	}
+// sayGot is the stderr line of the first pass got by the rule.
+func sayGot(id identity, out *output) {
 	shown := make([]string, 0, len(id.token.Hosts))
 	for _, host := range id.token.Hosts {
 		shown = append(shown, host.Name)
 	}
-	out.say("device-access: got a pass of %s by your rule through the issuer%s: devices %s, kinds %s, valid until %s; it renews itself",
-		id.name, why, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
+	out.say("device-access: got a pass of %s by your rule: devices %s, kinds %s, valid until %s",
+		id.name, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
+}
+
+// sayRenewed is the stderr line of a pass replaced by a fresh one by the rule; old is the name of the pass replaced.
+func sayRenewed(old string, fresh identity, out *output) {
+	renamed := ""
+	if fresh.name != old {
+		renamed = ", now named " + fresh.name
+	}
+	out.say("device-access: renewed the pass of %s%s: valid until %s", old, renamed, passExpiry(fresh.token.Exp))
 }
 
 // coverErr is why no pass by the rule can name the device, or nil: no rule, a rule that does not cover it, or no device

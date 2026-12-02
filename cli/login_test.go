@@ -75,7 +75,7 @@ func TestTheLoginCallbackEndsOnlyWithACodeThatWorks(t *testing.T) {
 	)
 	code, _, stderr := runMain("login")
 	<-done
-	if code != 0 || !strings.Contains(stderr, "logged in as "+testEmail+" (aal1)") {
+	if code != 0 || !strings.HasSuffix(stderr, "\nlogged in as "+testEmail+"\n") {
 		t.Fatalf("login exit %d: %s", code, stderr)
 	}
 	for _, want := range []string{
@@ -230,7 +230,7 @@ func TestMFAEnrollWithAWrongCodeStoresNothing(t *testing.T) {
 	})
 	useStdin(t, testPassword+"\n")
 	code, _, stderr = runMain("login", "--password", "--email", testEmail)
-	if code != 0 || strings.Contains(stderr, "type the code") || !strings.Contains(stderr, "logged in as "+testEmail+" (aal1)") {
+	if code != 0 || strings.Contains(stderr, "type the code") || !strings.HasSuffix(stderr, "\nlogged in as "+testEmail+"\n") {
 		t.Fatalf("login with an unverified factor: exit %d %s", code, stderr)
 	}
 	if code, _, _ := runMain("mfa"); code != 2 {

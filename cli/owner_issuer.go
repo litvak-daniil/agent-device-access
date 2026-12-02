@@ -15,10 +15,6 @@ type issuerMode struct {
 	out    *output
 }
 
-func (m *issuerMode) init() error {
-	return fmt.Errorf("the owner key lives in the issuer (%s is set); init makes a local owner key only in the local mode", issuerEnv)
-}
-
 func (m *issuerMode) ensureKey() error { return nil }
 
 func (m *issuerMode) publicKey() (ed25519.PublicKey, error) { return m.issuer.ownerKey() }
@@ -67,7 +63,7 @@ func (m *issuerMode) revoke(jti string) error {
 		}
 		return fmt.Errorf("the issuer: %s", withoutControls(answer.Error))
 	}
-	m.out.say("revoked %s; the issuer published owner record rev_seq %d; %s", jti, answer.RevSeq, revokeTakesEffect)
+	m.out.say("revoked %s: %s", jti, revokeTakesEffect)
 	return nil
 }
 

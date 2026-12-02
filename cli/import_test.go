@@ -69,9 +69,7 @@ func TestImportOfAnEmptyLedgerFailsLoud(t *testing.T) {
 func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
-	if code, _, stderr := runMain("init"); code != 0 {
-		t.Fatalf("init exit %d: %s", code, stderr)
-	}
+	makeOwnerKey(t, store)
 	if err := openKnownDevicesForTest(t).pin("jetson-1", randomKey()); err != nil {
 		t.Fatal(err)
 	}
@@ -141,9 +139,7 @@ func TestTheLocalRevokeRefusesAnOwnerRecordItDidNotPublish(t *testing.T) {
 func TestALocalRevokeWithTheBoardDownStoresNothingSoItsRetryKeepsTheIssuersRevocations(t *testing.T) {
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
-	if code, _, stderr := runMain("init"); code != 0 {
-		t.Fatalf("init exit %d: %s", code, stderr)
-	}
+	makeOwnerKey(t, store)
 	if err := openKnownDevicesForTest(t).pin("jetson-1", randomKey()); err != nil {
 		t.Fatal(err)
 	}

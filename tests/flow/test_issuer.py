@@ -906,7 +906,7 @@ def i6_revoke(run: IssuerRun) -> None:
     t, a = run.t, run.a
     jti = run.jtis["I2"]
     revoked = run.owner("revoke", jti)
-    said = revoked.returncode == 0 and f"revoked {jti}; the issuer published owner record rev_seq" in revoked.stderr
+    said = revoked.returncode == 0 and f"revoked {jti}: devices refuse it within 5 min" in revoked.stderr
     rows = run.pass_rows(f"jti=eq.{jti}")
     marked = len(rows) == 1 and rows[0]["revoked_at"] is not None and rows[0]["revoked_by"] == run.admin_id
     old_pass = run.a_with_i2_pass()
@@ -920,10 +920,7 @@ def i6_revoke(run: IssuerRun) -> None:
     t.note(f"exec with the revoked pass of I2 refused 'token revoked' {refused_s} s after the revoke returned")
     t.device("journalctl -u device-access-node --no-pager -o short-iso | grep 'board: owner record'; true")
     still = run.order(a, "exec", DEVICE, "--", "echo still-ok")
-    replaced = (
-        f"got a pass of {run.rule_sub} by your rule through the issuer (the issuer no longer lists it as live: it was "
-        "revoked)" in still.stderr
-    )
+    replaced = f"renewed the pass of {run.rule_sub}: valid until " in still.stderr
     still_ok = still.returncode == 0 and still.stdout.strip() == "still-ok" and replaced
     fresh = [row["jti"] for row in run.pass_rows(f"user_id=eq.{a.user_id}&revoked_at=is.null")]
     run.jtis["I6"] = fresh[0] if len(fresh) == 1 else ""

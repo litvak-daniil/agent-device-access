@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,7 +29,7 @@ var releaseTagShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]
 
 func runUpdate(e *env, args []string) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	version := flags.String("version", "", "")
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
@@ -49,7 +48,7 @@ func runUpdate(e *env, args []string) error {
 
 func runRollback(e *env, args []string) error {
 	flags := flag.NewFlagSet("rollback", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	wait := flags.Duration("wait", updateDefaultWait, "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 || *wait <= 0 {
@@ -240,7 +239,7 @@ func (u updater) waitForOutcome(on onDevice, want string) error {
 		}
 		if !time.Now().Before(deadline) {
 			u.showLog(on)
-			return fmt.Errorf("%s: no outcome of the upgrade within %v; the last: %s", u.device, u.wait, state)
+			return fmt.Errorf("%s: no outcome of the upgrade within %s; the last: %s", u.device, durationText(u.wait), state)
 		}
 	}
 }
@@ -352,12 +351,11 @@ func startScript(osName, url, sum string) string {
 		`else echo "device-access: the download of %s does not match its sha256" >&2; rm -f "$f"; false; fi`, url, sum, checker, url)
 }
 
-// After a rollback to the older Linux layout no installed binary has upgrade: then it runs the last upgrade's copy.
 func rollbackScript(osName string, files node.DeviceFiles) string {
 	if osName == "windows" {
 		return `"` + files.Binary + `" upgrade --rollback --detach`
 	}
-	return fmt.Sprintf(`b='%s'; [ -x "$b" ] || b='%s'; "$b" upgrade --rollback --detach`, files.Binary, files.Supervisor)
+	return "'" + files.Binary + "' upgrade --rollback --detach"
 }
 
 // readScript uses the shell's own command, which works whichever node runs by then.

@@ -14,24 +14,24 @@ import (
 )
 
 type testInstall struct {
-	root, binary, legacy, unit, config, env, state string
+	root, binary, unit, config, env, state string
 }
 
 func newTestInstall(t *testing.T) testInstall {
 	root := t.TempDir()
 	return testInstall{
-		root: root, binary: filepath.Join(root, "bin", "device-access"), legacy: filepath.Join(root, "bin", "device-access-node"),
+		root: root, binary: filepath.Join(root, "bin", "device-access"),
 		unit: filepath.Join(root, "systemd", "device-access-node.service"), config: filepath.Join(root, "etc", "device-access"),
 		env: filepath.Join(root, "etc", "device-access", "node.env"), state: filepath.Join(root, "lib", "device-access"),
 	}
 }
 
-func (i testInstall) owned() []string { return []string{i.binary, i.legacy, i.unit, i.config, i.state} }
+func (i testInstall) owned() []string { return []string{i.binary, i.unit, i.config, i.state} }
 
 func (i testInstall) layOutOld(t *testing.T) {
 	t.Helper()
-	write(t, i.legacy, "the node of 16b7710", 0o755)
-	write(t, i.unit, "ExecStart="+i.legacy+" run\n", 0o644)
+	write(t, i.binary, "v-old", 0o755)
+	write(t, i.unit, "ExecStart="+i.binary+" run\n", 0o644)
 	mkdir(t, i.config, 0o700)
 	write(t, i.env, "NODE_NAME=box\n", 0o600)
 	mkdir(t, i.state, 0o700)
@@ -44,10 +44,6 @@ func (i testInstall) layOutOld(t *testing.T) {
 func (i testInstall) installNew(t *testing.T, content string) {
 	t.Helper()
 	write(t, i.binary, content, 0o755)
-	write(t, i.unit, "ExecStart="+i.binary+" run\n", 0o644)
-	if err := os.Remove(i.legacy); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
 	write(t, filepath.Join(i.state, publishedFile), "1795000000000000", 0o600)
 	write(t, filepath.Join(i.state, "answers.jsonl"), "{\"order_id\":\"1\"}\n{\"order_id\":\"2\"}\n", 0o600)
 	if err := os.Chmod(i.env, 0o644); err != nil {
@@ -122,15 +118,18 @@ func sameTree(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-func TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps(t *testing.T) {
+// added stands for a path the new node brings: absent at the snapshot, so a restore removes it.
+func TestARestorePutsBackTheInstallButTheStateItKeeps(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
 	before := tree(t, i.root)
+	added := filepath.Join(i.root, "bin", "added")
 	prev := filepath.Join(t.TempDir(), "device-access.prev")
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Unix(1795000000, 0)); err != nil {
+	if err := takeSnapshot(prev, append(i.owned(), added), "v-old", time.Unix(1795000000, 0)); err != nil {
 		t.Fatal(err)
 	}
 	i.installNew(t, "the new node")
+	write(t, added, "the new node's", 0o644)
 	afterTheNewNode := tree(t, i.root)
 	m, err := restoreSnapshot(prev, i.state)
 	if err != nil {
@@ -148,10 +147,7 @@ func TestARestorePutsBackTheLayoutOf16b7710ButTheStateItKeeps(t *testing.T) {
 		}
 	}
 	sameTree(t, "after the restore", tree(t, i.root), want)
-	if _, err := os.Lstat(i.binary); !os.IsNotExist(err) {
-		t.Errorf("the binary of this layout, which did not exist, is still there: %v", err)
-	}
-	if m.Version != "16b7710" || m.Taken != "2026-11-18T11:06:40Z" || len(m.Paths) != 5 || m.Paths[0].Exists || !m.Paths[1].Exists || !m.Paths[4].Dir {
+	if m.Version != "v-old" || m.Taken != "2026-11-18T11:06:40Z" || len(m.Paths) != 5 || !m.Paths[0].Exists || !m.Paths[3].Dir || m.Paths[4].Exists {
 		t.Fatalf("the manifest %+v", m)
 	}
 	if _, err := restoreSnapshot(prev); err != nil {
@@ -164,7 +160,7 @@ func TestACutSnapshotIsNoSnapshot(t *testing.T) {
 	i := newTestInstall(t)
 	i.layOutOld(t)
 	prev := filepath.Join(t.TempDir(), "state.prev")
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Now()); err != nil {
+	if err := takeSnapshot(prev, i.owned(), "v-old", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(filepath.Join(prev, manifestFile)); err != nil {
@@ -183,7 +179,7 @@ func TestASnapshotReplacesTheOneBefore(t *testing.T) {
 	i.layOutOld(t)
 	prev := filepath.Join(t.TempDir(), "state.prev")
 	write(t, filepath.Join(prev, "9"), "left by an earlier snapshot", 0o600)
-	if err := takeSnapshot(prev, i.owned(), "16b7710", time.Now()); err != nil {
+	if err := takeSnapshot(prev, i.owned(), "v-old", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	names := []string{}
@@ -194,7 +190,7 @@ func TestASnapshotReplacesTheOneBefore(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if want := []string{"1", "2", "3", "4", manifestFile}; !slices.Equal(names, want) {
+	if want := []string{"0", "1", "2", "3", manifestFile}; !slices.Equal(names, want) {
 		t.Fatalf("the snapshot holds %v, want %v", names, want)
 	}
 }
@@ -206,7 +202,7 @@ func TestPathSizeCountsTheFiles(t *testing.T) {
 	if want := int64(len("seed") + len("{\"order_id\":\"1\"}\n") + len("deep")); err != nil || size != want {
 		t.Fatalf("size %d (%v), want %d", size, err, want)
 	}
-	if size, err := pathSize(i.binary); err != nil || size != 0 {
+	if size, err := pathSize(filepath.Join(i.root, "missing")); err != nil || size != 0 {
 		t.Fatalf("a missing path: %d %v", size, err)
 	}
 }

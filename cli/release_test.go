@@ -78,8 +78,8 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	if lines[1] != "curl -fLo d "+url || !strings.HasPrefix(lines[2], "chmod +x d && printf %s ") {
 		t.Fatalf("the two short lines do not follow it: %q", lines[1:])
 	}
-	paste := strings.Index(stderr, "on jetson-1, paste this one line (it needs curl, sha256sum and sudo):")
-	byHand := strings.Index(stderr, "or type these two short lines by hand")
+	paste := strings.Index(stderr, "on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):")
+	byHand := strings.Index(stderr, "no copy-paste there? type these two lines instead (they do not check the download):")
 	if paste < 0 || byHand < paste || strings.Contains(stderr, "no one line to paste") {
 		t.Fatalf("add said %q", stderr)
 	}

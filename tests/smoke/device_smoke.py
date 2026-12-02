@@ -1,9 +1,9 @@
 """The device side on a real machine of each OS, as a person adds one, through the public gateways and relays;
 .github/workflows/device-smoke.yml runs it on GitHub's runners. The steps, in this order, each a failure when it
 does not hold:
-  S9  `init` makes the owner key; a second `init` exits 1.
   S1  `add smoke-<os> --os <os>` prints the one line and the two short lines.
   S2  the one line, run as root or Administrator, exits 0, and add says "smoke-<os> is ready".
+  S9  that first add made the owner key: it said "owner key created".
   S3  `check` exits 0 with no FAIL line.
   S10 `devices` lists smoke-<os> online.
   S4  `pass` prints one bundle; with it `exec -- whoami` and `info` work.
@@ -204,7 +204,7 @@ def expect(holds: bool, step: str, detail: str) -> None:
 
 
 def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dict[str, str]) -> None:
-    """S1, S2."""
+    """S1, S2, S9."""
     name = f"smoke-{device.os}"
     command = [*cli, "add", name, "--os", device.os, "--download-url", url, "--sha256", sha256, "--wait", ADD_WAIT]
     LOG.info("$ %s  (in the background)", " ".join(command))
@@ -224,16 +224,7 @@ def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dic
     LOG.info("add exited %d\n%s%s", adding.returncode, stdout, stderr)
     ready = adding.returncode == 0 and f"{name} is ready" in stderr
     expect(joined.returncode == 0 and ready, "S2", f"the line exited {joined.returncode}, add {adding.returncode}")
-
-
-def owner_makes_the_key(cli: list[str], env: dict[str, str]) -> None:
-    """S9."""
-    made = run([*cli, "init"], env)
-    again = run([*cli, "init"], env)
-    ok = made.returncode == 0 and "owner key created" in made.stderr
-    expect(ok, "S9", f"init exited {made.returncode}")
-    refused = again.returncode == 1 and "init never replaces one" in again.stderr
-    expect(refused, "S9", f"a second init exited {again.returncode}")
+    expect("owner key created" in stderr, "S9", "the first add made the owner key")
 
 
 def check_until_pass(device: Device, env: dict[str, str], step: str) -> None:
@@ -316,7 +307,8 @@ def user_side(cli: list[str], device: Device, env: dict[str, str], owner_bundle:
         facts = json.loads(info.stdout) if info.returncode == 0 else {}
         expect(facts.get("os") == device.info_os, "S11", f"the reader's info says os {facts.get('os')!r}")
         refused = run([*cli, "exec", name, "--", "whoami"], user_env)
-        holds = refused.returncode == EXEC_REFUSED and "kind not in token" in refused.stderr and refused.stdout == ""
+        holds = refused.returncode == EXEC_REFUSED and f"your pass for {name} allows info only" in refused.stderr
+        holds = holds and refused.stdout == ""
         expect(holds, "S11", f"the reader's exec exited {refused.returncode}")
         run([*cli, "use", "-"], user_env, stdin=owner_bundle + "\n")
         said = run([*cli, "status"], user_env).stdout
@@ -454,7 +446,6 @@ def smoke(device: Device, binary: Path, next_binary: Path, broken_binary: Path) 
         cleanup.callback(server.shutdown)
         cleanup.callback(uninstall_if_installed, device, env)
         cleanup.callback(show_logs, device, env)  # before the uninstall, which removes them on macOS and Windows
-        owner_makes_the_key(cli, env)
         add_and_join(cli, device, base_url + binary.name, sha256_of(binary), env)
         check_until_pass(device, env, "S3")
         owner_lists_the_device(cli, device, env)

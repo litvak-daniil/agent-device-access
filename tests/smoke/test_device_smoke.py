@@ -12,6 +12,8 @@ from tests.flow.build import REPO
 from tests.smoke.device_smoke import DAY_S, token_of
 
 NODE_KEY = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
+# Nothing listens there: an add fails at the board, after it made the owner key.
+NO_GATEWAY = "http://127.0.0.1:9"
 
 
 @pytest.fixture(scope="module")
@@ -28,6 +30,14 @@ class Owner:
         self.env |= {"DEVICE_ACCESS_STORE": "file", "XDG_CONFIG_HOME": str(config)}
         (config / "device-access").mkdir()
         (config / "device-access" / "known_devices").write_text(f"box {NODE_KEY}\n", encoding="utf-8")
+        self.owner_key = config / "device-access" / "secrets" / "owner-key"
+
+    def make_key(self) -> None:
+        """The owner key in the file store, as the first add makes it."""
+        self.owner_key.parent.mkdir(mode=0o700)
+        seed = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+        self.owner_key.write_text(seed + "\n", encoding="utf-8")
+        self.owner_key.chmod(0o600)
 
     def run(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -40,15 +50,21 @@ def owner(cli_binary: Path, tmp_path: Path) -> Owner:
     return Owner(cli_binary, tmp_path)
 
 
-def test_init_makes_the_owner_key_once(owner: Owner) -> None:
-    made, again = owner.run("init"), owner.run("init")
+def test_the_first_add_makes_the_owner_key_and_the_next_keeps_it(owner: Owner) -> None:
+    owner.env["DEVICE_ACCESS_GATEWAYS"] = NO_GATEWAY
+    add = ("add", "box-2", "--arch", "arm64", "--sha256", "0" * 64, "--wait", "1s")
 
-    assert made.returncode == 0 and "owner key created" in made.stderr
-    assert again.returncode == 1 and "init never replaces one" in again.stderr
+    made = owner.run(*add)
+    key = owner.owner_key.read_text(encoding="utf-8")
+    again = owner.run(*add)
+
+    assert made.returncode == 1 and "owner key created" in made.stderr
+    assert again.returncode == 1 and "owner key created" not in again.stderr
+    assert owner.owner_key.read_text(encoding="utf-8") == key
 
 
 def test_a_pass_names_its_kinds_its_day_and_the_jti_revoke_takes(owner: Owner) -> None:
-    owner.run("init")
+    owner.make_key()
 
     made = owner.run("pass", "ci", "--devices", "box", "--kinds", "info,exec", "--days", "1")
 
@@ -60,7 +76,7 @@ def test_a_pass_names_its_kinds_its_day_and_the_jti_revoke_takes(owner: Owner) -
 
 
 def test_a_removed_device_is_listed_nowhere_and_gets_no_new_pass(owner: Owner) -> None:
-    owner.run("init")
+    owner.make_key()
 
     removed = owner.run("remove", "box")
     listed = owner.run("devices")

@@ -27,7 +27,7 @@ const (
 	pollEvery              = 5 * time.Second
 	// The issuer's MAX_DAYS (supabase/functions/issuer/lib.ts); a longer local pass would block import (31 days max).
 	maxPassDays       = 30
-	revokeTakesEffect = "devices take it within 5 min. A device offline for more than about 2 hours, while no other device is online to re-announce the record, may miss it: run this revoke again when it is back"
+	revokeTakesEffect = "devices refuse it within 5 min; one offline for over 2 hours may miss it: run revoke again when it is back"
 )
 
 func checkDays(days int) error {
@@ -53,7 +53,6 @@ type owner struct {
 }
 
 type ownerMode interface {
-	init() error
 	ensureKey() error
 	publicKey() (ed25519.PublicKey, error)
 	signInvite(invite wire.Invite) (string, error)
@@ -73,8 +72,6 @@ func openOwner(e *env) *owner {
 	}
 	return o
 }
-
-func runInit(e *env, _ []string) error { return openOwner(e).mode.init() }
 
 func runEnroll(e *env, args []string) error {
 	device, _, err := positional(args, flag.NewFlagSet("enroll", flag.ContinueOnError))
@@ -168,12 +165,9 @@ func runPass(e *env, args []string) error {
 		return err
 	}
 	e.out.print(bundle)
-	e.out.say(`the line above is the bundle of %[1]s: a secret like an API key. Whoever holds it can run %[2]s on %[3]s until %[4]s.
-Give it to the user or agent as a secret, then either
-  export %[5]s=<bundle>          (an agent's environment or a cloud secret)
-  device-access use <bundle>     (keeps it in that machine's store)
-Revoke it with: device-access revoke %[6]s`,
-		user, strings.Join(token.Kinds, ","), *devices, passExpiry(token.Exp), bundleEnv, token.Jti)
+	e.out.say("the line above is the bundle of %s, a secret like an API key: it runs %s on %s until %s",
+		user, strings.Join(token.Kinds, ","), *devices, passExpiry(token.Exp))
+	e.out.say("revoke it with: device-access revoke %s", token.Jti)
 	return nil
 }
 
@@ -255,18 +249,19 @@ func (o *owner) add(opts addOptions) error {
 	}
 	if o.iss != nil {
 		// The kept sign-in link makes every owner command go to its group's issuer: say which one this device will trust.
-		o.out.say("this device will trust the owner key %s of %s: a pass works on it only when that issuer signed it", wire.B64(ownerPub), o.iss.identityText())
+		o.out.say("this device will trust the owner key of %s: a pass works on it only when that issuer signed it", o.iss.identityText())
 	}
 	osName := opts.os.name
 	which := ""
 	if opts.downloadURL == "" && opts.arch == "" {
 		archs := opts.os.archNames()
-		which = fmt.Sprintf("they download the %s binary: add --arch %s prints them for another", archs[0], strings.Join(archs[1:], "|"))
+		which = fmt.Sprintf("for an %s device; add --arch %s for another", archs[0], strings.Join(archs[1:], "|"))
 	}
+	// The short lines stay beside the one line: a device with a screen but no copy-paste can only type them.
 	if noSum == nil {
 		o.out.say("on %s, %s:", opts.device, pasteWhere(osName))
 		o.out.print(oneLine(osName, downloads, blob))
-		o.out.say("or type these two short lines by hand%s:", shortWhere(osName, true, which))
+		o.out.say("no copy-paste there? type these two lines instead%s:", shortWhere(osName, true, which))
 	} else {
 		o.out.say("no one line to paste: %s; give --sha256 <hex of the download> with --arch or --download-url for it", withoutControls(noSum.Error()))
 		o.out.say("on %s, type these two lines%s:", opts.device, shortWhere(osName, false, which))
@@ -274,8 +269,7 @@ func (o *owner) add(opts addOptions) error {
 	for _, line := range shortLines(osName, shortURL, code.code.String(), o.codeGateways()) {
 		o.out.print(line)
 	}
-	o.out.say("the code works until %s joined, for %v at most; its join prints the owner key, which must be yours: %s; waiting up to %v for it to join",
-		opts.device, inviteTTL, wire.B64(ownerPub), opts.wait)
+	o.out.say("waiting up to %s for %s to join; its join must print the owner key %s", durationText(opts.wait), opts.device, wire.B64(ownerPub))
 	deadline := time.Now().Add(opts.wait)
 	record, err := o.waitForEnrollment(opts.device, inviteKey, deadline, func() error { return o.watchCode(code) })
 	if err != nil {
@@ -288,12 +282,11 @@ func (o *owner) add(opts addOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s joined and is pinned (node key %s), but %w", opts.device, record.DeviceKey, err)
 	}
-	next := "give it to a user with: device-access pass <user> --devices " + opts.device
+	next := "device-access pass <user> --devices " + opts.device
 	if o.iss != nil {
-		next = "a member whose rule covers every device reaches it now: device-access exec " + opts.device + " -- uname -a"
+		next = "device-access exec " + opts.device + " -- uname -a"
 	}
-	o.out.say("%s is ready: node key %s, node %s, relays %s; %s",
-		opts.device, record.DeviceKey, device.NodeVersion, strings.Join(device.Relays, ","), next)
+	o.out.say("%s is ready: node key %s, node %s; next: %s", opts.device, record.DeviceKey, device.NodeVersion, next)
 	return nil
 }
 
@@ -391,7 +384,7 @@ func (o *owner) waitForEnrollment(device string, invitePub ed25519.PublicKey, de
 			return record, err
 		}
 		if time.Now().After(deadline) {
-			return record, fmt.Errorf("%s did not join in time; the invite stays valid for %v: once the device ran the lines, run device-access enroll %s", device, inviteTTL, device)
+			return record, fmt.Errorf("%s did not join in time; the invite stays valid for %s: once the device ran the lines, run device-access enroll %s", device, durationText(inviteTTL), device)
 		}
 		if err := watch(); err != nil {
 			return record, err
@@ -504,8 +497,8 @@ func (o *owner) remove(device string) error {
 			from += " and " + o.known.path
 		}
 	}
-	o.out.say("removed %s from %s: no new pass names it. A pass granted before still names it and works on it until it expires (device-access revoke <jti> ends one sooner); the device keeps running until sudo device-access uninstall runs on it. Added again, it has a new node key: a bundle made before (device-access pass) names the old one and no longer reaches it, so give new bundles; a member's device-access gets a new pass by itself",
-		device, from)
+	o.out.say("removed %s from %s: no new pass names it; a pass granted before works on it until it expires", device, from)
+	o.out.say("it keeps running until sudo device-access uninstall runs on it")
 	return nil
 }
 

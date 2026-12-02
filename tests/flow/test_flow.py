@@ -11,7 +11,7 @@ nftables table in the VM that passes only TCP 443 and DNS.
   F2  add says the device is ready; `devices` shows it online; `check` passes; a used or wrong code exits 1.
   F3  `info` returns the device's facts.
   F4  `exec` prints uname, df and the node's journal lines; a failing command's exit code comes back.
-  F5  an info-only bundle is refused exec "kind not in token".
+  F5  an info-only bundle is refused exec before the order goes out.
   F6  exec works after a reboot.
   F7  `kill -9` of the node during an exec: the order is answered "interrupted" and ran once.
   F8  a revoked pass is refused "token revoked", also after a restart.
@@ -284,7 +284,7 @@ def f5(flow: Flow) -> None:
     # Only this run's node: the VM's journal keeps the units of earlier runs.
     invocation = "$(systemctl show -p InvocationID --value device-access-node)"
     logged = t.device(f"journalctl -o cat _SYSTEMD_INVOCATION_ID={invocation} | grep -o -E 'from [a-z]+ via' | sort -u")
-    ok = refused.returncode == EXEC_FAILED and "refused the order: kind not in token" in refused.stderr
+    ok = refused.returncode == EXEC_FAILED and f"your pass for {DEVICE} allows info only" in refused.stderr
     ok = ok and {"claude", "reader"} <= senders
     ok = ok and set(logged.stdout.split()) - {"from", "via"} == {"claude", "reader"}
     shown = f"journal {sorted(map(str, senders))}; journalctl {logged.stdout!r}"

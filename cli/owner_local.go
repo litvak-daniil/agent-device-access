@@ -27,19 +27,16 @@ func (m *localMode) key() (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("no owner key in %s: run device-access init", m.store.Where())
+		return nil, fmt.Errorf("no owner key in %s: device-access add <device> makes it", m.store.Where())
 	}
 	return wire.Seed(seed)
 }
 
-// An existing owner key is never replaced.
-func (m *localMode) init() error {
+// ensureKey makes the owner key when the store has none; an existing one is never replaced.
+func (m *localMode) ensureKey() error {
 	_, found, err := m.store.Read(ownerKeyAccount)
-	if err != nil {
+	if err != nil || found {
 		return err
-	}
-	if found {
-		return fmt.Errorf("%s already holds an owner key; init never replaces one", m.store.Where())
 	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -48,16 +45,8 @@ func (m *localMode) init() error {
 	if err := m.store.Write(ownerKeyAccount, wire.B64(key.Seed())); err != nil {
 		return err
 	}
-	m.out.say("owner key created in %s; public key %s; whoever can read it can sign passes", m.store.Where(), wire.B64(key.Public().(ed25519.PublicKey)))
+	m.out.say("owner key created in %s: whoever can read it can sign passes", m.store.Where())
 	return nil
-}
-
-func (m *localMode) ensureKey() error {
-	_, found, err := m.store.Read(ownerKeyAccount)
-	if err != nil || found {
-		return err
-	}
-	return m.init()
 }
 
 func (m *localMode) publicKey() (ed25519.PublicKey, error) {
@@ -182,7 +171,7 @@ func (m *localMode) revoke(jti string) error {
 		return fmt.Errorf("after the write the gateways serve another owner record than rev_seq %d (%v; %s); it is stored: run device-access revoke %s again",
 			state.RevSeq, err, pkarr.ResultsText(results), jti)
 	}
-	m.out.say("revoked %s; owner record rev_seq %d with %d unexpired revoked passes published; %s", jti, state.RevSeq, len(jtis), revokeTakesEffect)
+	m.out.say("revoked %s: %s", jti, revokeTakesEffect)
 	return nil
 }
 

@@ -60,30 +60,50 @@ func logout(store Store, iss *issuer, out *output) error {
 	if err := deletePasses(store, ours); err != nil {
 		return err
 	}
-	if len(ours) > 0 {
-		out.say("deleted the passes of %s from %s", strings.Join(ours, ", "), store.Where())
-	}
 	keys, err := deleteRequestKeys(store, agents)
 	if err != nil {
 		return err
 	}
-	out.say("deleted %s from %s: the next pass is for a new key", strings.Join(keys, ", "), store.Where())
-	if err := store.Delete(issuerSessionAccount); err != nil {
+	session, err := deleteHeld(store, issuerSessionAccount)
+	if err != nil {
 		return err
 	}
-	out.say("deleted the issuer session from %s (Supabase Auth ends it only when its tokens expire)", store.Where())
+	var deleted []string
+	if len(ours) > 0 {
+		deleted = append(deleted, "the passes of "+strings.Join(ours, ", "))
+	}
+	if len(keys) > 0 {
+		deleted = append(deleted, strings.Join(keys, ", "))
+	}
+	if session {
+		deleted = append(deleted, "the issuer session")
+	}
+	if len(deleted) == 0 {
+		out.say("nothing to delete in %s", store.Where())
+	} else {
+		out.say("deleted from %s: %s", store.Where(), strings.Join(deleted, "; "))
+	}
 	if len(held) > 0 {
 		var latest int64
 		for _, pass := range held {
 			latest = max(latest, pass.Exp)
 		}
-		out.say("the passes this machine held stay valid until %s at the latest; if a key may have leaked, ask the owner to revoke them: %s",
+		out.say("the passes stay valid until %s; if a key leaked, ask the owner to revoke %s",
 			passExpiry(float64(latest)), strings.Join(slices.Sorted(maps.Keys(held)), ", "))
 	}
 	if iss != nil && !iss.fromEnv {
-		out.say("the sign-in link stays (%s): device-access login logs in again; delete that file to forget the group", iss.source)
+		out.say("%s stays: device-access login logs in again", iss.source)
 	}
 	return nil
+}
+
+// deleteHeld deletes the item and says whether it was there, which Delete does not tell.
+func deleteHeld(store Store, account string) (bool, error) {
+	_, found, err := store.Read(account)
+	if err != nil || !found {
+		return false, err
+	}
+	return true, store.Delete(account)
 }
 
 // heldPasses is every live pass this machine got from the issuer, by jti: the unexpired entries of issuer-passes, and
@@ -205,16 +225,22 @@ func requestAgents(store Store, names []string) ([]string, error) {
 	return slices.Sorted(maps.Keys(agents)), nil
 }
 
-// deleteRequestKeys deletes request-agents last, so that a failed delete leaves the list for the next logout.
+// deleteRequestKeys deletes request-agents last, so that a failed delete leaves the list for the next logout; it returns
+// the keys that were there.
 func deleteRequestKeys(store Store, agents []string) ([]string, error) {
-	keys := []string{requestKeyAccount("")}
+	accounts := []string{requestKeyAccount("")}
 	for _, agent := range agents {
-		keys = append(keys, requestKeyAccount(agent))
+		accounts = append(accounts, requestKeyAccount(agent))
 	}
-	for _, account := range append(slices.Clone(keys), requestAgentsAccount) {
-		if err := store.Delete(account); err != nil {
+	var deleted []string
+	for _, account := range accounts {
+		held, err := deleteHeld(store, account)
+		if err != nil {
 			return nil, err
 		}
+		if held {
+			deleted = append(deleted, account)
+		}
 	}
-	return keys, nil
+	return deleted, store.Delete(requestAgentsAccount)
 }

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 )
 
 const (
@@ -80,22 +82,9 @@ func renewalOf(store Store, id identity) (*renewal, error) {
 	return &r, nil
 }
 
-// A command that replaces the pass takes the renewal lock and looks again, so concurrent commands ask the issuer once.
-func checkedPass(store Store, iss *issuer, id identity, r renewal, device string, out *output) (identity, error) {
-	loggedIn, err := iss.loggedIn()
-	if err != nil {
-		return id, err
-	}
-	if !loggedIn {
-		return asItIs(id, "not logged in to the issuer: run device-access login", out)
-	}
-	me, err := iss.within(orderCheckTimeout).me()
-	if err != nil {
-		if !names(id, device) {
-			return id, fmt.Errorf("no pass of yours names %s, and the issuer did not say what your rule covers: %w", device, err)
-		}
-		return asItIs(id, "GET /me failed: "+err.Error(), out)
-	}
+// checkedPass keeps the pass or replaces it, by me, the GET /me of this command. A command that replaces the pass takes
+// the renewal lock and looks again, so concurrent commands ask the issuer once.
+func checkedPass(store Store, iss *issuer, id identity, r renewal, device string, me meAnswer, out *output) (identity, error) {
 	why := staleReason(id, me, device)
 	if why == "" && !r.due(id.token.Exp, time.Now()) {
 		return id, nil
@@ -144,17 +133,13 @@ func checkedPass(store Store, iss *issuer, id identity, r renewal, device string
 		}
 		return notRenewed(current, recorded, out)
 	}
-	if why == "" {
-		why = "the old one was past half its life"
-	}
 	if fresh.name != current.name {
 		// The rule's name changed (the owner removed and added the member again): the pass is kept under its own name.
-		why += fmt.Sprintf("; the issuer names you %s now, not %s", fresh.name, current.name)
 		if err := keepDefault(store, current.name, fresh.name); err != nil {
 			return fresh, err
 		}
 	}
-	sayGot(fresh, why, out)
+	sayRenewed(current.name, fresh, out)
 	if !names(fresh, device) {
 		return fresh, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
 	}
@@ -180,8 +165,7 @@ func asItIs(id identity, why string, out *output) (identity, error) {
 	if ranOut(id.token.Exp, time.Now()) {
 		return id, fmt.Errorf("the pass of %s ran out at %s, and no new one came: %s", id.name, passExpiry(id.token.Exp), why)
 	}
-	out.say("device-access: the pass of %s was not checked with the issuer (%s); the order goes with it as it is, valid until %s",
-		id.name, why, passExpiry(id.token.Exp))
+	out.say("device-access: the pass of %s was not checked with the issuer (%s); using it as it is, valid until %s", id.name, why, passExpiry(id.token.Exp))
 	return id, nil
 }
 
@@ -217,8 +201,7 @@ func renewalStatus(store Store, id identity) (string, error) {
 	if err != nil || r == nil {
 		return "", err
 	}
-	line := "renews itself by your rule from " + shownTime(r.renewFrom(id.token.Exp)) +
-		" (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again"
+	line := "renews from " + shownTime(r.renewFrom(id.token.Exp))
 	if r.FailedAt == 0 {
 		return line, nil
 	}
@@ -245,17 +228,17 @@ func lockRenewal(patience time.Duration) (unlock func(), err error) {
 	}
 	deadline := time.Now().Add(patience)
 	for {
-		locked, err := tryLockFile(file)
+		locked, err := filelock.TryLock(file)
 		if err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("the renewal lock %s: %w", path, err)
 		}
 		if locked {
-			return func() { _ = unlockFile(file); _ = file.Close() }, nil
+			return func() { _ = filelock.Unlock(file); _ = file.Close() }, nil
 		}
 		if time.Now().After(deadline) {
 			_ = file.Close()
-			return nil, fmt.Errorf("%w (%s) for %v: run this command again once that one is done", errRenewalBusy, path, patience)
+			return nil, fmt.Errorf("%w (%s) for %s: run this command again once that one is done", errRenewalBusy, path, durationText(patience))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

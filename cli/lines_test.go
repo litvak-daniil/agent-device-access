@@ -145,16 +145,16 @@ func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
 		shortLines                   []string
 	}{
 		{"linux", "case $(uname -m) in aarch64) ", `' | sudo "$f" join - && rm -f "$f"`,
-			"on jetson-1, paste this one line (it needs curl, sha256sum and sudo):",
-			"or type these two short lines by hand (they need curl and sudo; they do not check the download; they download the arm64 binary: add --arch amd64|armv7|armv6 prints them for another):",
+			"on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):",
+			"no copy-paste there? type these two lines instead (they do not check the download; for an arm64 device; add --arch amd64|armv7|armv6 for another):",
 			[]string{"curl -fLo d " + ReleaseURL + "device-access-linux-arm64", "chmod +x d && printf %s "}},
 		{"macos", "case $(uname -m) in arm64) ", `' | sudo "$f" join - && rm -f "$f"`,
-			"on jetson-1, in Terminal, as a user who may sudo, paste this one line (it needs curl, shasum and sudo, which macOS has):",
-			"or type these two short lines by hand (they need curl and sudo; they do not check the download; they download the arm64 binary: add --arch amd64 prints them for another):",
+			"on jetson-1, in Terminal, as a user who may sudo, paste this line:",
+			"no copy-paste there? type these two lines instead (they do not check the download; for an arm64 device; add --arch amd64 for another):",
 			[]string{"curl -fLo d " + ReleaseURL + "device-access-darwin-arm64", "chmod +x d && printf %s "}},
 		{"windows", "& { $ErrorActionPreference='Stop'; ", `' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`,
-			"on jetson-1, in PowerShell run as Administrator, paste this one line:",
-			"or type these two short lines by hand in PowerShell run as Administrator (they do not check the download; they download the amd64 binary: add --arch arm64 prints them for another):",
+			"on jetson-1, in PowerShell run as Administrator, paste this line:",
+			"no copy-paste there? type these two lines instead (they do not check the download; for an amd64 device; add --arch arm64 for another):",
 			[]string{"cd $env:TEMP; curl.exe -fLo d.exe " + ReleaseURL + "device-access-windows-amd64.exe", `'`}},
 	} {
 		t.Run(c.os, func(t *testing.T) {

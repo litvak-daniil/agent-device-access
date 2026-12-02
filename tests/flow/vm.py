@@ -20,7 +20,6 @@ DEVICE_ACCESS_PATHS = [
     "/etc/device-access",
     "/var/lib/device-access",
     "/etc/systemd/system/device-access-node.service",
-    "/usr/local/bin/device-access-node",  # where the node of 16b7710 installed itself
     "/var/lib/device-access.prev",
     "/var/lib/device-access.swap",
     "/var/lib/device-access.upgrade",
