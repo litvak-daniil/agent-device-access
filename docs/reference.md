@@ -136,7 +136,7 @@ raspberry." The agent follows
 ```console
 $ bin/device-access pass claude-cloud --devices raspberry --kinds info --days 1
 $ device-access info raspberry
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.11.0"}
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.12.0"}
 $ device-access exec raspberry -- df -h /
 device-access: your pass for raspberry allows info only; ask the owner for a pass with exec
 ```
@@ -231,7 +231,7 @@ Edge Functions, `issuer`, Logs in the dashboard.
 
 ## Status
 
-Pre-1.0, version 0.11.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
+Pre-1.0, version 0.12.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
 wire contract v3, no outside security audit. It ran on:
 
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
