@@ -1,15 +1,14 @@
 package wire
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"strings"
 	"testing"
 )
 
 func FuzzOpenAndPeek(f *testing.F) {
-	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
-	signed, err := Sign(key, Token{V: 3, Typ: "pass", Sub: "claude"})
+	key := testKey(9)
+	signed, err := Sign(key, Order{V: Version, Typ: "order", OrderID: testID, Kind: "echo"})
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -21,23 +20,18 @@ func FuzzOpenAndPeek(f *testing.F) {
 	f.Add(p + "." + B64(make([]byte, ed25519.SignatureSize)))
 	pub := key.Public().(ed25519.PublicKey)
 	f.Fuzz(func(t *testing.T, blob string) {
-		var token Token
-		if Open(pub, blob, &token) == nil {
+		if _, err := OpenOrder(pub, blob); err == nil {
 			payload, sigText, _ := strings.Cut(blob, ".")
 			sig, err := Unb64(sigText)
 			if err != nil || !ed25519.Verify(pub, []byte(payload), sig) {
-				t.Fatalf("Open accepted %q, whose signature does not verify", blob)
-			}
-		}
-		if Open(pub, blob, &token) == nil && blob != signed {
-			var again Token
-			if err := Open(pub, blob, &again); err != nil {
-				t.Fatalf("Open accepted %q once and refused it once: %v", blob, err)
+				t.Fatalf("OpenOrder accepted %q, whose signature does not verify", blob)
 			}
 		}
 		var anything map[string]any
 		_ = Peek(blob, &anything)
-		_, _ = OpenInvite(blob)
-		_, _ = PeekOrder(blob)
+		_, _ = OpenInvite(blob, testNow)
+		if id, _, ok := PeekOrder(blob); (ok || id != "") && !IDPattern.MatchString(id) {
+			t.Fatalf("PeekOrder gave the id %q", id)
+		}
 	})
 }

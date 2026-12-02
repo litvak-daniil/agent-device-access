@@ -5,59 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"regexp"
 	"strings"
 	"unicode"
 )
 
-var IDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-var NamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
-// AgentPattern is the issuer's AGENT_PATTERN: sub is "<rule sub>_<agent>", and a rule's sub has no "_" and at most
-// 40 characters, so sub stays a wire name and splits one way.
-var AgentPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,23}$`)
-
-var orderFields = []string{"v", "typ", "order_id", "host", "kind", "args", "issued_at", "reply_x25519"}
-
-var errAmbiguousPayload = errors.New("a key is repeated, or differs from another key only by case")
-
-type PeekedOrder struct {
-	ID       string
-	Kind     string
-	Reply    string
-	IssuedAt float64
-}
+var orderFields = []string{"v", "typ", "order_id", "sub", "host", "host_key", "kind", "args", "issued_at", "exp"}
 
 const maxKindBytes = 64
 
-// PeekOrder reads an order before its signature is checked. Keys that repeat or differ only by case give no id,
-// since encoding/json would read another id than a sender; nor may an unchecked kind or reply key size what is written.
-func PeekOrder(blob string) (PeekedOrder, bool) {
+// PeekOrder is Node check 0, on an order whose signature is not checked yet: the payload is one JSON object with no
+// key twice, order_id is 32 lowercase hex characters and kind a string of 1-64 bytes. Two keys encoding/json would
+// read as one (they differ only by case) count as one key twice, since it would read another id than this check.
+// id is the order id whenever the id itself was readable, so that a refusal can carry it; ok is false when a check
+// failed.
+func PeekOrder(blob string) (id, kind string, ok bool) {
 	p, _, _ := strings.Cut(blob, ".")
 	raw, err := Unb64(p)
 	if err != nil {
-		return PeekedOrder{}, false
+		return "", "", false
 	}
 	members, err := strictObject(raw, orderFields)
 	if err != nil {
-		return PeekedOrder{}, false
+		return "", "", false
 	}
-	var peeked PeekedOrder
-	if json.Unmarshal(members["order_id"], &peeked.ID) != nil || !IDPattern.MatchString(peeked.ID) {
-		return PeekedOrder{}, false
+	if json.Unmarshal(members["order_id"], &id) != nil || !IDPattern.MatchString(id) {
+		return "", "", false
 	}
-	if json.Unmarshal(members["kind"], &peeked.Kind) != nil || len(peeked.Kind) == 0 || len(peeked.Kind) > maxKindBytes {
-		return PeekedOrder{}, false
+	if json.Unmarshal(members["kind"], &kind) != nil || len(kind) == 0 || len(kind) > maxKindBytes {
+		return id, "", false
 	}
-	if json.Unmarshal(members["reply_x25519"], &peeked.Reply) != nil { // a missing key unmarshals to an error too
-		return PeekedOrder{}, false
-	}
-	if key, err := Unb64(peeked.Reply); err != nil || len(key) != 32 {
-		return PeekedOrder{}, false
-	}
-	_ = json.Unmarshal(members["issued_at"], &peeked.IssuedAt)
-	return peeked, true
+	return id, kind, true
 }
 
 func strictObject(raw []byte, known []string) (map[string]json.RawMessage, error) {
@@ -79,7 +56,7 @@ func strictObject(raw []byte, known []string) (map[string]json.RawMessage, error
 		key, _ := token.(string)
 		folded := foldKey(key)
 		if field, isKnown := knownFolded[folded]; seenFolded[folded] || (isKnown && field != key) {
-			return nil, errAmbiguousPayload
+			return nil, errors.New("a key is repeated, or differs from another key only by case")
 		}
 		seenFolded[folded] = true
 		var value json.RawMessage

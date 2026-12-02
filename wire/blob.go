@@ -1,4 +1,5 @@
-// Package wire holds what the device and the CLI both write and read: signed blobs, passes, orders, answers, invites.
+// Package wire holds what the hub's function, the device and the CLI write and read: signed blobs, orders, answers,
+// invites.
 package wire
 
 import (
@@ -24,7 +25,7 @@ func Unb64(text string) ([]byte, error) {
 func PublicKey(text string) (ed25519.PublicKey, error) {
 	raw, err := Unb64(text)
 	if err != nil || len(raw) != ed25519.PublicKeySize {
-		return nil, ErrBadBlob
+		return nil, errors.New("not b64 of a 32-byte public key")
 	}
 	return ed25519.PublicKey(raw), nil
 }
@@ -47,6 +48,7 @@ func Sign(priv ed25519.PrivateKey, payload any) (string, error) {
 	return p + "." + B64(ed25519.Sign(priv, []byte(p))), nil
 }
 
+// Open checks the signature over the P it received and only then decodes the payload into out.
 func Open(pub ed25519.PublicKey, blob string, out any) error {
 	p, sigText, ok := strings.Cut(blob, ".")
 	if !ok || strings.Contains(sigText, ".") {
