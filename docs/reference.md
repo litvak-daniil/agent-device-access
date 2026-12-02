@@ -23,7 +23,7 @@ a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
    device's arch, checks its sha256 and installs the node as a systemd service. Or type the two short lines printed
    after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs: `add --arch amd64|armv7|armv6`):
 
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-linux-arm64
+       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64
        chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
 
    `add` ends with `jetson-1 is ready`. On the device, `check` prints one `PASS` line per part:
@@ -148,7 +148,7 @@ jetson-1." The agent follows [`.claude/skills/agent-to-device/SKILL.md`](../.cla
 ```console
 $ bin/device-access pass claude-cloud --devices jetson-1 --kinds info --days 1
 $ device-access info jetson-1
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.9.0"}
+{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.10.0"}
 $ device-access exec jetson-1 -- df -h /
 device-access: jetson-1 refused the order: kind not in token
 ```
@@ -190,9 +190,9 @@ issuer https://<ref>.supabase.co (from the sign-in link in ~/.config/device-acce
 member anna (anna@example.com): devices all; kinds info,exec; passes of up to 1 days; may add devices
 user anna (from Keychain service device-access item sender:anna); pass <jti> expires 2026-12-02 13:10 UTC (23h41m0s left); kinds info,exec
 renews itself by your rule from 2026-12-02 01:10 UTC (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again
-jetson-1  online (record published 12m0s ago, node v0.9.0)
+jetson-1  online (record published 12m0s ago, node v0.10.0)
 $ device-access devices
-jetson-1  node key <node key>  online (record published 12m0s ago, node v0.9.0)
+jetson-1  node key <node key>  online (record published 12m0s ago, node v0.10.0)
 ```
 
 ## Configuration, all explicit
@@ -239,7 +239,7 @@ jetson-1  node key <node key>  online (record published 12m0s ago, node v0.9.0)
 
 ## Status
 
-Pre-1.0, version 0.9.0 ([`CHANGELOG.md`](../CHANGELOG.md)), wire contract v3, no outside security audit. It ran on:
+Pre-1.0, version 0.10.0 ([`CHANGELOG.md`](../CHANGELOG.md)), wire contract v3, no outside security audit. It ran on:
 
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only

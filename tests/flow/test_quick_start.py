@@ -33,7 +33,7 @@ from tests.flow.vm import (
 QUICK_START = REPO / "docs" / "reference.md"
 QUICK_START_HEADING = "## Quick start: one device, two users"
 QUICK_START_URL = (
-    "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-linux-arm64"
+    "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/device-access-linux-arm64"
 )
 QUICK_START_CODE = "K7QM-3XRA-9TPW"
 AGENT_SENTENCE = "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on jetson-1."

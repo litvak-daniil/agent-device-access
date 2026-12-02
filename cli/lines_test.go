@@ -31,7 +31,7 @@ func TestTheReleaseNamesOneBinaryPerOSAndArch(t *testing.T) {
 		t.Fatalf("the release's files %q, want %q", names, want)
 	}
 	windows, _ := findDeviceOS("windows")
-	if got := releaseDownload(windows, "arm64"); got != "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-windows-arm64.exe" {
+	if got := releaseDownload(windows, "arm64"); got != "https://github.com/litvak-daniil/agent-device-access/releases/download/"+ReleaseTag+"/device-access-windows-arm64.exe" {
 		t.Fatalf("the download %s", got)
 	}
 	if _, err := findDeviceOS("darwin"); err == nil || err.Error() != `--os "darwin" is not one of linux, macos, windows` {
@@ -61,7 +61,7 @@ func goldenRelease(t *testing.T, osName string) []download {
 }
 
 func TestTheOneLineOfEachOS(t *testing.T) {
-	const release = "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-"
+	const release = "https://github.com/litvak-daniil/agent-device-access/releases/download/" + ReleaseTag + "/device-access-"
 	ones, twos, threes, fours := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64), strings.Repeat("4", 64)
 	tail := `f=$(mktemp) && curl -fsSLo "$f" "$u" && echo "$s  $f" | %s -c - && chmod +x "$f" && printf '%%s\n' 'eyJ2IjozfQ.c2ln' | sudo "$f" join - && rm -f "$f"`
 	powershell := `& { $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; %s; ` +

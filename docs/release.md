@@ -9,14 +9,14 @@ every role (the owner, a user, a device): four for Linux (`armv7` and `armv6` ar
 each with its `.sha256` in the format of `sha256sum` (`<64 hex>  <file>`; `shasum -a 256` on macOS writes the same),
 and the third-party notices:
 
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-linux-amd64 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-linux-arm64 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-linux-armv7 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-linux-armv6 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-darwin-arm64 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-darwin-amd64 ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-windows-amd64.exe ./cmd/device-access
-    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.9.0" -o dist/device-access-windows-arm64.exe ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-linux-amd64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-linux-arm64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-linux-armv7 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-linux-armv6 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-darwin-arm64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-darwin-amd64 ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-windows-amd64.exe ./cmd/device-access
+    GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -buildvcs=false -ldflags "-s -w -X github.com/litvak-daniil/agent-device-access/node.Version=v0.10.0" -o dist/device-access-windows-arm64.exe ./cmd/device-access
     (cd dist && for f in device-access-linux-amd64 device-access-linux-arm64 device-access-linux-armv7 device-access-linux-armv6 device-access-darwin-arm64 device-access-darwin-amd64 device-access-windows-amd64.exe device-access-windows-arm64.exe; do shasum -a 256 "$f" > "$f.sha256"; done) && cp NOTICE dist/THIRD_PARTY_NOTICES.txt
 
 ## Which file
@@ -38,7 +38,7 @@ Every binary plays every role. The newest release's are at
 On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerShell's `-eq` ignores the case).
 
 The release serves its files as assets, at
-`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/<file>`, and the newest release's at
+`https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/<file>`, and the newest release's at
 `https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>` (the README's download
 lines); GitHub answers these URLs with a 302 to its asset host, which `curl -L` and `add` follow. `add` names
 `device-access-<os>-<arch>` of its own release there and reads each `.sha256` for the one line, which checks that
@@ -48,7 +48,7 @@ than the file `add` was told about, not a release that is not your build; to pin
 
 ## Without a binary from the release
 
-`go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.9.0`
+`go install github.com/litvak-daniil/agent-device-access/cmd/device-access@v0.10.0`
 on any machine with Go 1.27.4 (it reports its version as `dev`: the release build sets it with `-X`), or
 `go build ./cmd/device-access` in a clone; `add --download-url` and `--sha256` then
 point a device at a binary you serve yourself.

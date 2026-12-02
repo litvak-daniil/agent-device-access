@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/litvak-daniil/agent-device-access/cli"
 	"github.com/litvak-daniil/agent-device-access/internal/fakes"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
@@ -321,8 +322,8 @@ func TestTheShortCode(t *testing.T) {
 		args []string
 		url  string
 	}{
-		{[]string{"box-a", "--arch", "arm64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-linux-arm64"},
-		{[]string{"box-b", "--arch", "amd64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/v0.9.0/device-access-linux-amd64"},
+		{[]string{"box-a", "--arch", "arm64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/" + cli.ReleaseTag + "/device-access-linux-arm64"},
+		{[]string{"box-b", "--arch", "amd64", "--sha256", sha, "--wait", "1s"}, "https://github.com/litvak-daniil/agent-device-access/releases/download/" + cli.ReleaseTag + "/device-access-linux-amd64"},
 	} {
 		got := c.addWith(byDefault.args, 3, func(printed []string) {
 			if !strings.Contains(printed[0], " '"+byDefault.url+"' ") || printed[1] != "curl -fLo d "+byDefault.url {

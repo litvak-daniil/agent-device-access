@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased
+## 0.10.0 (2026-12-02)
 
 1. README and docs shortened.
 2. `logout` asks the issuer nothing: it deletes this machine's passes, its keys (the next pass is for a new key) and
