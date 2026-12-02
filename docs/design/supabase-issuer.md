@@ -15,7 +15,7 @@ Goals:
 1. A user's private key is made on the user's machine and never leaves it; the pass the issuer returns is not a secret.
 2. The owner key never leaves the issuer; the owner's computer does not need it.
 3. A rule per user (devices, kinds, max days); a request inside the rule is granted at once, any other refused.
-4. Revocation by the owner (any pass) or by the user (own passes) publishes the owner record from the issuer.
+4. Revocation by the owner (any pass; since v0.10.0 only the owner revokes) publishes the owner record from the issuer.
 5. Every grant, refusal and revocation is in an audit table.
 6. Nothing to run: the free Supabase plan; the issuer is needed only to issue and revoke, never on the order path.
 7. The issuer's owner key is fresh and signs nowhere else: there is no local state to take over (`POST /import` and

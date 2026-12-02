@@ -10,7 +10,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(65);
+select plan(67);
 
 -- ---- a clean slate in this transaction: the scenarios count every listed revoked pass of the database
 
@@ -321,14 +321,25 @@ select is(public.issuer_upsert_device(pg_temp.uid('owner'), 'old-box', pg_temp.k
 select hasnt_function('public', 'issuer_import', 'issuer_import is dropped with POST /import');
 select hasnt_function('public', 'retired_revoke_and_next', 'the raise-only stub retired_revoke_and_next is dropped');
 select hasnt_function('public', 'retired_issuer_import', 'the raise-only stub retired_issuer_import is dropped');
-select hasnt_function('public', 'issuer_retire_audited_keys', 'the one-shot backfill issuer_retire_audited_keys is dropped');
-select is((select array_agg(pg_get_function_identity_arguments(oid)) from pg_proc
+select hasnt_function('public', 'issuer_retire_audited_keys', 'the one-shot backfill is dropped');
+select is((select array_agg(pg_get_function_identity_arguments(oid) order by pronargs) from pg_proc
             where proname = 'revoke_and_next' and pronamespace = 'public'::regnamespace),
-          array['p_jti text, p_by uuid'], 'one revoke_and_next, without p_by_owner');
+          array['p_jti text, p_by uuid', 'p_jti text, p_by uuid, p_by_owner boolean'],
+          'revoke_and_next without p_by_owner, and the overload for the functions deployed before');
 select ok(has_function_privilege('service_role', 'public.revoke_and_next(text, uuid)', 'execute')
           and not has_function_privilege('anon', 'public.revoke_and_next(text, uuid)', 'execute')
-          and not has_function_privilege('authenticated', 'public.revoke_and_next(text, uuid)', 'execute'),
-          'only the service role executes revoke_and_next');
+          and not has_function_privilege('authenticated', 'public.revoke_and_next(text, uuid)', 'execute')
+          and has_function_privilege('service_role', 'public.revoke_and_next(text, uuid, boolean)', 'execute')
+          and not has_function_privilege('anon', 'public.revoke_and_next(text, uuid, boolean)', 'execute')
+          and not has_function_privilege('authenticated', 'public.revoke_and_next(text, uuid, boolean)', 'execute'),
+          'only the service role executes either revoke_and_next');
+select throws_ok($$select public.revoke_and_next(md5('lena'), pg_temp.uid('owner'), false)$$, 'P0001',
+                 'revoke_and_next: only the owner revokes; p_by_owner is f',
+                 'the overload refuses a revoke that is not the owner''s, storing nothing');
+do $$ begin perform pg_temp.rule('lena', '{jetson}', '{info}', 1); end $$;
+select is(public.revoke_and_next(pg_temp.give('lena', 'lena', '{jetson}', '{info}', 1) ->> 'jti', pg_temp.uid('owner'),
+                                 true) ->> 'outcome', 'revoked',
+          'the overload with p_by_owner true revokes as revoke_and_next(p_jti, p_by)');
 do $$
 begin
   perform pg_temp.rule('kim', '{jetson}', '{info}', 1);

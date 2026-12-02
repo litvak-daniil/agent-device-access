@@ -6,8 +6,11 @@
 --    there is no Mac state to take over. The rows earlier imports stored (imported_passes, imported_revocations) stay:
 --    a revoked one is listed in the owner record until a day after its exp, and the owner revokes an imported pass as
 --    before.
--- 2. revoke_and_next(p_jti, p_by): only the owner revokes since v0.9.0 (the function's requireOwner), so the parameter
---    p_by_owner and the outcome 'not_yours' go. The limit of 16 listed is the same.
+-- 2. revoke_and_next(p_jti, p_by): only the owner revokes since v0.10.0 (the function's requireOwner), so the
+--    parameter p_by_owner and the outcome 'not_yours' go. The limit of 16 listed is the same. A thin overload with
+--    p_by_owner stays for the functions deployed before this one (v0.10.0, v0.11.0), which call it with three
+--    arguments: it takes only p_by_owner true and calls revoke_and_next(p_jti, p_by). The first migration after every
+--    deployed function calls revoke_and_next with two arguments drops it.
 -- 3. The table requests goes: unused since v0.9.0 (approvals removed), and the owner said yes to the drop. No function
 --    reads or writes it; the audit rows of the approvals ('pending', 'approve') stay as history.
 -- 4. Functions nothing calls: the two raise-only stubs of 20261128225818_issuer_review_fixes.sql and the one-shot
@@ -15,16 +18,13 @@
 --
 -- Before `db push` on a project whose requests rows are wanted: export them (`select * from public.requests`).
 --
--- Release order: `supabase db push --remote`, then `supabase functions deploy issuer` right after. Between the two the
--- function deployed before (v0.10.0, v0.11.0) fails loud on POST /revoke and POST /import, storing nothing: it calls
--- revoke_and_next with p_by_owner and issuer_import, both gone (PostgREST: no such function, a 500). Its grants,
--- member add, member remove and devices keep working: their functions are unchanged. The new function before this
--- migration fails loud on revoke too (no revoke_and_next without p_by_owner: 500), so push first and deploy at once.
+-- Release order: `supabase db push --remote`, then `supabase functions deploy issuer`. Between the two the function
+-- deployed before (v0.10.0, v0.11.0) works as before through the overload, except POST /import: issuer_import is gone
+-- (PostgREST: no such function, a 500, nothing stored). The new function before this migration fails loud on revoke
+-- (no revoke_and_next without p_by_owner: a 500, nothing stored), so push first.
 --
--- Rollback of the function alone keeps that failure on revoke. To run the v0.10.0 or v0.11.0 function again, first a
--- new migration with revoke_and_next(text, uuid, boolean) as 20261201200000_issuer_rules_only.sql has it (and
--- issuer_import as it has it, for import); the table requests is not needed by them. A pass granted either way keeps
--- working.
+-- Rollback of the function alone to v0.10.0 or v0.11.0 works on this schema (revoke through the overload); only its
+-- POST /import stays a 500. The table requests is not needed by them. A pass granted either way keeps working.
 
 -- ---- 1. import
 
@@ -34,8 +34,8 @@ drop function public.issuer_import(uuid, bigint, bigint, jsonb, jsonb);
 
 -- As 20261201200000_issuer_rules_only.sql without p_by_owner: under the owner record's row lock, a jti the issuer knows
 -- (a pass, an imported pass or an imported revocation) is revoked and the next owner record is stored; a revoke that
--- adds a jti to the list is refused when more than 16 would be listed ('too_many', nothing stored). A jti listed already
--- adds nothing: its revoke stores and republishes the next record whatever the count, so a state stored but not
+-- adds a jti to the list is refused when more than 16 would be listed ('too_many', nothing stored). A jti listed
+-- already adds nothing: its revoke stores and republishes the next record whatever the count, so a state stored but not
 -- published (a 502) is always published again by the same revoke.
 drop function public.revoke_and_next(text, uuid, boolean);
 create function public.revoke_and_next(p_jti text, p_by uuid) returns jsonb
@@ -80,6 +80,18 @@ begin
 end
 $$;
 
+-- For the functions deployed before this one, which pass p_by_owner (always true since v0.10.0). Dropped by the first
+-- migration after every deployed function calls revoke_and_next(p_jti, p_by).
+create function public.revoke_and_next(p_jti text, p_by uuid, p_by_owner boolean) returns jsonb
+language plpgsql set search_path = '' as $$
+begin
+  if p_by_owner is distinct from true then
+    raise exception 'revoke_and_next: only the owner revokes; p_by_owner is %', p_by_owner;
+  end if;
+  return public.revoke_and_next(p_jti, p_by);
+end
+$$;
+
 -- ---- 3. the approvals' table
 
 drop table public.requests;
@@ -90,7 +102,9 @@ drop function public.retired_revoke_and_next(text, uuid, integer);
 drop function public.retired_issuer_import(uuid, bigint, bigint, jsonb);
 drop function public.issuer_retire_audited_keys();
 
--- ---- access: as in the first migration, nothing for public, anon or authenticated; the service role executes it.
+-- ---- access: as in the first migration, nothing for public, anon or authenticated; the service role executes them.
 
-revoke execute on function public.revoke_and_next(text, uuid) from public, anon, authenticated;
-grant execute on function public.revoke_and_next(text, uuid) to service_role;
+revoke execute on function public.revoke_and_next(text, uuid), public.revoke_and_next(text, uuid, boolean)
+  from public, anon, authenticated;
+grant execute on function public.revoke_and_next(text, uuid), public.revoke_and_next(text, uuid, boolean)
+  to service_role;

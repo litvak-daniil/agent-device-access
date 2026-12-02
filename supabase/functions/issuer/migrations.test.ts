@@ -47,7 +47,8 @@ function sqlNumber(text: string): number {
 test("revoke_and_next and a narrowed rule stop at MAX_LISTED_BY_REVOKE listed (design §3.12.3)", () => {
   const now = sqlConstants(CLEANUP_SQL, "c_max_listed_by_revoke");
   assert.equal(now.length, 1, "c_max_listed_by_revoke is declared in *_issuer_cleanup.sql's revoke_and_next");
-  // *_issuer_rules_only.sql declares it in issuer_revoke_member and in the revoke_and_next and issuer_import it replaced.
+  // *_issuer_rules_only.sql declares it in issuer_revoke_member and in the revoke_and_next and issuer_import since
+  // replaced or dropped.
   const rulesOnly = sqlConstants(RULES_ONLY_SQL, "c_max_listed_by_revoke");
   assert.equal(rulesOnly.length, 3, "c_max_listed_by_revoke is declared three times in *_issuer_rules_only.sql");
   for (const value of [...now, ...rulesOnly]) assert.equal(sqlNumber(value), MAX_LISTED_BY_REVOKE);
@@ -81,7 +82,7 @@ test("the approvals' functions are dropped, then their table; no other DROP TABL
   }
 });
 
-test("the cleanup drops import, the stubs and the one-shot backfill, and revoke_and_next takes no p_by_owner", () => {
+test("the cleanup drops import, the stubs and the one-shot backfill; revoke_and_next takes no p_by_owner", () => {
   for (
     const signature of [
       "issuer_import(uuid, bigint, bigint, jsonb, jsonb)",
@@ -94,8 +95,20 @@ test("the cleanup drops import, the stubs and the one-shot backfill, and revoke_
     assert.ok(CLEANUP_SQL.includes(`\ndrop function public.${signature};\n`), signature);
   }
   assert.match(CLEANUP_SQL, /^create function public\.revoke_and_next\(p_jti text, p_by uuid\) returns jsonb$/m);
-  const body = CLEANUP_SQL.split("create function public.revoke_and_next(")[1].split("\n$$;")[0];
+  const body = CLEANUP_SQL.split("create function public.revoke_and_next(p_jti text, p_by uuid)")[1].split("\n$$;")[0];
   assert.doesNotMatch(body, /p_by_owner|not_yours/);
+  // The overload for the functions deployed before (v0.10.0, v0.11.0): only the owner, and only the new function.
+  const overloadHead = "create function public.revoke_and_next(p_jti text, p_by uuid, p_by_owner boolean)";
+  const overload = CLEANUP_SQL.split(overloadHead)[1].split("\n$$;")[0];
+  assert.match(overload, /if p_by_owner is distinct from true then\n\s+raise exception/);
+  assert.match(overload, /return public\.revoke_and_next\(p_jti, p_by\);/);
+  for (const verb of ["revoke execute on function", "grant execute on function"]) {
+    assert.match(
+      CLEANUP_SQL,
+      new RegExp(`^${verb} public\\.revoke_and_next\\(text, uuid\\), ` + "public\\.revoke_and_next\\(text, uuid, boolean\\)$", "m"),
+      verb,
+    );
+  }
 });
 
 test("issuer_upsert_device and issuer_add_device register at most MAX_DEVICES, the most one pass names", () => {
