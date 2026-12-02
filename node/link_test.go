@@ -149,6 +149,57 @@ func TestJunkEnvelopesDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
 	}
 }
 
+func TestRefusalsThatAreNotStoredArePublishedWithinABudget(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node)
+	done := make(chan struct{})
+	started := time.Now()
+	go func() { link.workLoop(); close(done) }()
+	expired := r.token(map[string]any{"exp": testNow - 60})
+	for i := range 200 { // copies of recorded order events need no secret
+		message := orderMessage(expired, r.order(fmt.Sprint("expired ", i), nil))
+		if i%2 == 1 { // issued two hours ago: its answer may have been dropped
+			message = orderMessage(r.token(nil), r.order(fmt.Sprint("stale ", i), map[string]any{"issued_at": testNow - 7200}))
+		}
+		link.work <- workItem{msg: message, route: route{nostr: "aa", event: fmt.Sprint(i)}}
+	}
+	link.work <- workItem{msg: orderMessage(r.token(nil), r.order("accepted", nil)), route: route{nostr: "aa", event: "accepted"}}
+	close(link.work)
+	<-done
+	budget := refusalBurst + int(time.Since(started)/refusalEvery)
+	if head := link.out.pending[len(link.out.pending)-1]; len(link.out.pending) > budget+1 || head.orderID != testID("accepted") {
+		t.Fatalf("%d answers to publish for 200 refusals and an accepted order; want at most %d refusals and the accepted answer", len(link.out.pending), budget)
+	}
+}
+
+func TestTheRefusalBudgetGainsOnePerInterval(t *testing.T) {
+	var budget refusalBudget
+	start := time.Unix(1_800_000_000, 0)
+	takes := func(at time.Duration, count int) int {
+		taken := 0
+		for range count {
+			if budget.take(start.Add(at)) {
+				taken++
+			}
+		}
+		return taken
+	}
+	for _, step := range []struct {
+		at          time.Duration
+		tries, want int
+	}{
+		{0, 10, refusalBurst},
+		{refusalEvery - time.Millisecond, 1, 0},
+		{refusalEvery, 2, 1},
+		{2*refusalEvery + refusalEvery/2, 2, 1},
+		{time.Hour, 10, refusalBurst},
+	} {
+		if got := takes(step.at, step.tries); got != step.want {
+			t.Fatalf("at %v: %d of %d taken, want %d", step.at, got, step.tries, step.want)
+		}
+	}
+}
+
 func TestNoAnswerIsSentForAnOrderNoOwnerTokenVouchesFor(t *testing.T) {
 	r := newRig(t)
 	link := newLink(r.node)
@@ -238,6 +289,20 @@ func TestARewrappedOrderIsAnsweredRarelyAndNotAfterItsWindow(t *testing.T) {
 	}
 	if answer := r.handle(message); answer.Output != "hi" || r.runsNow() != 1 {
 		t.Fatalf("the direct port: %+v, runs %d", answer, r.runsNow())
+	}
+	// Once its answer is dropped, a copy is no repeat: it is refused again, not stored, and E24's limit does not hold it.
+	if err := r.node.pruneAnswers(); err != nil || len(r.heldAnswers()) != 0 {
+		t.Fatalf("prune: %v, %d answers held", err, len(r.heldAnswers()))
+	}
+	for i := 22; i < 42; i++ {
+		if _, err := publisher.Publish(ctx, rewrapped(i)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
+	if published := answers() - 2; published > refusalBurst || r.runsNow() != 1 {
+		t.Fatalf("20 rewrapped copies in 2 s after the answer was dropped: %d answer events published, runs %d; want at most %d", published, r.runsNow(), refusalBurst)
 	}
 }
 

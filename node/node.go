@@ -126,12 +126,13 @@ const (
 
 // send is false for an order no owner-signed token vouches for, and for a copy of a used id with another payload.
 type handledOrder struct {
-	answer   string
-	orderID  string
-	send     bool
-	reply    string
-	repeat   bool
-	issuedAt float64
+	answer    string
+	orderID   string
+	send      bool
+	notStored bool // a refusal no later copy finds in the store: the channel limits how many it publishes
+	reply     string
+	repeat    bool
+	issuedAt  float64
 }
 
 func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) {
@@ -162,7 +163,7 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 		// No sender seed is needed to reach the refusals at checks 1-4, so they are not stored.
 		answer.Decision, answer.Reason = "refused", reason
 		signed, err := n.answerNotStored(answer, peeked.Kind, path)
-		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, reply: peeked.Reply}, err
+		return handledOrder{answer: signed, orderID: peeked.ID, send: sender != nil, notStored: true, reply: peeked.Reply}, err
 	}
 	result := refused(reason)
 	if reason == "" {
