@@ -53,7 +53,7 @@ from typing import IO, Any
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from tests.flow.build import REPO, build, host_platform
+from tests.flow.build import DIST, REPO, build, host_platform, sha256_of
 from tests.flow.test_flow import DEVICE, EXEC_FAILED, LIVE_PACE_S, run_add
 from tests.flow.transcript import SIGNED_BLOB, VM, Transcript, mask
 from tests.flow.vm import DownloadServer, Tunnel, purge_device, start_device, until
@@ -752,10 +752,10 @@ def write_transcript(t: Transcript, scrub: Scrubber, run_number: int) -> None:
 def i1_add(run: IssuerRun) -> None:
     t = run.t
     started = time.monotonic()
-    typed, _, added = run_add(t, ["add", DEVICE, "--download-url", run.download.url(LINUX_BINARY), "--wait", "10m"])
+    url, sha256 = run.download.url(LINUX_BINARY), sha256_of(DIST / LINUX_BINARY)
+    installed, _, added = run_add(t, ["add", DEVICE, "--download-url", url, "--sha256", sha256, "--wait", "10m"])
     t.measured["add_wall_s"] = round(time.monotonic() - started, 2)
-    t.device("rm -f ~/d")
-    joined = re.search(r"node key (\S+);", typed[1].stdout)
+    joined = re.search(r"node key (\S+);", installed.stdout)
     key = joined[1] if joined else ""
     registered = f"registered {DEVICE} in the issuer: node key {key}" in added
     ready = added.startswith("exit 0") and f"{DEVICE} is ready: node key {key}" in added
@@ -765,12 +765,12 @@ def i1_add(run: IssuerRun) -> None:
     device_row = any(
         row["action"] == "device" and is_admin_on_device(run, row) and row["detail"]["key"] == key for row in audit
     )
-    ok = all(line.returncode == 0 for line in typed) and joined is not None and registered and ready
+    ok = installed.returncode == 0 and joined is not None and registered and ready
     ok = ok and devices == [{"name": DEVICE, "node_key": key}] and invite_row and device_row
     t.record(
         "I1",
         ok,
-        f"lines exit {[line.returncode for line in typed]}; node key {key}; registered: {registered}; ready: {ready}; "
+        f"the line exit {installed.returncode}; node key {key}; registered: {registered}; ready: {ready}; "
         f"devices row {devices}; audit sign_invite {invite_row}, device {device_row}",
     )
     assert ok, "I1 failed; nothing after it can run"

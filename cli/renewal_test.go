@@ -707,7 +707,7 @@ func TestABundleFromTheOwnersPassIsNeverRenewed(t *testing.T) {
 	}
 }
 
-func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
+func TestTheStoreARenewalLeaves(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
@@ -715,12 +715,10 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, renewedLine("anna_claude")) {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
-	stored, _, _ := store.Read(senderAccount("anna_claude"))
-	seed, pass, _ := strings.Cut(stored, ":")
-	renewed, err := identityFrom("anna_claude", seed, pass, "the store")
+	renewed, err := loadIdentity(store, "anna_claude")
 	item, _ := readRenewalItem(t, store, "anna_claude")
 	if err != nil || renewed.token.Jti != item.Jti {
-		t.Fatalf("sender:anna_claude as v0.3.0 reads it: %v (item %+v)", err, item)
+		t.Fatalf("sender:anna_claude: %v (item %+v)", err, item)
 	}
 	if name, _, _ := store.Read(defaultSenderAccount); name != "anna_claude" {
 		t.Fatalf("default-sender is %q", name)
@@ -733,10 +731,10 @@ func TestTheStoreARenewalLeavesIsTheOneV030Reads(t *testing.T) {
 	for _, entry := range entries {
 		files = append(files, entry.Name())
 	}
-	if want := []string{"default-sender", "issuer-passes", "issuer-session", "renewal_anna_claude", "request-agents", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
+	if want := []string{"default-sender", "issuer-names", "issuer-passes", "issuer-session", "renewal_anna_claude", "request-agents", "request-key_claude", "sender_anna_claude"}; !slices.Equal(files, want) {
 		t.Fatalf("the store holds %v, want %v", files, want)
 	}
-	for _, account := range []string{"renewal:anna_claude", "issuer-passes", "request-agents"} {
+	for _, account := range []string{"renewal:anna_claude", "issuer-names", "issuer-passes", "request-agents"} {
 		if value, _, _ := store.Read(account); !safeText.MatchString(value) {
 			t.Fatalf("%s has characters the Keychain store refuses: %q", account, value)
 		}
@@ -818,26 +816,5 @@ func TestARenewalUnderAnotherNameKeepsThePassUnderThatName(t *testing.T) {
 	}
 	if got := device.received(t); len(got) != 1 || got[0] != renamed.pass {
 		t.Fatalf("the device got %d orders", len(got))
-	}
-}
-
-func TestAnItemOfAPassFromAnApprovalRenewsByTheRule(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	newFakeDevice(t, f, "jetson-1")
-	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	item, _ := readRenewalItem(t, store, "anna")
-	legacy := map[string]any{"jti": item.Jti, "sender_key": item.SenderKey, "devices": item.Devices, "kinds": item.Kinds, "days": item.Days,
-		"granted": item.Granted, "via": "approval", "off": "it came from the owner's approval, so the issuer will not grant it again by rule"}
-	if err := writeJSON(store, renewalAccount("anna"), legacy); err != nil {
-		t.Fatal(err)
-	}
-	code, stdout, stderr := runMain("info", "jetson-1")
-	renewed, _ := loadIdentity(store, "anna")
-	if code != 0 || renewed.token.Jti == old.token.Jti || stdout != "ran with pass "+renewed.token.Jti+"\n" || !strings.Contains(stderr, renewedLine("anna")) {
-		t.Fatalf("info with an item of a pass from an approval: exit %d %q %q", code, stdout, stderr)
-	}
-	if _, found := readRenewalItem(t, store, "anna"); !found {
-		t.Fatal("no item after the renewal")
 	}
 }

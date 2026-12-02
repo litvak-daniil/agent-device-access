@@ -20,18 +20,13 @@ users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh 
 
        $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
-2. Add the device. `add` makes the owner key in the Mac's login Keychain when there is none, prints the lines for the
+2. Add the device. `add` makes the owner key in the Mac's login Keychain when there is none, prints one line for the
    device and waits until it has joined:
 
        bin/device-access add raspberry
 
-   On raspberry, as a user with `sudo`, paste the one line `add` printed first: it picks the release binary for the
-   device's arch, checks its sha256 and installs the node as a systemd service. Or type the two short lines printed
-   after it, with its code in place of `K7QM-3XRA-9TPW` (they download the arm64 binary and check nothing; other CPUs:
-   `add --arch amd64|armv7|armv6`):
-
-       curl -fLo d https://github.com/litvak-daniil/agent-device-access/releases/download/v0.11.0/device-access-linux-arm64
-       chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join
+   On raspberry, as a user with `sudo`, paste the line `add` printed: it picks the release binary for the device's
+   arch, checks its sha256 and installs the node as a systemd service.
 
    `add` ends with `raspberry is ready`. On the device, `check` prints one `PASS` line per part:
 
@@ -56,13 +51,16 @@ users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh 
 2. Linux is the default and needs `curl`, `sha256sum` and `sudo`. `--os macos` prints the line for Terminal (a
    launchd daemon); `--os windows` the line for PowerShell 5.1 or 7 run as Administrator (a Windows service).
 3. The one line carries the sha256 of each binary of the OS, read from the `.sha256` file beside it in the release;
-   when `add` cannot read them, it prints only the short lines and says why. `--arch <arch>` or `--download-url <URL>`
-   names one binary, and `--sha256 <hex>` its sha256, say of your own build.
-4. The invite and the code reach `join` on stdin, never in its arguments; `join` with no argument asks on a terminal.
-5. An agent on the owner's computer runs `add` in the background, since it waits for the join, and hands the first
+   when `add` cannot read one, it prints no line and says why. `--arch <arch>` or `--download-url <URL>` names one
+   binary, and `--sha256 <hex>` its sha256, say of your own build.
+4. The invite reaches `join -` on stdin, never in its arguments.
+5. When `add` stopped waiting before the device joined, run `add` again and the new line on the device: a device
+   that ran the old line joins again and keeps its node key. Every `add` makes a new invite, which expires 5 minutes
+   after that `add` stops waiting (`--wait`, 10 minutes by default, at most 24 hours); no `add` reads it again.
+6. An agent on the owner's computer runs `add` in the background, since it waits for the join, and hands the
    line to a person at the device, or runs it with `ssh -t raspberry "$line"` (`-t` lets sudo ask for the password;
    the line then stands in the device shell's arguments while it runs).
-6. `sudo device-access check` says whether the service, the node key, the direct port, the board record and the relays
+7. `sudo device-access check` says whether the service, the node key, the direct port, the board record and the relays
    work. On Windows, as Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`.
 
 ## What runs where
@@ -82,7 +80,7 @@ users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh 
    `%ProgramFiles%\device-access\device-access.exe`; node.env, the log `node.log` and the state in
    `%ProgramData%\device-access`, open to SYSTEM and the Administrators only. `Get-Service device-access-node`; as
    Administrator, `& "$env:ProgramFiles\device-access\device-access.exe" uninstall`.
-5. The owner's computer: the owner key, the open invites, the ledger of passes and the revocations in the store (on
+5. The owner's computer: the owner key, the ledger of passes and the revocations in the store (on
    macOS the login Keychain, service `device-access`; elsewhere files in the config dir's `secrets/`), the enrolled
    devices in the config dir's `known_devices`. With an issuer, the issuer holds the owner key.
 6. A user: the bundle in `DEVICE_ACCESS_BUNDLE`, or kept by `use` in the same store. A member: also the session and
@@ -100,8 +98,8 @@ A device is online while its board record is younger than 70 minutes (a node wri
 
 ## Updating and rolling back
 
-`update` and `rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every node
-answers.
+`update` and `update --rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every
+node answers.
 
 1. `update raspberry` takes the release file for the device's OS and arch of `--version` (default: this binary's
    release) and its sha256 from `<file>.sha256`, or `--download-url` with `--sha256`. One `exec` downloads it to a temp
@@ -116,8 +114,9 @@ answers.
 3. Healthy within 2 minutes (the service runs, the direct port answers, a relay holds the subscription, the board
    serves a record of the new version): `ok`. Not: the snapshot is put back but for the state directory, which stays
    the running node's, and the old version must be healthy the same way: `rolled-back`, else `rollback-failed`.
-4. `rollback` runs the installed binary's `upgrade --rollback --detach`: it swaps the running install with `.prev`,
-   keeps the running node's state, and checks it the same way. A second `rollback` returns to the newer install.
+4. `update raspberry --rollback` runs the installed binary's `upgrade --rollback --detach`: it swaps the running
+   install with `.prev`, keeps the running node's state, and checks it the same way. A second `update --rollback`
+   returns to the newer install. `--rollback` takes no `--version`, `--download-url` or `--sha256`.
 5. The status is `<state dir>.upgrade/status.json` (`running`, `ok`, `rolled-back`, `rollback-failed`), the log
    `upgrade.log` beside it: `/var/lib/device-access.upgrade/`, `/var/db/device-access.upgrade/` or
    `%ProgramData%\device-access.upgrade\`. `uninstall` keeps them and the snapshot, which holds a copy of the node key;
@@ -208,14 +207,9 @@ device-access: raspberry refused the order: token revoked
 5. `answers.jsonl` on the device holds each answer, with the command's output, for at least 1230 s (about 20
    minutes); `journal.jsonl` (who, which kind, the decision; no command) is never pruned.
 6. One order runs at a time on a device; a long `exec` (at most 600 s) holds the rest.
-7. The one line holds the one-time invite key and stays in the shell's history; it is worth nothing once `add` (or
-   `enroll`) has pinned the device.
-8. The short code is a secret until the device joined: whoever learns it first can make the device join his owner
-   key. `add` watches the record and stops if someone else wrote under it, and `join` and `add`
-   print the owner key to compare. Type the code on the device yourself.
-9. The record under a code may leave the board 2 hours after its last put: `add` rewrites it hourly while it waits;
-   after that, run `add` again.
-10. A device is Linux with systemd, macOS or Windows; Linux without systemd (OpenWrt, Alpine with OpenRC) is not.
+7. The one line holds the one-time invite key and stays in the shell's history; once its `add` has ended, no `add`
+   reads the invite again, and 5 minutes later `join` refuses it. `join` and `add` print the owner key to compare.
+8. A device is Linux with systemd, macOS or Windows; Linux without systemd (OpenWrt, Alpine with OpenRC) is not.
 
 ## Status
 
@@ -225,6 +219,6 @@ wire contract v3, no outside security audit. It ran on:
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only
    firewall, the Quick start, U1-U6, the issuer I1-I8 on a local Supabase.
-3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, `rollback`, `update`; commands through the issuer.
+3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, a rollback, `update`; commands through the issuer.
 4. Not run: linux/amd64, armv7, armv6 on a real device; a Mac or Windows PC as a device outside CI; a captive portal
    or proxy.

@@ -27,6 +27,5 @@ func FuzzParse(f *testing.F) {
 		_, _ = ParseDevice(pub, packet)
 		_, _ = ParseOwner(pub, packet)
 		_, _ = ParseEnrollment(pub, packet)
-		_, _ = ParseShortInvite(pub, packet)
 	})
 }

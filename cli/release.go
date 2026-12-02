@@ -20,7 +20,7 @@ const ReleaseURL = releaseDownloads + ReleaseTag + "/"
 
 const releaseDownloads = "https://github.com/litvak-daniil/agent-device-access/releases/download/"
 
-// deviceOS: the first of archs is the one the two short lines download when add has no --arch.
+// deviceOS: the one line add prints picks among archs by what the device reports.
 type deviceOS struct {
 	name  string
 	goos  string

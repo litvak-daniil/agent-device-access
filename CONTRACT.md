@@ -42,7 +42,7 @@ or with the public infrastructure.
    `abfb0a7d7b4d194a47c2a848f2bda40d03daffb0921ef68891ea56ea519efa78` and the X25519 public key
    `1c7182d209559fc93fc40f5b06a26d2252249690a0ac524ceaa35e3f5babe80f` (`keys/keys_test.go`).
 6. **(v3) Invite key (D2):** a one-time Ed25519 key the owner makes per invite; the device publishes its enrollment
-   record under it. The owner keeps its public key and expiry until `add` (or `enroll`) uses it up.
+   record under it. The owner's `add` holds its public key only while it waits; a later `add` makes a new invite.
 
 ## Encoding
 
@@ -75,7 +75,8 @@ or with the public infrastructure.
    gateway is an `http://` or `https://` URL and every relay a `ws://` or `wss://` URL without commas or whitespace,
    that every kind is known, and, against the corrected time (Clock), `exp > now`. The signature catches an invite
    copied incompletely or edited; it does not prove who made it: that comes from the owner pasting the line from his
-   own machine. The CLI makes invites valid for 24 h.
+   own machine. The CLI makes an invite expire when its `add` stops waiting (`--wait`, 10 minutes by default, at most
+   24 h) plus 5 minutes for the device's clock, at most 24 h after `add` started (D2).
 6. **(v3)** The v2 revocation list blob, node proof and register proof are gone: revocations are the owner record
    on the board, and nothing registers anywhere.
 
@@ -195,38 +196,8 @@ TTL 300, each answer one character-string `key=value` of at most 255 bytes.
       expire after 2 hours; anyone may put a signed item again).
    3. **Enrollment record**, under the invite key (D2): `name=<node>`, `device=<b64 node key>`. `join` publishes it
       once, before it installs anything; one gateway's 2xx is enough, none fails the join and leaves nothing installed.
-      `add` (or `enroll`) reads every verified record under the invite key: records that name different devices fail
-      (someone else used the invite, E20); otherwise it checks the name, pins `<name> <node key>`, and deletes the
-      invite key.
-   4. **(v3, D11) Short-invite record**, under the key a short code derives (Short code): `invite=<b64 piece>`
-      entries, in order, whose concatenation is b64 of the sealed invite; each piece at most 248 characters. `add`
-      publishes it before it prints the lines (one gateway's 2xx is enough; over 1000 bytes it fails loud, "name fewer
-      relays"), reads it back every 15 s while it waits (a newer record, or another one with its timestamp, is someone
-      else's: add fails), writes it again every hour while it waits, and once the device is pinned (add or enroll)
-      writes the used-up record: `v=dap/3` alone, timestamp above the last.
-
-## Short code (v3, D11)
-
-The code a person types on a device instead of pasting the invite: 12 characters of Crockford's base32 alphabet
-`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 60 random bits most significant first, shown as three groups of four
-(`K7QM-3XRA-9TPW`). Read case-insensitively, `-` and spaces dropped, `I` and `L` as `1`, `O` as `0` (Crockford's
-decoding); `U`, another character or another length is an error. `join` takes its argument as a code when it holds no
-`.` and at most 20 characters.
-
-1. Keys: `HKDF-SHA256(secret = the 12 characters, canonical, ASCII; salt = "agent-device-access/short-invite/v1";
-   info; 32 bytes)` with info `agent-device-access/short-invite/v1/pkarr-ed25519-seed` (the Ed25519 seed of the
-   record key) and `agent-device-access/short-invite/v1/chacha20poly1305-key` (the sealing key).
-2. Seal: `nonce (12 random bytes) || ChaCha20-Poly1305(sealing key, nonce, plaintext, no AAD)`, plaintext =
-   `signature (64) || JSON payload` of the signed invite (Payloads 5); the reader rebuilds the blob as
-   `b64(payload) "." b64(signature)` and checks it as a pasted invite.
-3. `join <code>` reads the record through the gateways compiled into the binary (`wire.PublicGateways`) or
-   `--gateways`, takes the newest verified packet, and fails saying which: no record under the code (a wrong code, or
-   one whose record left the board), no gateway answered, the used-up record, a record the code does not open. Then
-   it goes on as with a pasted invite (Install on a device 1), and prints the owner key it joined.
-4. Vector: the code `K7QM-3XRA-9TPW` gives the seed
-   `8c46bca1aefd8a32ccd594c2fdaebe4e03cddcafd96e8bd7e07235618be3c331`, the record key
-   `1p748jshf3hey6wect61f34d95ojt3xspgmb6omhngqah7q8p1do` (z-base-32) and the sealing key
-   `18364e9d87509c017120a1e0cf21cf17b19bf2ee87124e5d075c60eef7e7712f` (`shortcode/shortcode_test.go`).
+      `add`, while it waits, reads every verified record under the invite key: records that name different devices
+      fail (someone else used the invite, E20); otherwise it checks the name and pins `<name> <node key>`.
 
 ## Channel (v3)
 
@@ -306,7 +277,7 @@ two gateways and three relays, moves nothing. The corrected time is the local cl
 then the steady clock plus the applied offset. The node pings each gateway's root (`GET <gateway>/`) at start and at
 `join` for the first samples. Corrected time is used for the token and order windows, the device record's timestamp
 and the invite's expiry at join (when the gateways do not agree there, join says so and uses the local clock; `add`
-checks the expiry again on the owner's Mac). When the corrected time is more than 30 s from the local clock the node
+takes no enrollment record after its wait, which ends before the invite expires). When the corrected time is more than 30 s from the local clock the node
 logs `clock: local time minus the sources' Date headers is <d> (<k> of <n> sources agree); ...`, again at most once an
 hour, and once when it is back within 30 s. Under a firewall that passes only TCP 443, NTP is dropped (the probe's VM),
 and a board without a real-time clock starts with a stale time. The monotonic clock does not count a suspend: after a
@@ -344,11 +315,9 @@ meanwhile. When an answer cannot be written to disk, the node exits, on the chan
 a device runs any of them. The steps below are Linux's (systemd); on macOS `join` installs a launchd daemon and on
 Windows a service, in the same order, at the paths of docs/reference.md, "What runs where". Its device commands:
 
-1. `device-access join '<invite>'`, `device-access join <code> [--gateways <urls>]` (D11), or `device-access join -`
-   to read either from stdin (E20): needs root (Administrator on Windows) and, on Linux, systemd running; otherwise
-   exits 1 saying which. Then, in this order:
-   1. for a code, reads and opens the invite under it (Short code 3); checks the invite (Payloads 5) but its expiry;
-      pings the gateways for the clock; checks the expiry;
+1. `device-access join -` reads the invite from stdin (E20); any other argument is a usage error (exit 2). It needs
+   root (Administrator on Windows) and, on Linux, systemd running; otherwise exits 1 saying which. Then, in this order:
+   1. checks the invite (Payloads 5) but its expiry; pings the gateways for the clock; checks the expiry;
    2. **(v3)** loads or creates the node key in `/var/lib/device-access`, checks that the device record fits one packet
       with the invite's relays, and publishes the enrollment record (Board 5.3); when no gateway takes it, join fails
       and installs nothing;
@@ -381,8 +350,8 @@ Windows a service, in the same order, at the paths of docs/reference.md, "What r
    failed.
 4. `device-access run`; `device-access version`.
 
-The one line (printed by `device-access add` first, **(v3, D7, E29)** given a sha256: the owner's `--sha256`, or else
-the one `add` reads from `<download url>.sha256`):
+The one line (printed by `device-access add`, **(v3, D7, E29)** with a sha256: the owner's `--sha256`, or else the
+one `add` reads from `<download url>.sha256`; without one `add` prints no line, D11):
 `f=$(mktemp) && curl -fsSLo "$f" '<download url>' && echo "<sha256>  $f" | sha256sum -c - && chmod +x "$f" && printf '%s\n' '<invite>' | sudo "$f" join - && rm -f "$f"`
 (Linux; macOS's checks with `shasum -a 256`; Windows' is a PowerShell line, run as Administrator, that downloads to a
 new file in `%TEMP%`, checks it with .NET's SHA-256 and gives join the invite on stdin, `cli/lines.go`).
@@ -396,15 +365,6 @@ with `.exe` on Windows); without
 PowerShell line for Windows), each with its own sha256. A server that serves another file than
 the sha256 names fails the install before anything runs. The sha256 of `--sha256` is the owner's, of the release he
 built (docs/release.md); the one read from the release is the release's own (E29).
-
-The short lines (printed by `device-access add` after the one line, or alone, with one line on stderr saying why,
-when `add` has no sha256; D11; the code is a secret until the device joined, docs/reference.md, "Known limits"):
-`curl -fLo d <download url>` and `chmod +x d && printf %s <code> | sudo ./d join[ --gateways <the owner's gateways>]` (on
-Windows, in PowerShell run as Administrator: `cd $env:TEMP; curl.exe -fLo d.exe <download url>` and
-`'<code>' | .\d.exe join[ --gateways '<the owner's gateways>']`), the `--gateways` part only when the owner's gateways are
-not the compiled-in ones. `join` with no invite or code argument reads it from stdin (it asks when stdin is a
-terminal), so the code stands in no process's arguments (`/proc/<pid>/cmdline`) and no sudo log; `join <code>` and
-`join -` work as well. They have no check of the download: they trust the HTTPS server of the download URL.
 
 ## State on disk
 
@@ -461,8 +421,11 @@ The owner's (D1-D11), each with its reason:
 1. D1 The token lists devices by key: a node accepts only if its own key is listed (with its name). Reason: the pass is
    the agent's whole list of whom it may talk to, and a name alone could be claimed by another device.
 2. D2 Enrollment through a one-time invite key: the invite carries its private key, `join` publishes the device key
-   under it, `add` (or `enroll`) pins it. Reason: no key is copied by hand between device and Mac; an expired invite is never
-   accepted (`join` checks it against the corrected time, `add` and `enroll` against the Mac's).
+   under it, `add` pins it while it waits. The invite expires 5 minutes after the wait ends (`--wait`, more than 0 and
+   at most 24 h; the invite at most 24 h), and `add` takes no record it reads after its wait. Reason: no key is copied
+   by hand between device and Mac; an expired invite is never accepted (`join` checks it against the corrected time,
+   `add` against the Mac's), and a line run after `add` gave up installs nothing for long: the 5 minutes cover a
+   device whose gateways' time runs ahead of the Mac.
 3. D3 One secret per party; the transport keys are derived by HKDF with distinct info strings. Reason: one seed to keep,
    back up and revoke; the derived keys cannot be traced back to the seed.
 4. D4 Board records as Pkarr packets through two independent gateways, write to all, read from all, newest verified
@@ -476,7 +439,7 @@ The owner's (D1-D11), each with its reason:
    release asset of this repository (E29). Reason: no server of ours.
 8. D8 Cloud mode from the environment, one pass per agent. Reason: a cloud agent has no Keychain; its own narrow,
    short pass can be revoked alone. Since D10 the three variables are one, `DEVICE_ACCESS_BUNDLE`.
-9. D9 One Go binary for the three roles (owner `add`, `enroll`, `pass`, `revoke`, `devices`; user `use`,
+9. D9 One Go binary for the three roles (owner `add`, `pass`, `revoke`, `devices`; user `use`,
    `status`, `info`, `exec`; device `join`, `run`, `uninstall`), the Python CLI removed. Reason: an open-source tool
    in miniature, one artifact, the protocol code shared by both sides; BIP340 comes from btcec on both sides, not
    from a hand-written Python version (BIP340 calls its reference code not for production).
@@ -484,12 +447,10 @@ The owner's (D1-D11), each with its reason:
     joined; `pass` prints one bundle per user; `use` keeps a bundle; `status` says who I am. Secrets: the macOS
     Keychain (values on stdin), else 0600 files under `$XDG_CONFIG_HOME/device-access/`. `add` takes the download URL
     and the sha256 explicitly (docs/release.md).
-11. D11 The device side in two short typed lines: `curl -fLo d <url>` and `chmod +x d && printf %s <code> | sudo ./d join`, a
-    12-character code (60 bits) instead of the long invite, the invite sealed under it on the board (Short code); the
-    long line stays as the alternative that checks the download's sha256; `check` says whether the node works.
-    Reason: an owner installing a Jetson by hand types two lines, not a 600-character one. Its cost: whoever learns the
-    code before the device's join can make the device join his owner key; `add` watches the record and fails loud,
-    and both sides print the owner key to compare (docs/reference.md, "Known limits").
+11. D11 One way to join: the one line, with the download's sha256, pipes the invite to `join -`; `check` says whether
+    the node works. The short code of 0.3.0-0.11.0 (two typed lines, a 12-character code that opened the invite
+    sealed in a board record) and `enroll` are withdrawn: `add` again replaces `enroll`. Reason: two join protocols
+    doubled the code, the tests and the docs for one connected device, and the short lines checked no download.
 
 Taken while implementing (E1-E30), each the smallest option that keeps the trust model:
 
@@ -515,7 +476,7 @@ Taken while implementing (E1-E30), each the smallest option that keeps the trust
 9. E9 The board intervals are settings in `node.env` (`OWNER_RECORD_EVERY_S`, `REANNOUNCE_EVERY_S`), written by join
    with the production values. Reason: explicit configuration; the contract suite runs the same loops in seconds.
 10. E10 `join` publishes the enrollment record before installing anything and keeps no invite seed. Reason: an
-    unreachable board fails the install early; the seed is a secret only until `add` (or `enroll`) pinned the device.
+    unreachable board fails the install early; the seed is a secret only until `add` pinned the device.
 11. E11 The device record names no device name. Reason: it is public; the name lives in the token and the owner's file.
 12. E12 (withdrawn with D9: the Python CLI had its own BIP340; the Go CLI uses btcec, as the node.)
 13. E13 Gateways may be `http://` and relays `ws://`. Reason: the local fakes; the defaults are `https://` and `wss://`,
@@ -583,8 +544,8 @@ Taken while implementing (E1-E30), each the smallest option that keeps the trust
     line in `sha256sum`'s format that names the download's file, and the default download URL is the asset
     `device-access-linux-<arch>` of the release `ReleaseTag` of this repository (`cli/release.go`). That one GET goes over `https`
     only and follows at most 5 redirects, each to `https`, within 30 s, and reads at most 512 bytes; an `http`
-    download URL, a failed fetch or a file without that line leaves the two short lines alone, with one line on
-    stderr saying why, and `add` goes on. Reason: the default on GitHub Pages answered 404 (the builds repository
+    download URL, a failed fetch or a file without that line stops `add` before it makes an invite, saying why
+    (D11). Reason: the default on GitHub Pages answered 404 (the builds repository
     has no Pages, 2026-11-29), and the one line, which checks the download and keeps the invite out of the process
     list, came only with `--sha256`, which an owner rarely has at hand. It follows redirects, unlike E26, because a
     GitHub release download answers 302 to its asset host; E26 keeps a root process on the device, or the CLI

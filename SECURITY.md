@@ -30,10 +30,10 @@ Pre-1.0: only the newest release and `main` get security fixes. A fix that chang
 2. So whoever holds the owner key controls every device that joined it. It is in the owner's store in the local mode
    ([reference, Known limits 1](docs/reference.md#known-limits)) and a secret of the Supabase function with an issuer.
 3. The invite's signature does not prove who made it; the owner pasting the line from his own machine does
-   [reference, Known limits 7 and 8](docs/reference.md#known-limits).
+   [reference, Known limits 7](docs/reference.md#known-limits).
 4. The binary: the one line checks a sha256 before anything runs, the owner's (`add --sha256`) or the one the release
-   serves beside the binary, which catches another download, not a release that is not the owner's build. The two
-   short lines trust the HTTPS server alone [CONTRACT E29].
+   serves beside the binary, which catches another download, not a release that is not the owner's build; `add`
+   prints no line without one [CONTRACT E29].
 
 ### Gateways and relays
 

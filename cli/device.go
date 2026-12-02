@@ -4,10 +4,9 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"strings"
+	"os"
 
 	"github.com/litvak-daniil/agent-device-access/node"
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 // launchd and the Windows service manager give the --env-file; systemd sets the environment itself.
@@ -22,42 +21,15 @@ func runNode(_ *env, args []string) error {
 	return nil
 }
 
-// Without an argument the invite is read from stdin, so the short code never stands in /proc/<pid>/cmdline.
-func runJoin(e *env, args []string) error {
-	invite, gatewayList, err := parseJoin(args)
-	if err != nil {
-		return err
+// The invite comes only on stdin (`join -`): the arguments stand in /proc/<pid>/cmdline, which every local user reads.
+func runJoin(_ *env, args []string) error {
+	if len(args) != 1 || args[0] != "-" {
+		return errUsage
 	}
-	codeGateways := wire.CommaList(gatewayList)
-	if err := wire.CheckURLs("--gateways", codeGateways, "http://", "https://"); err != nil {
-		return err
+	if stdinIsTerminal() {
+		return errors.New("join - reads the invite from stdin: paste the line device-access add printed, which pipes it in")
 	}
-	if invite == "" {
-		if invite, err = inviteFromStdin(e.out); err != nil {
-			return err
-		}
-	}
-	return node.Join(invite, codeGateways)
-}
-
-func parseJoin(args []string) (invite, gateways string, err error) {
-	if len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "-")) {
-		invite, args = args[0], args[1:]
-	}
-	flags := flag.NewFlagSet("join", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	list := flags.String("gateways", strings.Join(wire.PublicGateways, ","), "")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
-		return "", "", errUsage
-	}
-	return invite, *list, nil
-}
-
-func inviteFromStdin(out *output) (string, error) {
-	if !stdinIsTerminal() {
-		return "-", nil
-	}
-	return newPrompt(out).line("the short code (or the invite) to join with:")
+	return node.Join(os.Stdin)
 }
 
 func runCheck(_ *env, args []string) error {

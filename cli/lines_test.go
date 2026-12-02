@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,12 +49,9 @@ func goldenRelease(t *testing.T, osName string) []download {
 	if err != nil {
 		t.Fatal(err)
 	}
-	downloads, short := addOptions{os: target}.downloads()
+	downloads := addOptions{os: target}.downloads()
 	for i := range downloads {
 		downloads[i].sha256 = strings.Repeat(fmt.Sprintf("%x", i+1), 64)
-	}
-	if short != downloads[0].url {
-		t.Fatalf("the short lines download %s, not the first arch's %s", short, downloads[0].url)
 	}
 	return downloads
 }
@@ -93,21 +89,6 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 			t.Errorf("%s with %d downloads:\n got %s\nwant %s", c.os, len(c.downloads), got, c.want)
 		}
 	}
-	for _, c := range []struct {
-		os, gateways string
-		want         [2]string
-	}{
-		{"linux", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join"}},
-		{"macos", "", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join"}},
-		{"windows", "", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `'K7QM-3XRA-9TPW' | .\d.exe join`}},
-		{"linux", "https://g1,https://g2", [2]string{"curl -fLo d https://dl.example/d", "chmod +x d && printf %s K7QM-3XRA-9TPW | sudo ./d join --gateways https://g1,https://g2"}},
-		// PowerShell would pass an unquoted https://g1,https://g2 as two arguments.
-		{"windows", "https://g1,https://g2", [2]string{"cd $env:TEMP; curl.exe -fLo d.exe https://dl.example/d", `'K7QM-3XRA-9TPW' | .\d.exe join --gateways 'https://g1,https://g2'`}},
-	} {
-		if got := shortLines(c.os, "https://dl.example/d", "K7QM-3XRA-9TPW", c.gateways); got != c.want {
-			t.Errorf("%s short lines %q, want %q", c.os, got, c.want)
-		}
-	}
 }
 
 type handlerTransport struct{ handler http.Handler }
@@ -139,29 +120,20 @@ func fakeGitHubRelease(t *testing.T, missing ...string) {
 
 func sumOf(name string) string { return fmt.Sprintf("%x", []byte(name+strings.Repeat("-", 32)))[:64] }
 
-func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
-	for _, c := range []struct {
-		os, head, tail, paste, short string
-		shortLines                   []string
-	}{
+func TestAddPrintsTheOneLineForTheDevicesOS(t *testing.T) {
+	for _, c := range []struct{ os, head, tail, paste string }{
 		{"linux", "case $(uname -m) in aarch64) ", `' | sudo "$f" join - && rm -f "$f"`,
-			"on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):",
-			"no copy-paste there? type these two lines instead (they do not check the download; for an arm64 device; add --arch amd64|armv7|armv6 for another):",
-			[]string{"curl -fLo d " + ReleaseURL + "device-access-linux-arm64", "chmod +x d && printf %s "}},
+			"on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):"},
 		{"macos", "case $(uname -m) in arm64) ", `' | sudo "$f" join - && rm -f "$f"`,
-			"on jetson-1, in Terminal, as a user who may sudo, paste this line:",
-			"no copy-paste there? type these two lines instead (they do not check the download; for an arm64 device; add --arch amd64 for another):",
-			[]string{"curl -fLo d " + ReleaseURL + "device-access-darwin-arm64", "chmod +x d && printf %s "}},
+			"on jetson-1, in Terminal, as a user who may sudo, paste this line:"},
 		{"windows", "& { $ErrorActionPreference='Stop'; ", `' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`,
-			"on jetson-1, in PowerShell run as Administrator, paste this line:",
-			"no copy-paste there? type these two lines instead (they do not check the download; for an amd64 device; add --arch arm64 for another):",
-			[]string{"cd $env:TEMP; curl.exe -fLo d.exe " + ReleaseURL + "device-access-windows-amd64.exe", `'`}},
+			"on jetson-1, in PowerShell run as Administrator, paste this line:"},
 	} {
 		t.Run(c.os, func(t *testing.T) {
 			fakeGitHubRelease(t)
 			code, lines, stderr := addAndJoin(t, "--os", c.os, "--wait", "1m")
 			t.Logf("add printed on stdout:\n%s\nand on stderr:\n%s", strings.Join(lines, "\n"), stderr)
-			if code != 0 || len(lines) != 3 || !strings.Contains(stderr, "jetson-1 is ready") {
+			if code != 0 || len(lines) != 1 || !strings.Contains(stderr, "jetson-1 is ready") {
 				t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 			}
 			if !strings.HasPrefix(lines[0], c.head) || !strings.HasSuffix(lines[0], c.tail) {
@@ -179,23 +151,20 @@ func TestAddPrintsTheLinesForTheDevicesOS(t *testing.T) {
 			if err := wire.Peek(blob, &invite); err != nil || invite.Name != "jetson-1" {
 				t.Fatalf("the one line carries no invite for jetson-1: %q %v", blob, err)
 			}
-			if lines[1] != c.shortLines[0] || !strings.HasPrefix(lines[2], c.shortLines[1]) {
-				t.Fatalf("the short lines %q", lines[1:])
-			}
-			if !strings.Contains(stderr, c.paste) || !strings.Contains(stderr, c.short) {
+			if !strings.Contains(stderr, c.paste) {
 				t.Fatalf("add said %q", stderr)
 			}
 		})
 	}
 }
 
-func TestAddWithoutEveryReleaseSha256PrintsOnlyTheShortLines(t *testing.T) {
+func TestAddWithoutEveryReleaseSha256PrintsNoLine(t *testing.T) {
 	fakeGitHubRelease(t, "device-access-linux-armv6")
 	code, lines, stderr := addAndJoin(t, "--wait", "1m")
-	if code != 0 || len(lines) != 2 || lines[0] != "curl -fLo d "+ReleaseURL+"device-access-linux-arm64" {
+	if code != 1 || len(lines) != 1 || lines[0] != "" {
 		t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 	}
-	if !strings.Contains(stderr, "no one line to paste: "+ReleaseURL+"device-access-linux-armv6.sha256 answered 404 Not Found") {
+	if !strings.Contains(stderr, "add prints no line without the download's sha256: "+ReleaseURL+"device-access-linux-armv6.sha256 answered 404 Not Found; give --sha256") {
 		t.Fatalf("add said %q", stderr)
 	}
 }
@@ -205,7 +174,7 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 	code, lines, stderr := addAndJoin(t, "--os", "windows", "--arch", "arm64", "--wait", "1m")
 	asset := "device-access-windows-arm64.exe"
 	want := "$u='" + ReleaseURL + asset + "'; $s='" + sumOf(asset) + "'; $f="
-	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], want) || lines[1] != "cd $env:TEMP; curl.exe -fLo d.exe "+ReleaseURL+asset {
+	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Fatalf("add --arch arm64 exit %d: %q %s", code, lines, stderr)
 	}
 	f, store := newIssuerTest(t)
@@ -218,6 +187,7 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 		{[]string{"--os", "macos", "--arch", "armv7"}, `--arch "armv7" is not one of the release's for macos: arm64, amd64`},
 		{[]string{"--sha256", strings.Repeat("ab", 32)}, "--sha256 is the sha256 of one file: give it with --arch or --download-url"},
 		{[]string{"--arch", "amd64", "--download-url", "https://dl.example/d"}, "give --arch or --download-url, not both"},
+		{[]string{"--wait", "25h"}, "--wait 25 hours is longer than an invite may live, 1 day"},
 	} {
 		code, stdout, stderr := runMain(append([]string{"add", "jetson-2"}, c.args...)...)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, c.says) {
@@ -242,43 +212,4 @@ func fakeJoin(out string) int {
 		return 5
 	}
 	return 0
-}
-
-func TestJoinTakesTheCodeAsAnArgumentOrFromStdin(t *testing.T) {
-	gateways := strings.Join(wire.PublicGateways, ",")
-	for _, c := range []struct {
-		args             []string
-		invite, gateways string
-		usage            bool
-	}{
-		{[]string{}, "", gateways, false},
-		{[]string{"--gateways", "https://g1,https://g2"}, "", "https://g1,https://g2", false},
-		{[]string{"K7QM-3XRA-9TPW"}, "K7QM-3XRA-9TPW", gateways, false},
-		{[]string{"-"}, "-", gateways, false},
-		{[]string{"K7QM-3XRA-9TPW", "--gateways", "https://g1"}, "K7QM-3XRA-9TPW", "https://g1", false},
-		{[]string{"--nope"}, "", "", true},
-		{[]string{"K7QM-3XRA-9TPW", "now"}, "", "", true},
-	} {
-		invite, list, err := parseJoin(c.args)
-		if (err != nil) != c.usage || invite != c.invite || list != c.gateways {
-			t.Errorf("parseJoin(%q) = %q, %q, %v", c.args, invite, list, err)
-		}
-	}
-}
-
-func TestJoinReadsAPipedCodeFromStdin(t *testing.T) {
-	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	defer writer.Close()
-	was := os.Stdin
-	os.Stdin = reader
-	defer func() { os.Stdin = was }()
-	var stderr bytes.Buffer
-	invite, err := inviteFromStdin(&output{stdout: io.Discard, stderr: &stderr})
-	if err != nil || invite != "-" || stderr.Len() != 0 {
-		t.Fatalf("inviteFromStdin on a pipe: %q %v, asked %q", invite, err, stderr.String())
-	}
 }

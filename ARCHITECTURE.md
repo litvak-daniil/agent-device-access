@@ -26,21 +26,20 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
 ## Add a device
 
 1. **`add raspberry` on the owner's computer** checks its flags, picks the release binaries of the OS and reads their
-   sha256, and makes the owner key when there is none. [`owner.add`](cli/owner.go),
+   sha256 (without one it stops), and makes the owner key when there is none. [`owner.add`](cli/owner.go),
    [`addOptions.downloads`](cli/owner.go), [`cli.readChecksums`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go),
    [`localMode.ensureKey`](cli/owner_local.go).
 2. **The invite**, with a one-time invite key, is signed by the owner key or by the issuer's `POST /sign-invite`.
    [`owner.invite`](cli/owner.go), [`issuer.signInvite`](cli/issuer.go),
    [`handlers.requireAdder`](supabase/functions/issuer/handlers.ts),
    [`handlers.signInviteRoute`](supabase/functions/issuer/handlers.ts); CONTRACT "Payloads" 5.
-3. **The short code** seals the invite in a board record; `add` prints the one line and the two short lines, then
-   waits. [`owner.publishCode`](cli/code.go), [`Code.Seal`](shortcode/shortcode.go), [`cli.oneLine`](cli/lines.go),
-   [`cli.shellLine`](cli/lines.go), [`cli.powershellLine`](cli/lines.go), [`cli.shortLines`](cli/lines.go); CONTRACT
-   "Short code".
-4. **`join` on the device** requires root and opens and checks the invite.
+3. **The one line**, which downloads the binary, checks its sha256 and pipes the invite to `join -`, is printed, and
+   `add` waits. [`cli.oneLine`](cli/lines.go), [`cli.shellLine`](cli/lines.go), [`cli.powershellLine`](cli/lines.go);
+   CONTRACT "Install on a device".
+4. **`join -` on the device** requires root, reads the invite from stdin, and opens and checks it.
    [`node.requireAdmin`](node/service_linux.go), [`cli.runJoin`](cli/device.go), [`node.Join`](node/install.go),
-   [`node.readInvite`](node/install.go), [`node.inviteUnderCode`](node/install.go),
-   [`wire.OpenInvite`](wire/payloads.go); CONTRACT "Install on a device".
+   [`node.inviteText`](node/install.go), [`node.readInvite`](node/install.go), [`wire.OpenInvite`](wire/payloads.go);
+   CONTRACT "Install on a device".
 5. **Enrollment, then install.** The node key is made in a directory only root can open
    ([`node.privateDir`](node/service_windows.go) on Windows), the enrollment record is published under the invite
    key, and only then the binary, `node.env` and the service are installed and started.
@@ -49,12 +48,12 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    [`node.startService`](node/service_darwin.go), [`node.startService`](node/service_windows.go),
    [`node.waitForHealth`](node/install.go). `check` and `uninstall`: [`node.Check`](node/check.go),
    [`node.Uninstall`](node/install.go).
-6. **Back on the owner's computer**, `add` polls the enrollment records and watches the code's record, pins the
-   device, registers it with the issuer, and waits for its device record. [`owner.waitForEnrollment`](cli/owner.go),
-   [`owner.enrollment`](cli/owner.go), [`owner.watchCode`](cli/code.go), [`owner.pinAndUseUp`](cli/owner.go),
-   [`issuerMode.registerDevice`](cli/owner_issuer.go), [`handlers.devicesRoute`](supabase/functions/issuer/handlers.ts),
-   [`owner.waitForDeviceRecord`](cli/owner.go). `enroll`: [`owner.enroll`](cli/owner.go); `remove`:
-   [`owner.remove`](cli/owner.go), [`knownDevices.unpin`](cli/board.go),
+6. **Back on the owner's computer**, `add` polls the enrollment records, pins the device, registers it with the
+   issuer, and waits for its device record; when it stopped waiting, `add` runs again with a new invite.
+   [`owner.waitForEnrollment`](cli/owner.go), [`owner.enrollment`](cli/owner.go),
+   [`owner.pinAndRegister`](cli/owner.go), [`issuerMode.registerDevice`](cli/owner_issuer.go),
+   [`handlers.devicesRoute`](supabase/functions/issuer/handlers.ts), [`owner.waitForDeviceRecord`](cli/owner.go).
+   `remove`: [`owner.remove`](cli/owner.go), [`knownDevices.unpin`](cli/board.go),
    [`handlers.deviceRemoveRoute`](supabase/functions/issuer/handlers.ts).
 7. **The node runs**: it reads `node.env`, settles an order cut by a restart, fetches the owner record, publishes its
    device record hourly, opens the relays and serves the direct port. [`node.Run`](node/run.go),
@@ -102,8 +101,9 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
    [`handlers.ruleHosts`](supabase/functions/issuer/handlers.ts),
    [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
    [`handlers.grant`](supabase/functions/issuer/handlers.ts).
-5. **Keeping the pass**: `issuer-passes`, then `renewal:<name>`, then `sender:<name>`. [`cli.getPass`](cli/request.go),
-   [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go), [`cli.newRenewal`](cli/renewal.go).
+5. **Keeping the pass**: `issuer-names` and `issuer-passes`, then `renewal:<name>`, then `sender:<name>`.
+   [`cli.getPass`](cli/request.go), [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go),
+   [`cli.newRenewal`](cli/renewal.go).
 6. **Before every order** the pass is checked with the issuer and renewed by the rule
    ([`docs/issuer.md`](docs/issuer.md), "Renewal"). [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
    [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go).
@@ -171,19 +171,18 @@ lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), b
 ## Packages
 
 1. `cmd/device-access`: `main`, which only calls `cli.Main`.
-2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`,
-   `shortcode`, `wire`, `internal/atomicfile`, `internal/filelock`.
-3. `node`: the device. Imports `clock`, `keys`, `nostr`, `pkarr`, `records`, `shortcode`, `wire`,
-   `internal/atomicfile`, `internal/filelock`, and on Windows `golang.org/x/sys/windows/svc`.
+2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`, `wire`,
+   `internal/atomicfile`, `internal/filelock`.
+3. `node`: the device. Imports `clock`, `keys`, `nostr`, `pkarr`, `records`, `wire`, `internal/atomicfile`,
+   `internal/filelock`, and on Windows `golang.org/x/sys/windows/svc`.
 4. `channel`: the sender's side of the channel. Imports `keys`, `nostr`, `records`, `wire`.
 5. `nostr`: events, relay connections, the channel's events for both sides. Imports `envelope`, `wire`.
-6. `records`: the four board records. Imports `keys`, `pkarr`, `wire`.
+6. `records`: the three board records. Imports `keys`, `pkarr`, `wire`.
 7. `pkarr`: signed packets, their DNS content and the gateway client. Imports `wire`.
-8. `shortcode`: the short code's keys and seal. Imports `wire`.
-9. `wire`, `envelope`, `keys`, `clock`, `internal/atomicfile`, `internal/filelock`: import no package of this module.
-10. Tests: `contract` (the contract suite), `internal/fakes` (gateways and relays in-process),
+8. `wire`, `envelope`, `keys`, `clock`, `internal/atomicfile`, `internal/filelock`: import no package of this module.
+9. Tests: `contract` (the contract suite), `internal/fakes` (gateways and relays in-process),
     `internal/issuervectors` (the Go side of the issuer's test vectors), `internal/archdoc` (this file's references).
-11. `supabase/functions/issuer`: the issuer, TypeScript on Deno; `lib.ts` rebuilds the Go formats.
+10. `supabase/functions/issuer`: the issuer, TypeScript on Deno; `lib.ts` rebuilds the Go formats.
 
 The protocol packages never import `cli`, `node` or `channel`, and only `cli` imports `node`
 (`go list -f '{{.Imports}}' ./...`); no test enforces it.

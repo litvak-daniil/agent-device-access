@@ -39,9 +39,6 @@ func TestTheNodeFollowsNoRedirectOfAGateway(t *testing.T) {
 		if published := board.publishOwn(ctx); published {
 			t.Fatalf("%d: a redirect counted as the record taken", status)
 		}
-		if _, _, _, err := readInvite(ctx, "K7QM-3XRA-9TPW", []string{gateway}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(": %d", status)) {
-			t.Fatalf("%d: join's read under a code: %v", status, err)
-		}
 		if served, detail := boardCheck(r.node.pub, []string{gateway}); served || !strings.Contains(detail, fmt.Sprintf(": %d", status)) {
 			t.Fatalf("%d: check said %v: %s", status, served, detail)
 		}

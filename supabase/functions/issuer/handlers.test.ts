@@ -1418,7 +1418,7 @@ test("a member who may add devices signs an invite and registers a new device; w
     w.state.audit.filter((row) => ["sign_invite", "device"].includes(row.action)).map((row) => [row.action, row.userId, row.detail.by_owner]),
     [["sign_invite", CAROL.id, false], ["device", CAROL.id, false]],
   );
-  // The same device again is fine (an enroll after a failed add); another key under a name the issuer holds is not,
+  // The same device again is fine (add again after a failed registration); another key under a name the issuer holds is not,
   // nor an invite for that name: only the owner re-pins a device.
   assert.equal((await w.call("POST", "/devices", { name: "pi-7", key }, "t-carol")).status, 200);
   const repin = await w.call("POST", "/devices", { name: "jetson", key }, "t-carol");

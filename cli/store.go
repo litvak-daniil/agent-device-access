@@ -24,16 +24,18 @@ const (
 	// issuerPassesAccount: b64 of JSON {jti: {"exp","sub"}}, every pass this machine got from the issuer for its own
 	// key (request, a pass by the rule, a renewal) until it expires, which logout deletes (cli/logout.go).
 	issuerPassesAccount = "issuer-passes"
+	// issuerNamesAccount: b64 of JSON {"<name>": true}, every <name> whose sender:<name> got a pass from the issuer,
+	// kept until logout (an expired pass leaves issuer-passes, its sender:<name> stays), which deletes them.
+	issuerNamesAccount = "issuer-names"
 	// requestAgentsAccount: b64 of JSON {"<agent>": true}, every agent name with a request-key:<agent>, for logout.
 	requestAgentsAccount = "request-agents"
 )
 
-func senderAccount(name string) string   { return "sender:" + name }   // `<seed>:<pass>`
-func inviteAccount(device string) string { return "invite:" + device } // `<invite public key>:<exp>`
+func senderAccount(name string) string { return "sender:" + name } // `<seed>:<pass>`
 
-// renewalAccount: b64 of JSON {"jti","sender_key","devices","kinds","days","agent","granted","failed_at","failure",
-// "off"}, next to sender:<name> when `request` got that pass from the issuer: the request to send again and how its
-// renewal went (cli/renewal.go). It holds no secret.
+// renewalAccount: b64 of JSON {"jti","sender_key","devices","kinds","days","agent","granted","failed_at","failure"},
+// next to sender:<name> when `request` got that pass from the issuer: the request to send again and how its renewal
+// went (cli/renewal.go). It holds no secret.
 func renewalAccount(name string) string { return "renewal:" + name }
 
 // requestKeyAccount: the user's own Ed25519 seed (b64) that `request` made, one per agent name ("" is no agent).
@@ -43,9 +45,6 @@ func requestKeyAccount(agent string) string {
 	}
 	return "request-key:" + agent
 }
-
-// shortCodeAccount: `<code in canonical form>:<timestamp of its record>`, until the device joined.
-func shortCodeAccount(device string) string { return "short-code:" + device }
 
 // Store keeps the owner's and the users' secrets.
 type Store interface {

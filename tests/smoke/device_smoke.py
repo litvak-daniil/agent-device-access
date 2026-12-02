@@ -1,7 +1,7 @@
 """The device side on a real machine of each OS, as a person adds one, through the public gateways and relays;
 .github/workflows/device-smoke.yml runs it on GitHub's runners. The steps, in this order, each a failure when it
 does not hold:
-  S1  `add smoke-<os> --os <os>` prints the one line and the two short lines.
+  S1  `add smoke-<os> --os <os>` prints the one line.
   S2  the one line, run as root or Administrator, exits 0, and add says "smoke-<os> is ready".
   S9  that first add made the owner key: it said "owner key created".
   S3  `check` exits 0 with no FAIL line.
@@ -10,7 +10,7 @@ does not hold:
   S11 a user of its own: an info-only pass is refused exec; with the S4 bundle exec prints stdout and stderr, exits 3.
   S12 a revoked pass is refused within 6 minutes; the S4 bundle still works.
   S6  `update` to the second build exits 0; info, exec and check then work.
-  S7  `rollback` exits 0; info, exec and check then work.
+  S7  `update --rollback` exits 0; info, exec and check then work.
   S8  `update` to a broken candidate exits 1 saying "rolled back"; info, exec and check then work.
   S13 `remove`: devices lists none and no pass names it; the S4 bundle still runs on the device.
   S5  `uninstall --purge` leaves no service and no installed path.
@@ -157,8 +157,6 @@ def sha256_of(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# The short code in a short line: it opens the invite until the device joined, so it stays out of the log.
-SHORT_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\b")
 CLIXML_ERROR = re.compile(r'<S S="Error">(.*?)</S>', re.DOTALL)
 CLIXML_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 
@@ -211,10 +209,9 @@ def add_and_join(cli: list[str], device: Device, url: str, sha256: str, env: dic
     adding = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert adding.stdout is not None
-        lines = [adding.stdout.readline().rstrip("\n") for _ in range(3)]
-        short = [SHORT_CODE.sub("<code>", line) for line in lines[1:]]
-        expect(all(lines), "S1", f"{len(lines[0])} characters of the one line; the short lines start {short}")
-        joined = run(one_line_command(device, lines[0]), env, shown=f"{one_line_command(device, '')[0]} <the one line>")
+        line = adding.stdout.readline().rstrip("\n")
+        expect(line != "", "S1", f"{len(line)} characters of the one line")
+        joined = run(one_line_command(device, line), env, shown=f"{one_line_command(device, '')[0]} <the one line>")
         if joined.returncode != 0:
             adding.kill()  # it would wait for the join until --wait ends
         stdout, stderr = adding.communicate(timeout=ADD_EXIT_S)
@@ -385,7 +382,7 @@ def update_and_roll_back(
     updated = run([*cli, "update", name, "--download-url", url, "--sha256", sha256], env, timeout_s=UPDATE_TIMEOUT_S)
     expect(updated.returncode == 0, "S6", f"update exited {updated.returncode}")
     runs_version(cli, device, env, "S6", version_of(next_binary))
-    rolled = run([*cli, "rollback", name], env, timeout_s=UPDATE_TIMEOUT_S)
+    rolled = run([*cli, "update", name, "--rollback"], env, timeout_s=UPDATE_TIMEOUT_S)
     expect(rolled.returncode == 0, "S7", f"rollback exited {rolled.returncode}")
     runs_version(cli, device, env, "S7", version_of(binary))
 

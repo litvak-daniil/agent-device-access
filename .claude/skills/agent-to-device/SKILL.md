@@ -60,7 +60,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
 3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
    and never read the device's `node.env` or `node-key.txt` into the chat (Linux `/etc/device-access/` and
    `/var/lib/device-access/`, macOS `/etc/device-access/` and `/var/db/device-access/`, Windows
-   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `enroll`, `remove` and `member` are the owner's
+   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `remove` and `member` are the owner's
    commands: run one only when the owner asks you to (`docs/reference.md`, "Adding a device, in detail", has an agent
    run `add`). On a machine whose store holds an owner key they sign with that key: `add` attaches the new device to
    that owner, it does not make a new one.

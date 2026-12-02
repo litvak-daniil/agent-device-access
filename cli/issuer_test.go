@@ -137,6 +137,7 @@ type fakeIssuer struct {
 	devices       map[string]string
 	joinOnSign    bool
 	joined        map[string]string
+	nodeKeys      map[string]ed25519.PrivateKey // a device that joins again keeps its node key
 	invites       []wire.Invite
 	devicesStatus int
 	revokeStatus  int
@@ -184,7 +185,7 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	_, owner, _ := ed25519.GenerateKey(rand.Reader)
 	f := &fakeIssuer{
 		t: t, owner: owner, gateway: gateway, granted: map[string]*grantedPass{},
-		devices: map[string]string{}, joined: map[string]string{}, revokeStatus: http.StatusOK,
+		devices: map[string]string{}, joined: map[string]string{}, nodeKeys: map[string]ed25519.PrivateKey{}, revokeStatus: http.StatusOK,
 		aal: "aal1", totpCode: testTOTPCode, challenges: map[string]string{}, admin: true, members: map[string]contractMember{},
 	}
 	server := httptest.NewServer(f)
@@ -674,7 +675,12 @@ func (f *fakeIssuer) signInvite(w http.ResponseWriter, r *http.Request) {
 			reply(w, http.StatusBadRequest, map[string]any{"error": "bad invite seed"})
 			return
 		}
-		nodePub, nodeKey, _ := ed25519.GenerateKey(rand.Reader)
+		nodeKey, found := f.nodeKeys[invite.Name]
+		if !found {
+			_, nodeKey, _ = ed25519.GenerateKey(rand.Reader)
+			f.nodeKeys[invite.Name] = nodeKey
+		}
+		nodePub := nodeKey.Public().(ed25519.PublicKey)
 		transport, err := keys.Derive(nodeKey.Seed())
 		if err != nil {
 			f.t.Error(err)
@@ -954,9 +960,10 @@ func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.
 	f.loggedIn(t, store)
 	plantLocalOwnerItems(t, store, localOwnerItems)
 	f.with(func() { f.joinOnSign = true })
+	fakeGitHubRelease(t)
 	code, stdout, stderr := runMain("add", "jetson-1", "--wait", "1m")
 	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
-	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") || !strings.Contains(stderr, "its join must print the owner key "+ownerKey+"\n") || !strings.Contains(stderr, "jetson-1 is ready") {
+	if code != 0 || !strings.Contains(stdout, `| sudo "$f" join -`) || !strings.Contains(stderr, "its join must print the owner key "+ownerKey+"\n") || !strings.Contains(stderr, "jetson-1 is ready") {
 		t.Fatalf("add exit %d: %s %s", code, stdout, stderr)
 	}
 	var joined, registered string
@@ -979,38 +986,28 @@ func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.
 	if err != nil || pins["jetson-1"] != joined {
 		t.Fatalf("pins %v %v", pins, err)
 	}
-	for _, account := range []string{inviteAccount("jetson-1"), shortCodeAccount("jetson-1")} {
-		if _, found, _ := store.Read(account); found {
-			t.Errorf("%s is still in the store", account)
-		}
-	}
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
-func TestIssuerModeEnrollRegistersADeviceThatAddCouldNot(t *testing.T) {
+func TestIssuerModeAddAgainRegistersADeviceThatTheIssuerRefusedFirst(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	plantLocalOwnerItems(t, store, localOwnerItems)
+	fakeGitHubRelease(t)
 	f.with(func() { f.joinOnSign, f.devicesStatus = true, http.StatusInternalServerError })
 	code, _, stderr := runMain("add", "jetson-2", "--wait", "1m")
-	if code != 1 || !strings.Contains(stderr, "but the issuer did not register it: the issuer answered 500 to POST /devices: database is down; the invite is kept: run device-access enroll jetson-2") {
+	if code != 1 || !strings.Contains(stderr, "but the issuer did not register it: the issuer answered 500 to POST /devices: database is down; run device-access add jetson-2 again and its new line on the device") {
 		t.Fatalf("add exit %d: %s", code, stderr)
 	}
-	if _, found, _ := store.Read(inviteAccount("jetson-2")); !found {
-		t.Fatal("the invite was used up before the issuer registered the device")
-	}
 	f.with(func() { f.devicesStatus = 0 })
-	if code, _, stderr := runMain("enroll", "jetson-2"); code != 0 || !strings.Contains(stderr, "registered jetson-2 in the issuer") {
-		t.Fatalf("enroll exit %d: %s", code, stderr)
+	if code, _, stderr := runMain("add", "jetson-2", "--wait", "1m"); code != 0 || !strings.Contains(stderr, "registered jetson-2 in the issuer") {
+		t.Fatalf("add again exit %d: %s", code, stderr)
 	}
 	f.with(func() {
-		if f.devices["jetson-2"] == "" || f.devices["jetson-2"] != f.joined["jetson-2"] {
-			t.Errorf("registered %q, joined %q", f.devices["jetson-2"], f.joined["jetson-2"])
+		if len(f.invites) != 2 || f.devices["jetson-2"] == "" || f.devices["jetson-2"] != f.joined["jetson-2"] {
+			t.Errorf("invites %d, registered %q, joined %q", len(f.invites), f.devices["jetson-2"], f.joined["jetson-2"])
 		}
 	})
-	if _, found, _ := store.Read(inviteAccount("jetson-2")); found {
-		t.Fatal("the invite is still open after enroll")
-	}
 	checkLocalOwnerItemsUntouched(t, store, localOwnerItems)
 }
 
@@ -1105,6 +1102,7 @@ func TestTheCLITakesOnlyThePassAndTheInviteItAskedFor(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.tamper, f.grantAtOnce, f.devices["jetson-1"] = "invite", true, randomKey() })
+	fakeGitHubRelease(t)
 	if code, _, stderr := runMain("add", "jetson-3", "--wait", "1m"); code != 1 || !strings.Contains(stderr, "the blob the issuer signed is not this invite under the owner key it serves; nothing was published") {
 		t.Fatalf("add with a swapped invite seed: exit %d %s", code, stderr)
 	}

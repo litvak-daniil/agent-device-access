@@ -22,10 +22,10 @@ func (m *issuerMode) signInvite(invite wire.Invite) (string, error) {
 	return m.issuer.signInvite(invite)
 }
 
-// It runs before the invite is used up, so that enroll can register the device again when this call fails.
+// When it fails, add again registers the device: the device runs the new line and keeps its node key.
 func (m *issuerMode) registerDevice(device, nodeKey string) error {
 	if err := m.issuer.registerDevice(device, nodeKey); err != nil {
-		return fmt.Errorf("%s is pinned (node key %s), but the issuer did not register it: %w; the invite is kept: run device-access enroll %s",
+		return fmt.Errorf("%s is pinned (node key %s), but the issuer did not register it: %w; run device-access add %s again and its new line on the device",
 			device, nodeKey, err, device)
 	}
 	m.out.say("registered %s in the issuer: node key %s", device, nodeKey)
