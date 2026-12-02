@@ -143,7 +143,8 @@ func largestAgreeingGroup(values []time.Duration) []time.Duration {
 	var best []time.Duration
 	for start := range sorted {
 		end := start
-		for end < len(sorted) && sorted[end]-sorted[start] <= Agreement {
+		// As uint64: the values are sorted, so the difference is at least 0 and fits even where a Duration overflows.
+		for end < len(sorted) && uint64(sorted[end]-sorted[start]) <= uint64(Agreement) {
 			end++
 		}
 		if end-start > len(best) {
@@ -183,7 +184,9 @@ func median(values []time.Duration) time.Duration {
 	if len(sorted)%2 == 1 {
 		return sorted[middle]
 	}
-	return (sorted[middle-1] + sorted[middle]) / 2
+	// Halves first: the sum of two offsets beyond 146 years (a Date header far from now) overflows a Duration.
+	a, b := sorted[middle-1], sorted[middle]
+	return a/2 + b/2 + (a%2+b%2)/2
 }
 
 func (c *Clock) offsetsText(names []string, offsets []time.Duration, at time.Duration) string {
