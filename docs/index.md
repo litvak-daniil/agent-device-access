@@ -17,12 +17,14 @@ a pass of its own, which can be short and revoked alone.
 
 The owner of the devices adds you and sends you a sign-in link.
 
-1. Download `device-access` on macOS or Linux (Windows: the
-   [Quick start](reference.md#quick-start-one-device-two-users)):
+1. Download `device-access`. On a Mac with Apple silicon:
    ```sh
-   f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/'); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f; curl -fsSLO "$u" -O "$u.sha256" && if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi && chmod +x "$f" && mv "$f" device-access && ./device-access version
-   sudo mv device-access /usr/local/bin/
+   curl -fsSLo device-access https://github.com/litvak-daniil/agent-device-access/releases/latest/download/device-access-darwin-arm64
+   chmod +x device-access && sudo mv device-access /usr/local/bin/
    ```
+   On Linux, take `device-access-linux-amd64` (x86-64) or `device-access-linux-arm64` (a Raspberry Pi 4 or 5 with a
+   64-bit OS) instead. Other systems: [which file](release.md#which-file); checking a download:
+   [its sha256](release.md#checking-a-download).
 2. Sign in. A browser opens: use the Google account the owner added.
    ```sh
    device-access login '<link from the owner>'

@@ -10,7 +10,7 @@ The owner's computer, here a Mac, adds `raspberry`, a Linux device with systemd,
 users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
 
 1. Put the binary at `bin/device-access`: the
-   [README's download line](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#use-it), or a
+   [README's download step](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#use-it), or a
    build in a clone of this repository with Go 1.27:
 
        go build -o bin/device-access ./cmd/device-access

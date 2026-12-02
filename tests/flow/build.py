@@ -1,4 +1,4 @@
-"""The release build of docs/release.md: one static binary per platform, with its sha256."""
+"""The release build of .github/workflows/release.yml: one static binary per platform, with its sha256."""
 
 import hashlib
 import os

@@ -21,19 +21,29 @@ Every binary plays every role (the owner, a user, a device). The newest release'
 7. `device-access-linux-armv7`: a Raspberry Pi with a 32-bit OS.
 8. `device-access-linux-armv6`: a Raspberry Pi 1 or Zero (ARMv6).
 
-## Checking a downloaded binary
+On Windows, the [Quick start](reference.md#quick-start-one-device-two-users) has a PowerShell line that downloads the
+`.exe` and checks its sha256.
 
-On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in capitals (PowerShell's `-eq` ignores the case).
+## Checking a download
+
+To check a download against the sha256 the release serves, fetch the file and its `.sha256` under the release's name
+and check before you rename it:
+
+    f=device-access-darwin-arm64
+    curl -fsSLO https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f
+    curl -fsSLO https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f.sha256
+    shasum -a 256 -c $f.sha256
+
+On Linux the last line is `sha256sum -c $f.sha256`. On Windows, `(Get-FileHash <file>).Hash` is the same sha256 in
+capitals (PowerShell's `-eq` ignores the case). `OK` means the file is the one the release serves: it catches a broken
+or swapped download, not a release that is not your build.
 
 The release serves its files as assets, at
 `https://github.com/litvak-daniil/agent-device-access/releases/download/v0.10.0/<file>`, and the newest release's at
-`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>` (the download lines of the
-README and of the [Quick start](reference.md#quick-start-one-device-two-users)); GitHub answers these URLs with a 302
-to its asset host, which `curl -L` and `add` follow. `add` names `device-access-<os>-<arch>` of its own release there
-and reads each `.sha256` for the one line, which checks that sha256 on the device before anything runs. That sha256 is
-the one the release serves: it catches a download other than the file `add` was told about, not a release that is
-not your build; to pin your own build, give `add --sha256` of the binary you built. The two short lines trust the
-HTTPS server alone.
+`https://github.com/litvak-daniil/agent-device-access/releases/latest/download/<file>`; GitHub answers these URLs with
+a 302 to its asset host, which `curl -L` and `add` follow. `add` names `device-access-<os>-<arch>` of its own release
+there and reads each `.sha256` for the one line, which checks that sha256 on the device before anything runs. To pin
+your own build, give `add --sha256` of the binary you built. The two short lines trust the HTTPS server alone.
 
 ## Without a binary from the release
 
