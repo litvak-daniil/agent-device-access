@@ -2,6 +2,11 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. The node drops an order its pass's sender key did not sign before it takes a place in the queue, and gives orders
+   under a revoked or expired pass at most half of it, as those under another device's pass.
+
 ## 0.11.0 (2026-12-02)
 
 1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and

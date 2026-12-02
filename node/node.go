@@ -117,7 +117,12 @@ func newNode(cfg Config, priv ed25519.PrivateKey, store *Store, clk *clock.Clock
 }
 
 func (n *Node) now() float64 {
-	return float64(n.clock.Now().UnixNano()) / 1e9
+	return unixSeconds(n.clock)
+}
+
+// unixSeconds is the corrected time, the local clock's until the clock's sources first agree.
+func unixSeconds(clk *clock.Clock) float64 {
+	return float64(clk.Now().UnixNano()) / 1e9
 }
 
 const (
@@ -325,8 +330,8 @@ func (n *Node) check(msg wire.OrderMessage) (pass *wire.Token, order wire.Order,
 	if n.revocations.Has(token.Jti) {
 		return pass, order, false, "token revoked"
 	}
-	senderKey, err := wire.PublicKey(token.SenderKey)
-	if err != nil || wire.Open(senderKey, msg.Order, &order) != nil || order.V != wire.Version || order.Typ != "order" {
+	order, signedBySender := openOrderOfPass(token, msg.Order)
+	if !signedBySender {
 		return pass, order, false, "bad order signature"
 	}
 	if order.Host != n.cfg.Name {
@@ -357,6 +362,17 @@ func openToken(ownerKey ed25519.PublicKey, blob string) (wire.Token, bool) {
 		return token, false
 	}
 	return token, true
+}
+
+// openOrderOfPass is check 4: the order is signed by the pass's sender key and is an order of this contract. It needs
+// no clock.
+func openOrderOfPass(token wire.Token, blob string) (wire.Order, bool) {
+	var order wire.Order
+	senderKey, err := wire.PublicKey(token.SenderKey)
+	if err != nil || wire.Open(senderKey, blob, &order) != nil || order.V != wire.Version || order.Typ != "order" {
+		return order, false
+	}
+	return order, true
 }
 
 // An entry with this name and another key names another device.
