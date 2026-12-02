@@ -2,6 +2,14 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. `update <device> --rollback` replaces `rollback <device>`; `--rollback` takes no `--version`, `--download-url` or
+   `--sha256`.
+2. `logout` finds this machine's passes and keys through `issuer-passes` and `request-agents` alone, as v0.10.0 and
+   later write them.
+3. A node drops a line of `answers.jsonl` that v0.10.0 wrote once it kept it 1230 s, a refusal too.
+
 ## 0.11.0 (2026-12-02)
 
 1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and
