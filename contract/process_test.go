@@ -108,7 +108,7 @@ func TestAFloodOfUnsignedOrdersLeavesNothingOnDiskAndGetsNoAnswer(t *testing.T) 
 	if output(got) != "behind the flood" || time.Since(started) > 15*time.Second {
 		t.Fatalf("the real order: %v after %v", got.err, time.Since(started))
 	}
-	if node.lines("answers.jsonl") != 1 || node.lines("journal.jsonl") != 1 || !strings.Contains(node.log(), "bad token signature; not stored") {
+	if node.lines("answers.jsonl") != 1 || node.lines("journal.jsonl") != 1 || !strings.Contains(node.log(), "a token the owner key did not sign") {
 		t.Fatalf("on disk: %d answers, %d journal lines", node.lines("answers.jsonl"), node.lines("journal.jsonl"))
 	}
 	if answers != len(s.relays) {

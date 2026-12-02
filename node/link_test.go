@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -122,6 +123,29 @@ func TestACopyOfAnOrderInFlightIsDropped(t *testing.T) {
 	link.workLoop()
 	if len(link.in.inFlight) != 0 || len(link.out.pending) != 1 {
 		t.Fatalf("after the order: in flight %v, pending %d", link.in.inFlight, len(link.out.pending))
+	}
+}
+
+func TestJunkEnvelopesDoNotCrowdOutAnOrderWhileTheWorkLoopIsBusy(t *testing.T) {
+	r := newRig(t)
+	link := newLink(r.node) // the work loop is not started: an order running there takes nothing from the queue either
+	stranger := newParty(t)
+	forged := r.sign(stranger.priv, map[string]any{"v": 3, "typ": "token", "sub": "x", "sender_key": wire.B64(r.sender.pub),
+		"hosts": r.hosts("box"), "kinds": []string{"echo"}, "exp": testNow + 60, "jti": testID("forged")})
+	for i := range ordersQueued + 8 {
+		junk := orderMessage("x", "y") // anyone who reads the device record can seal this to the node
+		if i%2 == 1 {
+			junk = orderMessage(forged, r.order(fmt.Sprintf("junk %d", i), nil))
+		}
+		link.in.deliver("wss://a", r.orderEvent(t, mustKey(t), junk))
+	}
+	legit := r.orderEvent(t, mustKey(t), orderMessage(r.token(nil), r.order("legit", nil)))
+	link.in.deliver("wss://b", legit)
+	if len(link.work) != 1 {
+		t.Fatalf("%d orders queued, want only the one under the owner's token", len(link.work))
+	}
+	if item := <-link.work; item.route.event != legit.ID {
+		t.Fatalf("queued %+v, want the owner's order", item.route)
 	}
 }
 

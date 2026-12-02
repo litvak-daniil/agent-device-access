@@ -37,7 +37,7 @@ type Link struct {
 func newLink(node *Node) *Link {
 	ownNostr := nostr.PubKeyHex(node.transport.Nostr)
 	l := &Link{node: node, out: newOutbound(), work: make(chan workItem, ordersQueued), repeated: map[string]time.Time{}}
-	l.in = newInbound(ownNostr, node.transport.X25519, l.work, &l.drops)
+	l.in = newInbound(ownNostr, node.transport.X25519, node.cfg.OwnerKey, l.work, &l.drops)
 	l.pool = newRelayPool(node.cfg.Relays, ownNostr, func(relay, date string) { node.clock.Observe(relay, date) }, l.in.deliver, l.out.poke)
 	return l
 }

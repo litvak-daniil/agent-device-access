@@ -2,6 +2,7 @@ package node
 
 import (
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ type workItem struct {
 type inbound struct {
 	ownNostr string
 	x25519   *ecdh.PrivateKey
+	ownerKey ed25519.PublicKey
 	work     chan<- workItem
 	drops    *dropLog
 
@@ -43,9 +45,9 @@ type inbound struct {
 	inFlight map[string]bool
 }
 
-func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, work chan<- workItem, drops *dropLog) *inbound {
+func newInbound(ownNostr string, x25519 *ecdh.PrivateKey, ownerKey ed25519.PublicKey, work chan<- workItem, drops *dropLog) *inbound {
 	return &inbound{
-		ownNostr: ownNostr, x25519: x25519, work: work, drops: drops,
+		ownNostr: ownNostr, x25519: x25519, ownerKey: ownerKey, work: work, drops: drops,
 		seen: newSeenSet(seenEventsKept), inFlight: map[string]bool{},
 	}
 }
@@ -67,9 +69,20 @@ func (in *inbound) deliver(relay string, e nostr.Event) {
 		in.drops.drop(relay, err.Error())
 		return
 	}
-	// Unverified, used only to spot a copy still in flight; an order without a valid id goes on and is refused.
+	// Checks 0 and 1 of Node.Handle, which need no clock. The channel answers nothing to an order that fails them
+	// (E16), and anyone who reads the device record can seal one to the node: in the queue it would take the place of
+	// an order the owner's token vouches for while the work loop is busy.
 	peeked, valid := wire.PeekOrder(msg.Order)
-	if valid && !in.markInFlight(peeked.ID) {
+	if !valid {
+		in.drops.drop(relay, "an order without a valid id, kind and reply key")
+		return
+	}
+	if _, signed := openToken(in.ownerKey, msg.Token); !signed {
+		in.drops.drop(relay, "a token the owner key did not sign")
+		return
+	}
+	// The id is unverified, used only to spot a copy still in flight.
+	if !in.markInFlight(peeked.ID) {
 		in.drops.drop(relay, "a copy of an order still queued or running")
 		return
 	}

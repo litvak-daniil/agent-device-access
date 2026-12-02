@@ -238,8 +238,8 @@ func (n *Node) recoverRunning() error {
 func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, verified bool, reason string) {
 	now := n.now()
 
-	var token wire.Token
-	if err := wire.Open(n.cfg.OwnerKey, msg.Token, &token); err != nil || token.V != wire.Version || token.Typ != "token" {
+	token, signed := openToken(n.cfg.OwnerKey, msg.Token)
+	if !signed {
 		return nil, order, false, "bad token signature"
 	}
 	sender = &token.Sub
@@ -272,6 +272,15 @@ func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, v
 		return sender, order, true, "order from the future"
 	}
 	return sender, order, true, ""
+}
+
+// openToken is check 1: the pass is signed by the owner key and is a token of this contract. It needs no clock.
+func openToken(ownerKey ed25519.PublicKey, blob string) (wire.Token, bool) {
+	var token wire.Token
+	if wire.Open(ownerKey, blob, &token) != nil || token.V != wire.Version || token.Typ != "token" {
+		return token, false
+	}
+	return token, true
 }
 
 // An entry with this name and another key names another device.
