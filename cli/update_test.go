@@ -191,7 +191,7 @@ func TestUpdateEndsWhenTheWaitRunsOut(t *testing.T) {
 	u, stderr := testUpdater(device)
 	u.wait = 0
 	err := u.update(updateTarget{downloadURL: "https://dl.example/d", sha256: strings.Repeat("ab", 32)})
-	if err == nil || !strings.Contains(err.Error(), "jetson-1: no outcome of the upgrade within 0s; the last: upgrade to "+ReleaseTag+": running") {
+	if err == nil || !strings.Contains(err.Error(), "jetson-1: no outcome of the upgrade within 0 s; the last: upgrade to "+ReleaseTag+": running") {
 		t.Fatalf("update: %v", err)
 	}
 	if !strings.Contains(stderr.String(), "  the last line\n") {

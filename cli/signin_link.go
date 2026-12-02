@@ -77,7 +77,7 @@ func keepSignInLink(base, key string) (string, error) {
 }
 
 // With DEVICE_ACCESS_ISSUER set, the link must name the same project: it is kept, and the environment's issuer serves.
-func issuerFromLink(link string, configured *issuer, store Store, out *output) (*issuer, error) {
+func issuerFromLink(link string, configured *issuer, store Store) (*issuer, error) {
 	base, key, err := parseSignInLink(link)
 	if err != nil {
 		return nil, err
@@ -89,7 +89,6 @@ func issuerFromLink(link string, configured *issuer, store Store, out *output) (
 	if err != nil {
 		return nil, err
 	}
-	out.say("kept the sign-in link in %s: the later commands use %s without any variable", path, base)
 	if configured != nil && configured.fromEnv {
 		return configured, nil
 	}

@@ -38,7 +38,7 @@ func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T)
 	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
 	code, _, stderr := runMain("login", link)
 	<-done
-	if code != 0 || !strings.Contains(stderr, "kept the sign-in link in "+signInLinkFilePath()) || !strings.Contains(stderr, "logged in as "+testEmail) {
+	if code != 0 || !strings.HasSuffix(stderr, "\nlogged in as "+testEmail+"\n") {
 		t.Fatalf("login <sign-in link> exit %d: %s", code, stderr)
 	}
 	if raw, err := os.ReadFile(signInLinkFilePath()); err != nil || string(raw) != link+"\n" {
@@ -55,7 +55,7 @@ func TestLoginWithASignInLinkKeepsItAndLaterCommandsNeedNoVariable(t *testing.T)
 		t.Fatalf("link exit %d: %q", code, stdout)
 	}
 	code, _, stderr = runMain("logout")
-	if code != 0 || !strings.Contains(stderr, "the sign-in link stays (the sign-in link in "+signInLinkFilePath()+")") {
+	if code != 0 || !strings.HasSuffix(stderr, "\nthe sign-in link in "+signInLinkFilePath()+" stays: device-access login logs in again\n") {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	if _, found, _ := store.Read(issuerSessionAccount); found {
@@ -112,7 +112,7 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 		t.Fatalf("exec exit %d: %s; %v", code, stderr, err)
 	}
 	if code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" ||
-		!strings.Contains(stderr, "device-access: got a pass of anna by your rule through the issuer: devices jetson-1,pi-2, kinds info,exec, valid until "+passExpiry(id.token.Exp)+"; it renews itself") {
+		stderr != "device-access: got a pass of anna by your rule: devices jetson-1,pi-2, kinds info,exec, valid until "+passExpiry(id.token.Exp)+"\n" {
 		t.Fatalf("exec exit %d: %q %s", code, stdout, stderr)
 	}
 	passes := passRequests(f)
@@ -138,7 +138,7 @@ func TestExecWithNoPassGetsOneByTheRuleAndSendsTheOrderWithIt(t *testing.T) {
 	}
 	code, stdout, _ = runMain("status")
 	if code != 0 || !strings.Contains(stdout, "\nuser anna (from "+store.dir+" item sender:anna); pass "+id.token.Jti) ||
-		!strings.Contains(stdout, "\nrenews itself by your rule from ") {
+		!strings.Contains(stdout, "\nrenews from ") {
 		t.Fatalf("status exit %d: %q", code, stdout)
 	}
 }
@@ -147,7 +147,7 @@ func TestAPassThatDoesNotNameTheDeviceIsReplaced(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
-	old := requestGranted(t, f, store, time.Hour, "jetson-1")
+	old := requestGranted(t, f, store, time.Hour, "jetson-1", "--kinds", "info,exec")
 	f.with(func() { f.grantAtOnce, f.rule = false, everyDevice() })
 	pi := newFakeDevice(t, f, "pi-7")
 	code, stdout, stderr := runMain("exec", "pi-7", "--", "true")
@@ -155,7 +155,7 @@ func TestAPassThatDoesNotNameTheDeviceIsReplaced(t *testing.T) {
 	if err != nil || code != 0 || stdout != "ran with pass "+id.token.Jti+"\n" || id.token.Jti == old.token.Jti || id.name != "anna" || !id.key.Equal(old.key) {
 		t.Fatalf("exec exit %d: %q %s; %+v %v", code, stdout, stderr, id.token, err)
 	}
-	if !names(id, "jetson-1") || !names(id, "pi-7") || !strings.Contains(stderr, "devices jetson-1,pi-7") {
+	if !names(id, "jetson-1") || !names(id, "pi-7") || stderr != renewedLine("anna")+passExpiry(id.token.Exp)+"\n" {
 		t.Fatalf("the new pass names %+v", id.token.Hosts)
 	}
 	if got := pi.received(t); len(got) != 1 || got[0] != id.pass {
@@ -229,7 +229,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	code, stdout, stderr := runMain("member", "add", "dora@example.com")
-	if code != 0 || stdout != "dora  dora@example.com  devices all  kinds info,exec  up to 1 days  adds devices\n" ||
+	if code != 0 || stdout != "dora  dora@example.com  devices all  kinds info,exec  up to 1 day  adds devices\n" ||
 		!strings.Contains(stderr, "added dora@example.com as dora, a new user of the project, confirmed, without a password: they sign in with Google under that email") {
 		t.Fatalf("member add exit %d: %q %s", code, stdout, stderr)
 	}
@@ -254,7 +254,7 @@ func TestMemberAddListAndRemove(t *testing.T) {
 	})
 	runMain("member", "add", "eve@example.com")
 	if code, stdout, _ := runMain("member", "list"); code != 0 ||
-		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices all  kinds info,exec  up to 1 days  adds devices\n" {
+		stdout != "dora  dora@example.com  devices jetson-1,pi-2  kinds info  up to 3 days  does not add devices\neve  eve@example.com  devices all  kinds info,exec  up to 1 day  adds devices\n" {
 		t.Fatalf("member list exit %d: %q", code, stdout)
 	}
 	f.with(func() { f.liveOfMember = []string{strings.Repeat("a", 32), strings.Repeat("b", 32)} })
@@ -296,7 +296,7 @@ func TestMemberRemoveSaysWhatWentAndWhatStays(t *testing.T) {
 			"owner_passes": []map[string]any{{"jti": ci, "sub": "dora_ci", "exp": 1795187811}}}
 	})
 	code, _, stderr := runMain("member", "remove", "dora@example.com")
-	if code != 0 || !strings.Contains(stderr, "removed dora@example.com: their rule is deleted; the devices they added are off the list: doras-box (each keeps running until sudo device-access uninstall on it") ||
+	if code != 0 || !strings.Contains(stderr, "removed dora@example.com: their rule is deleted; the devices they added are off the list: doras-box (they keep running until sudo device-access uninstall runs on them); they held no live pass\n") ||
 		!strings.Contains(stderr, "a pass you signed with device-access pass for dora_ci stays valid until "+passExpiry(1795187811)+": revoke it with device-access revoke "+ci) {
 		t.Fatalf("member remove exit %d: %s", code, stderr)
 	}
@@ -325,8 +325,9 @@ func TestAMemberWhoMayAddDevicesAddsOne(t *testing.T) {
 	code, stdout, stderr := runMain("add", "pi-7", "--wait", "1m")
 	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
 	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") ||
-		!strings.Contains(stderr, "this device will trust the owner key "+ownerKey+" of the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER): a pass works on it only when that issuer signed it") ||
-		!strings.Contains(stderr, "pi-7 is ready") || !strings.Contains(stderr, "a member whose rule covers every device reaches it now: device-access exec pi-7 -- uname -a") {
+		!strings.Contains(stderr, "this device will trust the owner key of the issuer "+f.url+" (from DEVICE_ACCESS_ISSUER): a pass works on it only when that issuer signed it\n") ||
+		!strings.Contains(stderr, "its join must print the owner key "+ownerKey+"\n") ||
+		!strings.Contains(stderr, "pi-7 is ready") || !strings.Contains(stderr, "; next: device-access exec pi-7 -- uname -a\n") {
 		t.Fatalf("add as a member exit %d: %s %s", code, stdout, stderr)
 	}
 	f.with(func() {
@@ -352,9 +353,8 @@ func TestRemoveTakesADeviceOffTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, _, stderr := runMain("remove", "pi-7")
-	if code != 0 || !strings.Contains(stderr, "removed pi-7 from the issuer's list and "+known.path+": no new pass names it. A pass granted before still names it and works on it until it expires") ||
-		!strings.Contains(stderr, "the device keeps running until sudo device-access uninstall runs on it") ||
-		!strings.Contains(stderr, "Added again, it has a new node key: a bundle made before (device-access pass) names the old one and no longer reaches it, so give new bundles") {
+	if code != 0 || stderr != "removed pi-7 from the issuer's list and "+known.path+": no new pass names it; a pass granted before works on it until it expires\n"+
+		"it keeps running until sudo device-access uninstall runs on it\n" {
 		t.Fatalf("remove exit %d: %s", code, stderr)
 	}
 	f.with(func() {
@@ -389,7 +389,7 @@ func TestDevicesInTheIssuerModeListsWhatTheRuleCovers(t *testing.T) {
 		f.admin, f.rule = false, &ruleAnswer{Sub: "anna", Devices: []string{"jetson-1"}, Kinds: []string{"info"}, MaxDays: 1}
 	})
 	code, stdout, stderr := runMain("devices")
-	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online (record published 0s ago, node v-test)") || strings.Count(stdout, "\n") != 1 {
+	if code != 0 || !strings.HasPrefix(stdout, "jetson-1  node key "+device.key()+"  online (record published 0 s ago, node v-test)") || strings.Count(stdout, "\n") != 1 {
 		t.Fatalf("devices exit %d: %q %s", code, stdout, stderr)
 	}
 	f.with(func() { f.admin = true })
@@ -406,7 +406,7 @@ func TestAnOrderToADeviceWhoseRecordIsOldSaysSoBeforeItWaits(t *testing.T) {
 	requestGranted(t, f, store, 0, "jetson-1")
 	code, stdout, stderr := runMain("info", "jetson-1")
 	if code != 0 || !strings.HasPrefix(stdout, "ran with pass ") ||
-		!strings.Contains(stderr, "device-access: jetson-1 looks offline: its record was published 3h0m0s ago (a running node publishes it hourly); sending the order anyway, waiting up to 30s") {
+		!strings.Contains(stderr, "device-access: jetson-1 looks offline: its record was published 3 hours ago (a running node publishes it hourly); sending the order anyway, waiting up to 30 s") {
 		t.Fatalf("info exit %d: %q %s", code, stdout, stderr)
 	}
 }
@@ -439,5 +439,47 @@ func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	}
 	if n := postPasses(f); n != 1 {
 		t.Fatalf("%d POST /pass, want only request's", n)
+	}
+}
+
+func TestAnOrderOfAKindThePassLacksStopsBeforeItGoesOut(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	requestGranted(t, f, store, 0, "jetson-1", "--kinds", "info")
+	code, stdout, stderr := runMain("exec", "jetson-1", "--", "true")
+	if code != execFailed || stdout != "" ||
+		stderr != "device-access: your pass for jetson-1 allows info only; ask the owner, or run device-access request jetson-1 --kinds info,exec\n" {
+		t.Fatalf("exec with an info pass: exit %d %q %q", code, stdout, stderr)
+	}
+	if got := device.received(t); len(got) != 0 {
+		t.Fatalf("the device got %d orders", len(got))
+	}
+	withoutIssuerVariables(t)
+	makeOwnerKey(t, store)
+	if err := openKnownDevicesForTest(t).pin("jetson-1", device.key()); err != nil {
+		t.Fatal(err)
+	}
+	code, bundle, stderr := runMain("pass", "bob", "--devices", "jetson-1", "--kinds", "info")
+	if code != 0 {
+		t.Fatalf("pass exit %d: %s", code, stderr)
+	}
+	t.Setenv(bundleEnv, strings.TrimSpace(bundle))
+	t.Setenv("DEVICE_ACCESS_GATEWAYS", downIssuerURL(t)) // a board read would fail otherwise
+	code, stdout, stderr = runMain("exec", "jetson-1", "--", "true")
+	if code != execFailed || stdout != "" || stderr != "device-access: your pass for jetson-1 allows info only; ask the owner for one with exec\n" {
+		t.Fatalf("exec with an info bundle: exit %d %q %q", code, stdout, stderr)
+	}
+}
+
+func TestDurationTextReadsLikeAPerson(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0: "0 s", 100 * time.Millisecond: "100 ms", 30 * time.Second: "30 s", 90 * time.Second: "1 min 30 s",
+		10 * time.Minute: "10 min", time.Hour: "1 hour", 23*time.Hour + 41*time.Minute: "23 hours 41 min",
+		day: "1 day", 26 * time.Hour: "26 hours", 7 * day: "7 days", -3 * time.Minute: "-3 min",
+	} {
+		if got := durationText(d); got != want {
+			t.Errorf("durationText(%v) = %q, want %q", d, got, want)
+		}
 	}
 }

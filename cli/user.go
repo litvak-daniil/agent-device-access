@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func runUse(e *env, args []string) error {
 func runStatus(e *env, args []string) error {
 	flags := flag.NewFlagSet("status", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
 		return errUsage
 	}
@@ -52,7 +53,7 @@ func runStatus(e *env, args []string) error {
 
 func runInfo(e *env, args []string) error {
 	flags := flag.NewFlagSet("info", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 {
 		return errUsage
@@ -70,7 +71,7 @@ func runInfo(e *env, args []string) error {
 
 func runExec(e *env, args []string) error {
 	flags := flag.NewFlagSet("exec", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	timeout := flags.Int("timeout-s", 60, "")
 	device, words, err := positional(args, flags)
 	if err != nil || len(words) == 0 {
@@ -128,7 +129,7 @@ func runLogin(e *env, args []string) error {
 	}
 	if link != "" {
 		var err error
-		if iss, err = issuerFromLink(link, iss, e.store, e.out); err != nil {
+		if iss, err = issuerFromLink(link, iss, e.store); err != nil {
 			return err
 		}
 	}
@@ -215,7 +216,7 @@ func identityFrom(name, seed, pass, source string) (identity, error) {
 
 var errNoUser = errors.New("no user")
 
-// DEVICE_ACCESS_BUNDLE wins; else sender:<name>, the name from --sender, DEVICE_ACCESS_SENDER or the last use.
+// DEVICE_ACCESS_BUNDLE wins; else sender:<name>, the name from --sender or the last use.
 func loadIdentity(store Store, name string) (identity, error) {
 	if text := os.Getenv(bundleEnv); text != "" {
 		id, err := identityFromBundle(text, bundleEnv)
@@ -297,7 +298,7 @@ func status(store Store, b *board, iss *issuer, name string, out *output) error 
 	exp := time.Unix(int64(id.token.Exp), 0)
 	left := "expired"
 	if remaining := time.Until(exp); remaining > 0 {
-		left = remaining.Round(time.Minute).String() + " left"
+		left = durationText(remaining.Round(time.Minute)) + " left"
 	}
 	out.print(fmt.Sprintf("user %s (from %s); pass %s expires %s (%s); kinds %s",
 		id.name, id.source, id.token.Jti, passExpiry(id.token.Exp), left, strings.Join(id.token.Kinds, ",")))
@@ -316,6 +317,39 @@ func status(store Store, b *board, iss *issuer, name string, out *output) error 
 
 func passExpiry(exp float64) string {
 	return time.Unix(int64(exp), 0).UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// durationText reads like "1 day", "23 hours 41 min", "10 min" or "30 s", not like Go's "23h41m0s".
+func durationText(d time.Duration) string {
+	if d < 0 {
+		return "-" + durationText(-d)
+	}
+	if d > 0 && d < time.Second {
+		return fmt.Sprintf("%d ms", d.Milliseconds())
+	}
+	d = d.Round(time.Second)
+	if d >= day && d%day == 0 {
+		return countText(int(d/day), "day")
+	}
+	var parts []string
+	if hours := int(d / time.Hour); hours > 0 {
+		parts = append(parts, countText(hours, "hour"))
+	}
+	if minutes := int(d % time.Hour / time.Minute); minutes > 0 {
+		parts = append(parts, fmt.Sprintf("%d min", minutes))
+	}
+	if seconds := int(d % time.Minute / time.Second); seconds > 0 || len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("%d s", seconds))
+	}
+	return strings.Join(parts, " ")
+}
+
+// countText is "1 day" or "7 days".
+func countText(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+	return fmt.Sprintf("%d %ss", n, unit)
 }
 
 func deviceState(b *board, nodeKey string) string {
@@ -339,7 +373,7 @@ func deviceState(b *board, nodeKey string) string {
 	if age > onlineWithin {
 		state = "offline"
 	}
-	return fmt.Sprintf("%s (record published %v ago, node %s)", state, age, record.NodeVersion)
+	return fmt.Sprintf("%s (record published %s ago, node %s)", state, durationText(age), record.NodeVersion)
 }
 
 // An old record is said on stderr, and the order still goes: the record may be late while the device is up.
@@ -357,6 +391,9 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 	if nodeKey == "" {
 		return wire.Answer{}, fmt.Errorf("the pass of %s does not name %s", id.name, device)
 	}
+	if err := kindErr(id, device, kind, iss); err != nil {
+		return wire.Answer{}, err
+	}
 	key, err := wire.PublicKey(nodeKey)
 	if err != nil {
 		return wire.Answer{}, err
@@ -373,7 +410,8 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 		return wire.Answer{}, fmt.Errorf("the device record of %s: %w", device, err)
 	}
 	if age := time.Since(time.UnixMicro(int64(record.Timestamp))).Round(time.Minute); age > onlineWithin {
-		out.say("device-access: %s looks offline: its record was published %v ago (a running node publishes it hourly); sending the order anyway, waiting up to %v", device, age, patience)
+		out.say("device-access: %s looks offline: its record was published %s ago (a running node publishes it hourly); sending the order anyway, waiting up to %s",
+			device, durationText(age), durationText(patience))
 	}
 	message, orderID, err := orderMessage(id, device, kind, args)
 	if err != nil {
@@ -389,6 +427,19 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 		return wire.Answer{}, err
 	}
 	return checkedAnswer(blob, key, device, orderID)
+}
+
+// kindErr refuses here, before anything goes out, an order whose kind the pass does not name: the device would refuse
+// it with "kind not in token".
+func kindErr(id identity, device, kind string, iss *issuer) error {
+	if slices.Contains(id.token.Kinds, kind) {
+		return nil
+	}
+	allows := strings.Join(id.token.Kinds, ",")
+	if iss == nil {
+		return fmt.Errorf("your pass for %s allows %s only; ask the owner for one with %s", device, allows, kind)
+	}
+	return fmt.Errorf("your pass for %s allows %s only; ask the owner, or run device-access request %s --kinds %s,%s", device, allows, device, allows, kind)
 }
 
 func orderMessage(id identity, device, kind string, args map[string]any) (wire.OrderMessage, string, error) {

@@ -38,8 +38,7 @@ func keepOwnersBundle(t *testing.T) {
 
 func stayValidLine(latest float64, jtis ...string) string {
 	slices.Sort(jtis)
-	return "the passes this machine held stay valid until " + passExpiry(latest) +
-		" at the latest; if a key may have leaked, ask the owner to revoke them: " + strings.Join(jtis, ", ")
+	return "the passes stay valid until " + passExpiry(latest) + "; if a key leaked, ask the owner to revoke " + strings.Join(jtis, ", ")
 }
 
 func TestLogoutDeletesThisMachinesPassesAndKeysWithoutAskingTheIssuer(t *testing.T) {
@@ -47,7 +46,7 @@ func TestLogoutDeletesThisMachinesPassesAndKeysWithoutAskingTheIssuer(t *testing
 	f.loggedIn(t, store)
 	newFakeDevice(t, f, "jetson-1")
 	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "device-access: got a pass of anna by your rule") {
+	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, renewedLine("anna")) {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	renewed, err := loadIdentity(store, "anna")
@@ -67,9 +66,7 @@ func TestLogoutDeletesThisMachinesPassesAndKeysWithoutAskingTheIssuer(t *testing
 	}
 	latest := max(old.token.Exp, renewed.token.Exp, claude.token.Exp)
 	for _, line := range []string{
-		"deleted the passes of anna, anna_claude from " + store.dir,
-		"deleted request-key, request-key:claude from " + store.dir + ": the next pass is for a new key",
-		"deleted the issuer session from " + store.dir + " (Supabase Auth ends it only when its tokens expire)",
+		"deleted from " + store.dir + ": the passes of anna, anna_claude; request-key, request-key:claude; the issuer session\n",
 		stayValidLine(latest, old.token.Jti, renewed.token.Jti, claude.token.Jti),
 	} {
 		if !strings.Contains(stderr, line) {
@@ -99,7 +96,7 @@ func TestLogoutDeletesTheKeyOfAnAgentAnOlderCLIDidNotList(t *testing.T) {
 	if err := store.Delete(requestAgentsAccount); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted request-key, request-key:claude from ") {
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted from "+store.dir+": the passes of anna_claude; request-key:claude; the issuer session\n") {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	if files := storeFiles(t, store); len(files) != 0 {
@@ -122,7 +119,7 @@ func TestLogoutFindsAnAgentWhosePassesAllExpired(t *testing.T) {
 	if err := writeJSON(store, issuerPassesAccount, held); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted the passes of anna, anna_claude from ") {
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted from "+store.dir+": the passes of anna, anna_claude; ") {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	if files := storeFiles(t, store); len(files) != 0 {
@@ -153,8 +150,7 @@ func TestLogoutWithoutPassesDeletesTheKeyAndTheSession(t *testing.T) {
 	}
 	keepOwnersBundle(t)
 	code, stdout, stderr := runMain("logout")
-	want := "deleted request-key from " + store.dir + ": the next pass is for a new key\n" +
-		"deleted the issuer session from " + store.dir + " (Supabase Auth ends it only when its tokens expire)\n"
+	want := "deleted from " + store.dir + ": request-key; the issuer session\n"
 	if code != 0 || stdout != "" || stderr != want {
 		t.Fatalf("logout exit %d: %q %q, want %q", code, stdout, stderr, want)
 	}
@@ -189,7 +185,7 @@ func TestARenewalListsThePassItReplaces(t *testing.T) {
 	if err := store.Delete(issuerPassesAccount); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, "device-access: got a pass of anna by your rule") {
+	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, renewedLine("anna")) {
 		t.Fatalf("info exit %d: %s", code, stderr)
 	}
 	renewed, err := loadIdentity(store, "anna")
@@ -256,7 +252,7 @@ func TestALogoutThatFailsMidwayLeavesEveryKeyForTheNextOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := logout(deleteRefused{fileStore: store, account: requestKeyAccount("")}, iss, &output{stdout: &stdout, stderr: &stderr}); err == nil {
+	if err := logout(deleteRefused{fileStore: store, account: requestKeyAccount("claude")}, iss, &output{stdout: &stdout, stderr: &stderr}); err == nil {
 		t.Fatal("logout did not fail")
 	}
 	if code, _, stderr := runMain("logout"); code != 0 {

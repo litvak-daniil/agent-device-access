@@ -57,7 +57,7 @@ func TestEveryOtherCommandSaysABadConfigurationBeforeItsUsage(t *testing.T) {
 	checkDispatch(t, []dispatchCase{{[]string{"bogus"}, 2, usageStart}, {[]string{"use"}, 2, usageStart}})
 
 	t.Setenv(issuerKeyEnv, "")
-	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"init", "now"}, {"login", "now"}, {"mfa"}, {"request"}, {"member", "a", "b"}}
+	commands := [][]string{{"bogus"}, {"use"}, {"status", "--nope"}, {"revoke"}, {"add"}, {"login", "now"}, {"mfa"}, {"request"}, {"member", "a", "b"}}
 	for _, args := range commands {
 		checkDispatch(t, []dispatchCase{{args, 1, "device-access: " + noIssuerKeyErr}})
 	}
@@ -97,7 +97,6 @@ func TestTheLocalModeChecksUsageAndFlagsBeforeItRefusesAnIssuerCommand(t *testin
 		{[]string{"import", "now"}, 2, usageStart},
 		{[]string{"member", "remove", "-x"}, 2, usageStart},
 		{[]string{"member", "remove", "a", "b"}, 2, usageStart},
-		{[]string{"approve"}, 2, usageStart},
 	})
 }
 

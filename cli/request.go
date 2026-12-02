@@ -125,24 +125,30 @@ func firstPass(store Store, iss *issuer, device string, out *output) (identity, 
 	if err := store.Write(defaultSenderAccount, id.name); err != nil {
 		return id, err
 	}
-	sayGot(id, "", out)
+	sayGot(id, out)
 	if !names(id, device) {
 		return id, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
 	}
 	return id, nil
 }
 
-// sayGot is the stderr line of a pass got by the rule; why says why a pass was replaced ("" for the first one).
-func sayGot(id identity, why string, out *output) {
-	if why != "" {
-		why = " (" + why + ")"
-	}
+// sayGot is the stderr line of the first pass got by the rule.
+func sayGot(id identity, out *output) {
 	shown := make([]string, 0, len(id.token.Hosts))
 	for _, host := range id.token.Hosts {
 		shown = append(shown, host.Name)
 	}
-	out.say("device-access: got a pass of %s by your rule through the issuer%s: devices %s, kinds %s, valid until %s; it renews itself",
-		id.name, why, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
+	out.say("device-access: got a pass of %s by your rule: devices %s, kinds %s, valid until %s",
+		id.name, strings.Join(shown, ","), strings.Join(id.token.Kinds, ","), passExpiry(id.token.Exp))
+}
+
+// sayRenewed is the stderr line of a pass replaced by a fresh one by the rule; old is the name of the pass replaced.
+func sayRenewed(old string, fresh identity, out *output) {
+	renamed := ""
+	if fresh.name != old {
+		renamed = ", now named " + fresh.name
+	}
+	out.say("device-access: renewed the pass of %s%s: valid until %s", old, renamed, passExpiry(fresh.token.Exp))
 }
 
 // coverErr is why no pass by the rule can name the device, or nil: no rule, a rule that does not cover it, or no device

@@ -141,7 +141,6 @@ func (c *issuer) secondFactor(session issuerSession, p *prompt) (issuerSession, 
 		return session, "", err
 	}
 	if !found {
-		p.out.say("this account has no second factor, so the session is %s: enough for every command; device-access mfa enroll adds one, and from then on the owner's commands need a login with its code", aal1)
 		return session, aal1, nil
 	}
 	code, err := p.line(fmt.Sprintf("type the code your authenticator app shows for %q:", printable(factor.FriendlyName)))

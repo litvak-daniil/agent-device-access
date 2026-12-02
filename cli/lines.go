@@ -79,23 +79,25 @@ func shortLines(osName, url, code, gateways string) [2]string {
 func pasteWhere(osName string) string {
 	switch osName {
 	case "windows":
-		return "in PowerShell run as Administrator, paste this one line"
+		return "in PowerShell run as Administrator, paste this line"
 	case "macos":
-		return "in Terminal, as a user who may sudo, paste this one line (it needs curl, shasum and sudo, which macOS has)"
+		return "in Terminal, as a user who may sudo, paste this line"
 	default:
-		return "paste this one line (it needs curl, sha256sum and sudo)"
+		return "in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum)"
 	}
 }
 
-func shortWhere(osName string, unchecked bool, which string) string {
+// shortWhere says where the two short lines run and what they need; beside the one line they run where it would, and
+// they do not check the download as it does.
+func shortWhere(osName string, besideOneLine bool, which string) string {
 	where, notes := "", []string{}
-	if osName == "windows" {
-		where = " in PowerShell run as Administrator"
-	} else {
-		notes = append(notes, "they need curl and sudo")
-	}
-	if unchecked {
+	switch {
+	case besideOneLine:
 		notes = append(notes, "they do not check the download")
+	case osName == "windows":
+		where = " in PowerShell run as Administrator"
+	default:
+		notes = append(notes, "they need curl and sudo")
 	}
 	if which != "" {
 		notes = append(notes, which)

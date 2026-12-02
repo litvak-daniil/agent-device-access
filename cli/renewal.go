@@ -144,17 +144,13 @@ func checkedPass(store Store, iss *issuer, id identity, r renewal, device string
 		}
 		return notRenewed(current, recorded, out)
 	}
-	if why == "" {
-		why = "the old one was past half its life"
-	}
 	if fresh.name != current.name {
 		// The rule's name changed (the owner removed and added the member again): the pass is kept under its own name.
-		why += fmt.Sprintf("; the issuer names you %s now, not %s", fresh.name, current.name)
 		if err := keepDefault(store, current.name, fresh.name); err != nil {
 			return fresh, err
 		}
 	}
-	sayGot(fresh, why, out)
+	sayRenewed(current.name, fresh, out)
 	if !names(fresh, device) {
 		return fresh, fmt.Errorf("the pass the issuer granted by your rule does not name %s", device)
 	}
@@ -180,8 +176,7 @@ func asItIs(id identity, why string, out *output) (identity, error) {
 	if ranOut(id.token.Exp, time.Now()) {
 		return id, fmt.Errorf("the pass of %s ran out at %s, and no new one came: %s", id.name, passExpiry(id.token.Exp), why)
 	}
-	out.say("device-access: the pass of %s was not checked with the issuer (%s); the order goes with it as it is, valid until %s",
-		id.name, why, passExpiry(id.token.Exp))
+	out.say("device-access: the pass of %s was not checked with the issuer (%s); using it as it is, valid until %s", id.name, why, passExpiry(id.token.Exp))
 	return id, nil
 }
 
@@ -217,8 +212,7 @@ func renewalStatus(store Store, id identity) (string, error) {
 	if err != nil || r == nil {
 		return "", err
 	}
-	line := "renews itself by your rule from " + shownTime(r.renewFrom(id.token.Exp)) +
-		" (half its life); before each info or exec it is checked with the issuer and replaced when it was revoked or the device was paired again"
+	line := "renews from " + shownTime(r.renewFrom(id.token.Exp))
 	if r.FailedAt == 0 {
 		return line, nil
 	}
@@ -255,7 +249,7 @@ func lockRenewal(patience time.Duration) (unlock func(), err error) {
 		}
 		if time.Now().After(deadline) {
 			_ = file.Close()
-			return nil, fmt.Errorf("%w (%s) for %v: run this command again once that one is done", errRenewalBusy, path, patience)
+			return nil, fmt.Errorf("%w (%s) for %s: run this command again once that one is done", errRenewalBusy, path, durationText(patience))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

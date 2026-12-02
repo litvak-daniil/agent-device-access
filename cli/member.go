@@ -43,8 +43,8 @@ func (r ruleAnswer) line(email string) string {
 	if r.MayAddDevices {
 		adds = "adds devices"
 	}
-	return fmt.Sprintf("%s  %s  devices %s  kinds %s  up to %d days  %s",
-		withoutControls(r.Sub), withoutControls(email), withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), r.MaxDays, adds)
+	return fmt.Sprintf("%s  %s  devices %s  kinds %s  up to %s  %s",
+		withoutControls(r.Sub), withoutControls(email), withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), countText(r.MaxDays, "day"), adds)
 }
 
 type registeredDevice struct {
@@ -98,8 +98,8 @@ func memberLine(c *issuer) string {
 	if r.MayAddDevices {
 		adds = "; may add devices"
 	}
-	return fmt.Sprintf("member %s (%s): devices %s; kinds %s; passes of up to %d days%s%s",
-		withoutControls(r.Sub), who, withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), r.MaxDays, adds, owner)
+	return fmt.Sprintf("member %s (%s): devices %s; kinds %s; passes of up to %s%s%s",
+		withoutControls(r.Sub), who, withoutControls(devicesText(r.Devices)), withoutControls(strings.Join(r.Kinds, ",")), countText(r.MaxDays, "day"), adds, owner)
 }
 
 type memberBody struct {
@@ -226,7 +226,7 @@ func memberAdd(iss *issuer, body memberBody, out *output) error {
 	if answer.UserCreated {
 		created = "a new user of the project, confirmed, without a password"
 	}
-	out.say("added %s as %s, %s: they sign in with Google under that email. Give them the sign-in link (device-access link) and two commands: device-access login <sign-in link>, then device-access exec <device> -- uname -a",
+	out.say("added %s as %s, %s: they sign in with Google under that email; give them the sign-in link (device-access link)",
 		who, withoutControls(answer.Sub), created)
 	return nil
 }
@@ -298,7 +298,7 @@ func memberRemove(iss *issuer, email string, out *output) error {
 		done = "they had no rule"
 	}
 	if len(answer.DevicesRemoved) > 0 {
-		done += fmt.Sprintf("; the devices they added are off the list: %s (each keeps running until sudo device-access uninstall on it, and a pass granted before still works on it until it expires)",
+		done += fmt.Sprintf("; the devices they added are off the list: %s (they keep running until sudo device-access uninstall runs on them)",
 			withoutControls(strings.Join(answer.DevicesRemoved, ",")))
 	}
 	for _, pass := range answer.OwnerPasses {

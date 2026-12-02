@@ -28,11 +28,12 @@ import (
 const sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 type cliStand struct {
-	t     *testing.T
-	s     *stand
-	home  string
-	node  *nodeProcess
-	added ran
+	t         *testing.T
+	s         *stand
+	home      string
+	ownerSeed string
+	node      *nodeProcess
+	added     ran
 }
 
 type ran struct {
@@ -181,11 +182,14 @@ func (c *cliStand) addWith(args []string, lines int, joinAs func(printed []strin
 
 func newCLIStand(t *testing.T) *cliStand {
 	c := &cliStand{t: t, s: newStand(t), home: t.TempDir()}
-	if got := c.run(nil, "init"); got.code != 0 {
-		t.Fatalf("init: %v", got)
+	// The owner key is in the store before add, so that the node trusts it from its start.
+	_, owner, _ := ed25519.GenerateKey(rand.Reader)
+	c.ownerSeed = wire.B64(owner.Seed())
+	secrets := filepath.Join(c.home, "device-access", "secrets")
+	if err := os.MkdirAll(secrets, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	owner, err := wire.Seed(c.secret("owner-key"))
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(secrets, "owner-key"), []byte(c.ownerSeed+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c.node = newNode(t, c.s, owner.Public().(ed25519.PublicKey), "info,exec")
@@ -267,8 +271,18 @@ func TestAddAndPassPrintWhatTheyPromise(t *testing.T) {
 	var token wire.Token
 	_ = wire.Peek(bundle.Pass, &token)
 	if bundle.Typ != "bundle" || bundle.Sender != "carol" || token.Sub != "carol" || len(token.Hosts) != 1 || token.Hosts[0].Key != c.node.nodeKey ||
-		!strings.Contains(got.stderr, "a secret like an API key") || !strings.Contains(got.stderr, "export DEVICE_ACCESS_BUNDLE=<bundle>") {
+		!strings.Contains(got.stderr, "a secret like an API key") || !strings.Contains(got.stderr, "revoke it with: device-access revoke "+token.Jti+"\n") {
 		t.Fatalf("pass: %+v", got)
+	}
+	fresh := &cliStand{t: t, s: c.s, home: t.TempDir()}
+	byArch := []string{"add", "box-new", "--arch", "arm64", "--sha256", sha, "--wait", "1s"}
+	made := fresh.run(nil, byArch...)
+	seed := fresh.secret("owner-key")
+	if made.code != 1 || !strings.Contains(made.stderr, "owner key created in ") || seed == "" {
+		t.Fatalf("the first add on a machine without an owner key: %+v", made)
+	}
+	if again := fresh.run(nil, byArch...); again.code != 1 || strings.Contains(again.stderr, "owner key created") || fresh.secret("owner-key") != seed {
+		t.Fatalf("a second add made another owner key: %+v", again)
 	}
 	for _, args := range [][]string{
 		{"add", "x", "--download-url", "https://x/a b", "--sha256", sha},
@@ -285,8 +299,8 @@ func TestAddAndPassPrintWhatTheyPromise(t *testing.T) {
 	if got := c.run(nil, "add"); got.code != 2 {
 		t.Fatalf("add without a device: %+v", got)
 	}
-	if got := c.run(nil, "init"); got.code != 1 || !strings.Contains(got.stderr, "init never replaces one") {
-		t.Fatalf("init again: %+v", got)
+	if got := c.secret("owner-key"); got != c.ownerSeed {
+		t.Fatalf("add replaced the owner key in the store: %q", got)
 	}
 	elsewhere := filepath.Join(t.TempDir(), "known_devices")
 	known, _ := os.ReadFile(filepath.Join(c.home, "device-access", "known_devices"))
@@ -306,7 +320,9 @@ func TestTheShortCode(t *testing.T) {
 	}
 	owner, _ := wire.Seed(c.secret("owner-key"))
 	ownerKey := wire.B64(owner.Public().(ed25519.PublicKey))
-	if !strings.Contains(c.added.stderr, "on "+nodeName+", paste this one line (it needs curl, sha256sum and sudo)") || !strings.Contains(c.added.stderr, "must be yours: "+ownerKey) ||
+	if !strings.Contains(c.added.stderr, "on "+nodeName+", in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):\n") ||
+		!strings.Contains(c.added.stderr, "no copy-paste there? type these two lines instead (they do not check the download):\n") ||
+		!strings.Contains(c.added.stderr, "its join must print the owner key "+ownerKey+"\n") ||
 		!strings.Contains(c.added.stderr, "the short code "+code.String()+" reads as used now") {
 		t.Fatalf("add said %q", c.added.stderr)
 	}
@@ -374,7 +390,7 @@ func TestTheShortCode(t *testing.T) {
 func TestOrdersAndTheirRefusals(t *testing.T) {
 	c := newCLIStand(t)
 	claude, reader := c.bundle("claude", "info,exec"), c.bundle("reader", "info")
-	if got := c.run(with(reader), "exec", nodeName, "--", "id"); got.code != 255 || !strings.Contains(got.stderr, "refused the order: kind not in token") {
+	if got := c.run(with(reader), "exec", nodeName, "--", "id"); got.code != 255 || got.stderr != "device-access: your pass for "+nodeName+" allows info only; ask the owner for one with exec\n" {
 		t.Fatalf("reader's exec: %+v", got)
 	}
 	info := c.run(with(reader), "info", nodeName)

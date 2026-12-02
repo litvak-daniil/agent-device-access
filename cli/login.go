@@ -75,8 +75,7 @@ func oauthSession(iss *issuer, provider string, out *output) (issuerSession, err
 		"code_challenge_method": {"s256"},
 	}
 	authorize := iss.base + "/auth/v1/authorize?" + query.Encode()
-	out.say("log in with %s in the browser; if it does not open, open this URL yourself (waiting up to %v; Ctrl-C ends it):", provider, loginWait)
-	out.say("%s", authorize)
+	out.say("log in with %s in the browser within %s; if it does not open, open %s", provider, durationText(loginWait), authorize)
 	if err := openBrowser(authorize); err != nil {
 		out.say("could not open a browser (%v): open the URL above yourself", err)
 	}
@@ -95,7 +94,7 @@ func oauthSession(iss *issuer, provider string, out *output) (issuerSession, err
 			}
 			return session, nil
 		case <-deadline:
-			return issuerSession{}, fmt.Errorf("no login came back to %s within %v: run device-access login again", redirect, loginWait)
+			return issuerSession{}, fmt.Errorf("no login came back to %s within %s: run device-access login again", redirect, durationText(loginWait))
 		}
 	}
 }
@@ -141,7 +140,12 @@ func keepLogin(iss *issuer, session issuerSession, p *prompt) error {
 	if who == "" {
 		who = "user " + session.UserID
 	}
-	p.out.say("logged in as %s (%s); the session is in %s", printable(who), level, iss.store.Where())
+	// Only a login with a second factor names its level (aal2); aal1 is every other login's.
+	shown := ""
+	if level != aal1 {
+		shown = " (" + level + ")"
+	}
+	p.out.say("logged in as %s%s", printable(who), shown)
 	return nil
 }
 

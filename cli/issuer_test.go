@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -184,7 +185,7 @@ func newIssuerTest(t *testing.T) (*fakeIssuer, fileStore) {
 	config := t.TempDir()
 	for name, value := range map[string]string{
 		"XDG_CONFIG_HOME": config, "DEVICE_ACCESS_STORE": "file", "DEVICE_ACCESS_KNOWN_DEVICES": "",
-		"DEVICE_ACCESS_BUNDLE": "", "DEVICE_ACCESS_SENDER": "", "DEVICE_ACCESS_GATEWAYS": gateway.URL(),
+		"DEVICE_ACCESS_BUNDLE": "", "DEVICE_ACCESS_GATEWAYS": gateway.URL(),
 		"DEVICE_ACCESS_RELAYS": "wss://relay.test", issuerTokenEnv: "",
 	} {
 		t.Setenv(name, value)
@@ -832,8 +833,7 @@ func TestLoginExchangesTheCodeWithThisProcesssVerifier(t *testing.T) {
 	done := useTestBrowser(t, f, "google", browserVisit{"code=auth-code-1", http.StatusOK})
 	code, _, stderr := runMain("login", "--provider", "google")
 	<-done
-	if code != 0 || !strings.Contains(stderr, "logged in as "+testEmail+" (aal1)") || !strings.Contains(stderr, f.url+"/auth/v1/authorize?") ||
-		!strings.Contains(stderr, "this account has no second factor, so the session is aal1") {
+	if code != 0 || !strings.HasSuffix(stderr, "logged in as "+testEmail+"\n") || !strings.Contains(stderr, "log in with google in the browser within 5 min; if it does not open, open "+f.url+"/auth/v1/authorize?") {
 		t.Fatalf("login exit %d: %s", code, stderr)
 	}
 	session, err := readJSON[issuerSession](store, issuerSessionAccount)
@@ -977,7 +977,7 @@ func TestIssuerModeAddHasTheIssuerSignTheInviteAndRegistersTheDevice(t *testing.
 	f.with(func() { f.joinOnSign = true })
 	code, stdout, stderr := runMain("add", "jetson-1", "--wait", "1m")
 	ownerKey := wire.B64(f.owner.Public().(ed25519.PublicKey))
-	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") || !strings.Contains(stderr, "which must be yours: "+ownerKey) || !strings.Contains(stderr, "jetson-1 is ready") {
+	if code != 0 || !strings.Contains(stdout, "| sudo ./d join") || !strings.Contains(stderr, "its join must print the owner key "+ownerKey+"\n") || !strings.Contains(stderr, "jetson-1 is ready") {
 		t.Fatalf("add exit %d: %s %s", code, stdout, stderr)
 	}
 	var joined, registered string
@@ -1076,16 +1076,13 @@ func TestIssuerModeRevokePrintsEachGatewayAndExits1WhenNoneTookIt(t *testing.T) 
 	plantLocalOwnerItems(t, store, localOwnerItems)
 	jti := strings.Repeat("e", 32)
 	code, stdout, stderr := runMain("revoke", jti)
-	if code != 0 || stdout != "https://pkarr.pubky.app  503  unavailable\nhttps://relay.pkarr.org  204  \n" || !strings.Contains(stderr, "revoked "+jti+"; the issuer published owner record rev_seq 3") {
+	if code != 0 || stdout != "https://pkarr.pubky.app  503  unavailable\nhttps://relay.pkarr.org  204  \n" || stderr != "revoked "+jti+": devices refuse it within 5 min\n" {
 		t.Fatalf("revoke exit %d: %q %s", code, stdout, stderr)
 	}
 	f.with(func() { f.revokeStatus = http.StatusBadGateway })
 	code, stdout, stderr = runMain("revoke", jti)
 	if code != 1 || stdout != "https://pkarr.pubky.app  503  unavailable\n" || !strings.Contains(stderr, "published but not read back: no gateway serves timestamp 1795187811500246; rev_seq 3 is stored: revoke "+jti+" again to publish it") || strings.Contains(stderr, "no gateway took") || strings.Contains(stderr, "\x1b") {
 		t.Fatalf("revoke on 502 exit %d: %q %s", code, stdout, stderr)
-	}
-	if code, _, stderr := runMain("init"); code != 1 || !strings.Contains(stderr, "the owner key lives in the issuer") {
-		t.Fatalf("init exit %d: %s", code, stderr)
 	}
 	f.with(func() { f.revokeStatus = http.StatusNotFound })
 	code, _, stderr = runMain("revoke", jti)
@@ -1173,9 +1170,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	f, store := newIssuerTest(t)
 	t.Setenv(issuerEnv, "")
 	t.Setenv(issuerTokenEnv, "ignored-token")
-	if code, _, stderr := runMain("init"); code != 0 || !strings.Contains(stderr, "owner key created in "+store.dir) {
-		t.Fatalf("init exit %d: %s", code, stderr)
-	}
+	makeOwnerKey(t, store)
 	known := openKnownDevicesForTest(t)
 	if err := known.pin("jetson-1", randomKey()); err != nil {
 		t.Fatal(err)
@@ -1193,7 +1188,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 	if err != nil || wire.Open(ownerKey.Public().(ed25519.PublicKey), id.pass, &wire.Token{}) != nil {
 		t.Fatalf("the pass is not signed by the local owner key: %v", err)
 	}
-	if code, _, stderr := runMain("revoke", id.token.Jti); code != 0 || !strings.Contains(stderr, "owner record rev_seq 1") {
+	if code, _, stderr := runMain("revoke", id.token.Jti); code != 0 || stderr != "revoked "+id.token.Jti+": devices refuse it within 5 min\n" {
 		t.Fatalf("revoke exit %d: %s", code, stderr)
 	}
 	state, err := readJSON[revocations](store, revocationsAccount)
@@ -1232,7 +1227,7 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 			t.Fatalf("%v exit %d: %s", args, code, stderr)
 		}
 	}
-	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted the issuer session") {
+	if code, _, stderr := runMain("logout"); code != 0 || stderr != "nothing to delete in "+store.dir+"\n" {
 		t.Fatalf("logout exit %d: %s", code, stderr)
 	}
 	f.with(func() {
@@ -1240,6 +1235,14 @@ func TestTheLocalModeKeepsTheOwnerKeyAndIgnoresTheIssuerVariables(t *testing.T) 
 			t.Errorf("the local mode called the issuer: %v", f.calls)
 		}
 	})
+}
+
+// makeOwnerKey makes the local owner key in the store, as the first add does.
+func makeOwnerKey(t *testing.T, store Store) {
+	t.Helper()
+	if err := (&localMode{store: store, out: &output{stdout: io.Discard, stderr: io.Discard}}).ensureKey(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func openKnownDevicesForTest(t *testing.T) knownDevices {

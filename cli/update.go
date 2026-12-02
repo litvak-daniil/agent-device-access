@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,7 +29,7 @@ var releaseTagShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]
 
 func runUpdate(e *env, args []string) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	version := flags.String("version", "", "")
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
@@ -49,7 +48,7 @@ func runUpdate(e *env, args []string) error {
 
 func runRollback(e *env, args []string) error {
 	flags := flag.NewFlagSet("rollback", flag.ContinueOnError)
-	sender := flags.String("sender", os.Getenv("DEVICE_ACCESS_SENDER"), "")
+	sender := flags.String("sender", "", "")
 	wait := flags.Duration("wait", updateDefaultWait, "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 || *wait <= 0 {
@@ -240,7 +239,7 @@ func (u updater) waitForOutcome(on onDevice, want string) error {
 		}
 		if !time.Now().Before(deadline) {
 			u.showLog(on)
-			return fmt.Errorf("%s: no outcome of the upgrade within %v; the last: %s", u.device, u.wait, state)
+			return fmt.Errorf("%s: no outcome of the upgrade within %s; the last: %s", u.device, durationText(u.wait), state)
 		}
 	}
 }
