@@ -75,7 +75,8 @@ or with the public infrastructure.
    gateway is an `http://` or `https://` URL and every relay a `ws://` or `wss://` URL without commas or whitespace,
    that every kind is known, and, against the corrected time (Clock), `exp > now`. The signature catches an invite
    copied incompletely or edited; it does not prove who made it: that comes from the owner pasting the line from his
-   own machine. The CLI makes invites valid for 24 h.
+   own machine. The CLI makes an invite expire when its `add` stops waiting (`--wait`, 10 minutes by default, at most
+   24 h) plus 5 minutes for the device's clock, at most 24 h after `add` started (D2).
 6. **(v3)** The v2 revocation list blob, node proof and register proof are gone: revocations are the owner record
    on the board, and nothing registers anywhere.
 
@@ -276,7 +277,7 @@ two gateways and three relays, moves nothing. The corrected time is the local cl
 then the steady clock plus the applied offset. The node pings each gateway's root (`GET <gateway>/`) at start and at
 `join` for the first samples. Corrected time is used for the token and order windows, the device record's timestamp
 and the invite's expiry at join (when the gateways do not agree there, join says so and uses the local clock; `add`
-checks the expiry again on the owner's Mac). When the corrected time is more than 30 s from the local clock the node
+takes no enrollment record after its wait, which ends before the invite expires). When the corrected time is more than 30 s from the local clock the node
 logs `clock: local time minus the sources' Date headers is <d> (<k> of <n> sources agree); ...`, again at most once an
 hour, and once when it is back within 30 s. Under a firewall that passes only TCP 443, NTP is dropped (the probe's VM),
 and a board without a real-time clock starts with a stale time. The monotonic clock does not count a suspend: after a
@@ -420,9 +421,11 @@ The owner's (D1-D11), each with its reason:
 1. D1 The token lists devices by key: a node accepts only if its own key is listed (with its name). Reason: the pass is
    the agent's whole list of whom it may talk to, and a name alone could be claimed by another device.
 2. D2 Enrollment through a one-time invite key: the invite carries its private key, `join` publishes the device key
-   under it, `add` pins it while it waits, at most the invite's 24 hours. Reason: no key is copied by hand between
-   device and Mac; an expired invite is never accepted (`join` checks it against the corrected time, `add` stops
-   waiting before it expires on the Mac's clock).
+   under it, `add` pins it while it waits. The invite expires 5 minutes after the wait ends (`--wait`, more than 0 and
+   at most 24 h; the invite at most 24 h), and `add` takes no record it reads after its wait. Reason: no key is copied
+   by hand between device and Mac; an expired invite is never accepted (`join` checks it against the corrected time,
+   `add` against the Mac's), and a line run after `add` gave up installs nothing for long: the 5 minutes cover a
+   device whose gateways' time runs ahead of the Mac.
 3. D3 One secret per party; the transport keys are derived by HKDF with distinct info strings. Reason: one seed to keep,
    back up and revoke; the derived keys cannot be traced back to the seed.
 4. D4 Board records as Pkarr packets through two independent gateways, write to all, read from all, newest verified

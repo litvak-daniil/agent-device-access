@@ -55,8 +55,8 @@ users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh 
    binary, and `--sha256 <hex>` its sha256, say of your own build.
 4. The invite reaches `join -` on stdin, never in its arguments.
 5. When `add` stopped waiting before the device joined, run `add` again and the new line on the device: a device
-   that ran the old line joins again and keeps its node key. Every `add` makes a new invite; the old one expires in
-   24 hours, and no `add` reads it again.
+   that ran the old line joins again and keeps its node key. Every `add` makes a new invite, which expires 5 minutes
+   after that `add` stops waiting (`--wait`, 10 minutes by default, at most 24 hours); no `add` reads it again.
 6. An agent on the owner's computer runs `add` in the background, since it waits for the join, and hands the
    line to a person at the device, or runs it with `ssh -t raspberry "$line"` (`-t` lets sudo ask for the password;
    the line then stands in the device shell's arguments while it runs).
@@ -206,7 +206,7 @@ device-access: raspberry refused the order: token revoked
    minutes); `journal.jsonl` (who, which kind, the decision; no command) is never pruned.
 6. One order runs at a time on a device; a long `exec` (at most 600 s) holds the rest.
 7. The one line holds the one-time invite key and stays in the shell's history; once its `add` has ended, no `add`
-   reads the invite again. `join` and `add` print the owner key to compare.
+   reads the invite again, and 5 minutes later `join` refuses it. `join` and `add` print the owner key to compare.
 8. A device is Linux with systemd, macOS or Windows; Linux without systemd (OpenWrt, Alpine with OpenRC) is not.
 
 ## Status

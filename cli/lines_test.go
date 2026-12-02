@@ -187,7 +187,7 @@ func TestAddWithArchTakesOneBinaryOfTheRelease(t *testing.T) {
 		{[]string{"--os", "macos", "--arch", "armv7"}, `--arch "armv7" is not one of the release's for macos: arm64, amd64`},
 		{[]string{"--sha256", strings.Repeat("ab", 32)}, "--sha256 is the sha256 of one file: give it with --arch or --download-url"},
 		{[]string{"--arch", "amd64", "--download-url", "https://dl.example/d"}, "give --arch or --download-url, not both"},
-		{[]string{"--wait", "25h"}, "--wait 25 hours is longer than the invite's life, 1 day"},
+		{[]string{"--wait", "25h"}, "--wait 25 hours is longer than an invite may live, 1 day"},
 	} {
 		code, stdout, stderr := runMain(append([]string{"add", "jetson-2"}, c.args...)...)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, c.says) {
