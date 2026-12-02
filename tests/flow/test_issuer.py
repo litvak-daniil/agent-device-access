@@ -642,9 +642,8 @@ def refresh_expired_session(t: Transcript, scrub: Scrubber, setup: IssuerSetup) 
     write_store_item(config_dir, SESSION_ACCOUNT, b64(expired.encode()))
     t.note(f"I8: the stored session's expires_at set to {expired_at}, {EXPIRED_AGO_S} s ago")
     with ProjectRelay(t, scrub, setup) as relay:
-        listed = t.device_access(
-            "member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env={"DEVICE_ACCESS_ISSUER": relay.url}
-        )
+        through_relay = {"DEVICE_ACCESS_ISSUER": f"{relay.url}#{setup.publishable_key}"}
+        listed = t.device_access("member", "list", timeout_s=ISSUER_CALL_TIMEOUT_S, env=through_relay)
     refreshes = [call for call in relay.calls if call.path == REFRESH_PATH]
     session = stored_session(t, scrub) if listed.returncode == 0 else "-"
     after = json.loads(unb64(store_item(config_dir, SESSION_ACCOUNT)))
