@@ -1,4 +1,4 @@
-"""The flow test's transcript of every CLI call and device command; signed blobs, bundles and short codes are masked."""
+"""The flow test's transcript of every CLI call and device command; signed blobs and bundles are masked."""
 
 import json
 import re
@@ -19,7 +19,6 @@ TRANSCRIPTS = PROJECT_ROOT / "tests" / "flow" / "transcripts"
 SIGNED_BLOB = re.compile(r"[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{40,}")
 # A bundle (`device-access pass`) is b64 of JSON that starts with {"v":3,"typ":"bundle": a secret like an API key.
 BUNDLE = re.compile(r"eyJ2IjozLCJ0eXAiOiJidW5kbGUi[A-Za-z0-9_-]+")
-SHORT_CODE = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\b")
 # A Supabase project's host (`<ref>.supabase.co`, the ref is 20 lowercase letters) names the owner's project.
 SUPABASE_HOST = re.compile(r"\b[a-z]{20}\.supabase\.(?:co|in)\b")
 TEMP_DIRS = sorted({tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve())}, key=len, reverse=True)
@@ -32,7 +31,6 @@ def mask(text: str) -> str:
         text = text.replace(temp_dir, "<tmp>")
     text = text.replace(str(Path.home()), "~")
     text = SUPABASE_HOST.sub("<project>.supabase.co", text)
-    text = SHORT_CODE.sub("<short code>", text)
     return BUNDLE.sub("<bundle>", SIGNED_BLOB.sub("<signed blob>", text))
 
 

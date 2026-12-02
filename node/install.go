@@ -19,7 +19,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/keys"
 	"github.com/litvak-daniil/agent-device-access/pkarr"
 	"github.com/litvak-daniil/agent-device-access/records"
-	"github.com/litvak-daniil/agent-device-access/shortcode"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -69,17 +68,18 @@ func envText(invite wire.Invite) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// Join installs or re-installs the node; the enrollment record goes first, so nothing installs without the gateways.
-func Join(inviteArg string, codeGateways []string) error {
+// Join installs or re-installs the node with the invite on stdin; the enrollment record goes first, so nothing installs
+// without the gateways.
+func Join(stdin io.Reader) error {
 	if err := requireAdmin(); err != nil {
 		return err
 	}
-	text, err := inviteText(inviteArg, os.Stdin)
+	text, err := inviteText(stdin)
 	if err != nil {
 		return err
 	}
 	ctx := context.Background()
-	invite, clk, board, err := readInvite(ctx, text, codeGateways)
+	invite, clk, board, err := readInvite(ctx, text)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func Join(inviteArg string, codeGateways []string) error {
 		return err
 	}
 	fmt.Printf("device-access %s joined as %s for the owner key %s; node key %s; service %s enabled and running\n", Version, invite.Name, invite.OwnerKey, nodeKey, serviceName)
-	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, enrolls this device itself; if add stopped waiting, the owner runs: device-access enroll %s\n",
+	fmt.Printf("enrollment record published: %s; the owner's add, while it waits, pins this device; if it stopped waiting, the owner runs device-access add %s again and this device runs the new line\n",
 		enrolled, invite.Name)
 	if !health.LinkUp {
 		fmt.Printf("no relay holds the node's subscription yet; the node keeps trying: %s\n", logFollow)
@@ -150,24 +150,16 @@ func enrollAndConfigure(ctx context.Context, paths installPaths, invite wire.Inv
 }
 
 // The expiry is checked against the gateways' Date headers, not the local clock.
-func readInvite(ctx context.Context, text string, codeGateways []string) (wire.Invite, *clock.Clock, *pkarr.Client, error) {
-	clk := clock.New()
-	blob := text
-	if shortcode.IsCode(text) {
-		lookup := &pkarr.Client{Gateways: codeGateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
-		var err error
-		if blob, err = inviteUnderCode(ctx, text, lookup); err != nil {
-			return wire.Invite{}, nil, nil, err
-		}
-	}
-	invite, err := wire.OpenInvite(blob)
+func readInvite(ctx context.Context, text string) (wire.Invite, *clock.Clock, *pkarr.Client, error) {
+	invite, err := wire.OpenInvite(text)
 	if err != nil {
 		return invite, nil, nil, err
 	}
+	clk := clock.New()
 	board := &pkarr.Client{Gateways: invite.Gateways, HTTP: pkarr.HTTPClient(), Observe: clk.Observe}
 	board.Ping(ctx)
 	if !clk.Settled() {
-		fmt.Println("the gateways' Date headers do not agree, or a gateway did not answer: the invite's expiry is checked against the local clock (enroll checks it again on the owner's Mac)")
+		fmt.Println("the gateways' Date headers do not agree, or a gateway did not answer: the invite's expiry is checked against the local clock (the owner's add stops waiting before it expires)")
 	}
 	if err := checkInviteExpiry(invite, clk.Now()); err != nil {
 		return invite, nil, nil, err
@@ -175,44 +167,10 @@ func readInvite(ctx context.Context, text string, codeGateways []string) (wire.I
 	return invite, clk, board, nil
 }
 
-func inviteUnderCode(ctx context.Context, text string, gateways *pkarr.Client) (string, error) {
-	code, err := shortcode.Parse(text)
-	if err != nil {
-		return "", err
-	}
-	pub := code.RecordKey().Public().(ed25519.PublicKey)
-	packet, results := gateways.GetNewest(ctx, pub)
-	if packet == nil {
-		for _, result := range results {
-			if result.Err == nil && result.Status < 500 {
-				return "", fmt.Errorf("no gateway serves a record under the code %s (%s): check the code against the one add printed; a code works until the device joined or its invite expired (24 h after add), and its record may leave the board 2 hours after add stopped waiting",
-					code, pkarr.ResultsText(results))
-			}
-		}
-		return "", fmt.Errorf("no gateway answered (%s); check the network (the device needs outbound TCP 443) and run the line again", pkarr.ResultsText(results))
-	}
-	sealed, err := records.ParseShortInvite(pub, *packet)
-	if err != nil {
-		return "", fmt.Errorf("the record under the code %s is not a short-invite record of contract v3: %w", code, err)
-	}
-	if sealed == nil {
-		return "", fmt.Errorf("the code %s is used up: its record is empty (add empties it once the device joined, or when it makes a new code for the device); ask the owner for a new one (device-access add)", code)
-	}
-	blob, err := code.Open(sealed)
-	if err != nil {
-		return "", fmt.Errorf("the record under the code %s: %w", code, err)
-	}
-	fmt.Printf("read the invite under the code %s (%s)\n", code, pkarr.ResultsText(results))
-	return blob, nil
-}
-
 const maxInviteBytes = 64 << 10
 
-// Read from stdin, so that the invite key never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's log.
-func inviteText(arg string, stdin io.Reader) (string, error) {
-	if arg != "-" {
-		return trimPasted(arg), nil
-	}
+// The invite comes on stdin, so that its key never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's log.
+func inviteText(stdin io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxInviteBytes))
 	if err != nil {
 		return "", fmt.Errorf("read the invite from stdin: %w", err)

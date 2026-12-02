@@ -189,7 +189,7 @@ def add_by_one_line(t: Transcript, binary: Download) -> None:
     adding = subprocess.Popen([str(t.cli), *args], env=t.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         assert adding.stdout is not None
-        one_line, *short_lines = [adding.stdout.readline().strip() for _ in range(3)]
+        one_line = adding.stdout.readline().strip()
         assert one_line.startswith("f=$(mktemp) && curl "), f"add printed no one line: {one_line!r}"
         joined = t.device(f"cd ~ && {one_line}", timeout_s=300)
         if joined.returncode != 0:
@@ -198,7 +198,7 @@ def add_by_one_line(t: Transcript, binary: Download) -> None:
     finally:
         if adding.poll() is None:
             adding.kill()
-    t.note(f"add exited {adding.returncode}: {said.strip()} {rest.strip()}; the short lines start {short_lines}")
+    t.note(f"add exited {adding.returncode}: {said.strip()} {rest.strip()}")
     ready = adding.returncode == 0 and f"{DEVICE} is ready" in said
     assert joined.returncode == 0 and ready, f"the one line exited {joined.returncode}, add {adding.returncode}"
 

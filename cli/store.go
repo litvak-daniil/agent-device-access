@@ -28,8 +28,7 @@ const (
 	requestAgentsAccount = "request-agents"
 )
 
-func senderAccount(name string) string   { return "sender:" + name }   // `<seed>:<pass>`
-func inviteAccount(device string) string { return "invite:" + device } // `<invite public key>:<exp>`
+func senderAccount(name string) string { return "sender:" + name } // `<seed>:<pass>`
 
 // renewalAccount: b64 of JSON {"jti","sender_key","devices","kinds","days","agent","granted","failed_at","failure",
 // "off"}, next to sender:<name> when `request` got that pass from the issuer: the request to send again and how its
@@ -43,9 +42,6 @@ func requestKeyAccount(agent string) string {
 	}
 	return "request-key:" + agent
 }
-
-// shortCodeAccount: `<code in canonical form>:<timestamp of its record>`, until the device joined.
-func shortCodeAccount(device string) string { return "short-code:" + device }
 
 // Store keeps the owner's and the users' secrets.
 type Store interface {

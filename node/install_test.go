@@ -178,14 +178,11 @@ func testInvite() wire.Invite {
 func TestJoinReadsTheInviteAsAShellPipesIt(t *testing.T) {
 	const blob = "eyJ2IjozfQ.c2ln"
 	for _, piped := range []string{blob, blob + "\n", blob + "\r\n", "\uFEFF" + blob + "\r\n", " \uFEFF" + blob + " \r\n\r\n", "\t" + blob + "\uFEFF\n"} {
-		if got, err := inviteText("-", strings.NewReader(piped)); err != nil || got != blob {
+		if got, err := inviteText(strings.NewReader(piped)); err != nil || got != blob {
 			t.Errorf("stdin %q: %q %v", piped, got, err)
 		}
 	}
-	if got, err := inviteText("\uFEFFK7QM-3XRA-9TPW\r\n", strings.NewReader("")); err != nil || got != "K7QM-3XRA-9TPW" {
-		t.Errorf("the argument: %q %v", got, err)
-	}
-	if got, _ := inviteText("-", strings.NewReader("a\uFEFFb")); got != "a\uFEFFb" {
+	if got, _ := inviteText(strings.NewReader("a\uFEFFb")); got != "a\uFEFFb" {
 		t.Errorf("a mark inside the invite went: %q", got)
 	}
 }

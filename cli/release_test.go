@@ -65,7 +65,7 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	url := serveRelease(t, githubRelease(testReleaseSHA+"  device-access-linux-arm64\n")) + "/download/" + ReleaseTag + "/device-access-linux-arm64"
 	code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
 	t.Logf("add printed on stdout:\n%s\nand on stderr:\n%s", strings.Join(lines, "\n"), stderr)
-	if code != 0 || len(lines) != 3 || !strings.Contains(stderr, "jetson-1 is ready") {
+	if code != 0 || len(lines) != 1 || !strings.Contains(stderr, "jetson-1 is ready") {
 		t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 	}
 	head := fmt.Sprintf(`f=$(mktemp) && curl -fsSLo "$f" '%s' && echo "%s  $f" | sha256sum -c - && chmod +x "$f" && printf '%%s\n' '`, url, testReleaseSHA)
@@ -75,17 +75,12 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	if !headFound || !tailFound || wire.Peek(blob, &invite) != nil || invite.Name != "jetson-1" {
 		t.Fatalf("the first line is not the one line with the release's sha256 and the invite: %q", lines[0])
 	}
-	if lines[1] != "curl -fLo d "+url || !strings.HasPrefix(lines[2], "chmod +x d && printf %s ") {
-		t.Fatalf("the two short lines do not follow it: %q", lines[1:])
-	}
-	paste := strings.Index(stderr, "on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):")
-	byHand := strings.Index(stderr, "no copy-paste there? type these two lines instead (they do not check the download):")
-	if paste < 0 || byHand < paste || strings.Contains(stderr, "no one line to paste") {
+	if !strings.Contains(stderr, "on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):") {
 		t.Fatalf("add said %q", stderr)
 	}
 }
 
-func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.T) {
+func TestAddWithoutTheReleasesSha256StopsAndSaysWhy(t *testing.T) {
 	var reached atomic.Int32
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached.Add(1)
@@ -116,13 +111,10 @@ func TestAddWithoutTheReleasesSha256PrintsTheTwoShortLinesAndSaysWhy(t *testing.
 			url := serveRelease(t, c.release) + "/download/" + ReleaseTag + "/device-access-linux-arm64"
 			code, lines, stderr := addAndJoin(t, "--download-url", url, "--wait", "1m")
 			t.Logf("add said first: %s", strings.SplitN(stderr, "\n", 2)[0])
-			if code != 0 || !strings.Contains(stderr, "jetson-1 is ready") {
-				t.Fatalf("add exit %d: %s", code, stderr)
+			if code != 1 || len(lines) != 1 || lines[0] != "" {
+				t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 			}
-			if len(lines) != 2 || lines[0] != "curl -fLo d "+url || !strings.HasPrefix(lines[1], "chmod +x d && printf %s ") {
-				t.Fatalf("add printed %q", lines)
-			}
-			if !strings.Contains(stderr, "no one line to paste: ") || !strings.Contains(stderr, c.says) || !strings.Contains(stderr, "on jetson-1, type these two lines") {
+			if !strings.Contains(stderr, "add prints no line without the download's sha256: ") || !strings.Contains(stderr, c.says) || strings.Contains(stderr, "waiting") {
 				t.Fatalf("add said %q", stderr)
 			}
 		})
@@ -164,12 +156,12 @@ func TestAddFetchesNoChecksumGivenSha256OrAnHTTPDownload(t *testing.T) {
 	defer plain.Close()
 	given := strings.Repeat("ab", 32)
 	code, lines, stderr := addAndJoin(t, "--download-url", host+"/device-access-linux-arm64", "--sha256", given, "--wait", "1m")
-	if code != 0 || len(lines) != 3 || !strings.Contains(lines[0], `echo "`+given+`  $f"`) || strings.Contains(stderr, "no one line to paste") {
+	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], `echo "`+given+`  $f"`) {
 		t.Fatalf("add --sha256 exit %d: %q %s", code, lines, stderr)
 	}
 	code, lines, stderr = addAndJoin(t, "--download-url", plain.URL+"/device-access-linux-arm64", "--wait", "1m")
-	if code != 0 || len(lines) != 2 || !strings.HasPrefix(lines[0], "curl -fLo d http://") ||
-		!strings.Contains(stderr, "no one line to paste: the download URL is not https, and add reads a sha256 over https only") {
+	if code != 1 || lines[0] != "" ||
+		!strings.Contains(stderr, "add prints no line without the download's sha256: the download URL is not https, and add reads a sha256 over https only; give --sha256") {
 		t.Fatalf("add of an http download exit %d: %q %s", code, lines, stderr)
 	}
 	if n := reached.Load(); n != 0 {

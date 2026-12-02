@@ -2,6 +2,14 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased
+
+1. One way to join: `add` prints only the one line, which checks the download's sha256, and stops saying why when it
+   has none (an `http` `--download-url` without `--sha256`, or no `.sha256` beside the download). The short code, its
+   two typed lines, `join <code|invite>` and `join --gateways` are gone: `join -` reads the invite from stdin.
+2. `enroll` is gone: when `add` stopped waiting, run `add` again and its new line on the device, which keeps its node
+   key. `add --relays` is gone (`DEVICE_ACCESS_RELAYS` sets the relays), and `add --wait` is at most 1 day.
+
 ## 0.11.0 (2026-12-02)
 
 1. `init` is gone: the first `add` makes the owner key. `DEVICE_ACCESS_SENDER` (use `--sender`) and

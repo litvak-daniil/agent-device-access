@@ -59,23 +59,6 @@ func powershellLine(downloads []download, blob string) string {
 		blob + `' | & $f join -; $code=$LASTEXITCODE; Remove-Item $f; if($code){throw "device-access: join exited $code"} }`
 }
 
-// The code goes to join on stdin, not in its arguments, which every local user can read. On Windows: curl.exe, since
-// curl is Invoke-WebRequest there, and the gateways in quotes, since PowerShell passes a,b as two arguments.
-func shortLines(osName, url, code, gateways string) [2]string {
-	if osName == "windows" {
-		join := `'` + code + `' | .\d.exe join`
-		if gateways != "" {
-			join += " --gateways '" + gateways + "'"
-		}
-		return [2]string{"cd $env:TEMP; curl.exe -fLo d.exe " + url, join}
-	}
-	join := "chmod +x d && printf %s " + code + " | sudo ./d join"
-	if gateways != "" {
-		join += " --gateways " + gateways
-	}
-	return [2]string{"curl -fLo d " + url, join}
-}
-
 func pasteWhere(osName string) string {
 	switch osName {
 	case "windows":
@@ -85,25 +68,4 @@ func pasteWhere(osName string) string {
 	default:
 		return "in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum)"
 	}
-}
-
-// shortWhere says where the two short lines run and what they need; beside the one line they run where it would, and
-// they do not check the download as it does.
-func shortWhere(osName string, besideOneLine bool, which string) string {
-	where, notes := "", []string{}
-	switch {
-	case besideOneLine:
-		notes = append(notes, "they do not check the download")
-	case osName == "windows":
-		where = " in PowerShell run as Administrator"
-	default:
-		notes = append(notes, "they need curl and sudo")
-	}
-	if which != "" {
-		notes = append(notes, which)
-	}
-	if len(notes) == 0 {
-		return where
-	}
-	return where + " (" + strings.Join(notes, "; ") + ")"
 }

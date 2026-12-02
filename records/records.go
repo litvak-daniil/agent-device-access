@@ -1,4 +1,4 @@
-// Package records builds and reads the four board records: device, owner, enrollment and short invite.
+// Package records builds and reads the three board records: device, owner and enrollment.
 package records
 
 import (
@@ -143,36 +143,6 @@ func ParseEnrollment(key ed25519.PublicKey, packet pkarr.Packet) (Enrollment, er
 		return Enrollment{}, errors.New("the enrollment record's device is not b64 of 32 bytes")
 	}
 	return record, nil
-}
-
-const sealedPerEntry = 255 - len("invite=")
-
-// ShortInviteEntries with nothing sealed is the used-up record `add` publishes once the device joined.
-func ShortInviteEntries(sealed []byte) []string {
-	entries := []string{"v=" + Version}
-	text := wire.B64(sealed)
-	for len(text) > 0 {
-		piece := text[:min(sealedPerEntry, len(text))]
-		entries = append(entries, "invite="+piece)
-		text = text[len(piece):]
-	}
-	return entries
-}
-
-// ParseShortInvite gives the sealed invite back, or nil for the used-up record.
-func ParseShortInvite(key ed25519.PublicKey, packet pkarr.Packet) ([]byte, error) {
-	fields, err := versioned(key, packet)
-	if err != nil {
-		return nil, err
-	}
-	if len(fields["invite"]) == 0 {
-		return nil, nil
-	}
-	sealed, err := wire.Unb64(strings.Join(fields["invite"], ""))
-	if err != nil {
-		return nil, errors.New("the short-invite record's invite entries are not b64")
-	}
-	return sealed, nil
 }
 
 func versioned(key ed25519.PublicKey, packet pkarr.Packet) (map[string][]string, error) {

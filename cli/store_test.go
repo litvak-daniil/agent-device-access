@@ -23,29 +23,23 @@ func TestTheStoreReadsWhatThePythonCLIOf16b7710Wrote(t *testing.T) {
 	store := fileStore{dir: t.TempDir()}
 	_, ownerKey, _ := ed25519.GenerateKey(rand.Reader)
 	senderPub, sender, _ := ed25519.GenerateKey(rand.Reader)
-	invitePub, _, _ := ed25519.GenerateKey(rand.Reader)
 	nodePub, _, _ := ed25519.GenerateKey(rand.Reader)
 	jti := strings.Repeat("c", 32)
 	pass := pythonBlob(ownerKey, fmt.Sprintf(`{"v": 3, "typ": "token", "sub": "claude", "sender_key": "%s", "hosts": [{"name": "jetson-1", "key": "%s"}], "kinds": ["info", "exec"], "exp": %d.25, "jti": "%s"}`,
 		wire.B64(senderPub), wire.B64(nodePub), time.Now().Add(time.Hour).Unix(), jti))
 	items := map[string]string{
-		ownerKeyAccount:           wire.B64(ownerKey.Seed()),
-		senderAccount("claude"):   wire.B64(sender.Seed()) + ":" + pass,
-		inviteAccount("jetson-1"): fmt.Sprintf("%s:%d", wire.B64(invitePub), time.Now().Add(time.Hour).Unix()),
-		revocationsAccount:        "eyJyZXZfc2VxIjoyLCJ0aW1lc3RhbXBfdXMiOjE3OTUxODc4MTE1MDAyNDYsInJldm9rZWQiOnsiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiOjE3OTUyNjgwMDAuMjV9fQ",
-		passesAccount:             "eyJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiI6MTc5NTI2ODAwMC41fQ",
+		ownerKeyAccount:         wire.B64(ownerKey.Seed()),
+		senderAccount("claude"): wire.B64(sender.Seed()) + ":" + pass,
+		revocationsAccount:      "eyJyZXZfc2VxIjoyLCJ0aW1lc3RhbXBfdXMiOjE3OTUxODc4MTE1MDAyNDYsInJldm9rZWQiOnsiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEiOjE3OTUyNjgwMDAuMjV9fQ",
+		passesAccount:           "eyJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYiI6MTc5NTI2ODAwMC41fQ",
 	}
 	for account, value := range items {
 		if err := store.Write(account, value); err != nil {
 			t.Fatal(err)
 		}
 	}
-	o := &owner{store: store}
 	if key, err := (&localMode{store: store}).key(); err != nil || !key.Equal(ownerKey) {
 		t.Fatalf("owner-key: %v", err)
-	}
-	if key, err := o.openInvite("jetson-1"); err != nil || !key.Equal(invitePub) {
-		t.Fatalf("invite: %v", err)
 	}
 	id, err := loadIdentity(store, "claude")
 	if err != nil || id.token.Jti != jti || len(id.token.Hosts) != 1 || id.token.Hosts[0].Key != wire.B64(nodePub) || !id.key.Equal(sender) {
