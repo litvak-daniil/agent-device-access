@@ -4,7 +4,12 @@ The version of the project; the wire contract has its own number (`CONTRACT.md`,
 
 ## Unreleased
 
-1. The node drops an order its pass's sender key did not sign before it takes a place in the queue, and gives orders
+1. `update <device> --rollback` replaces `rollback <device>`; `--rollback` takes no `--version`, `--download-url` or
+   `--sha256`.
+2. `logout` finds this machine's passes and keys through `issuer-passes`, `request-agents` and the new `issuer-names`
+   (every name a pass from the issuer was kept under), so an expired agent pass goes after `use` too; it no longer
+   reads stores of CLIs before v0.10.0.
+3. The node drops an order its pass's sender key did not sign before it takes a place in the queue, and gives orders
    under a revoked or expired pass, or issued outside the order window, at most half of it, as those under another
    device's pass.
 

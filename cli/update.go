@@ -13,7 +13,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/node"
 )
 
-// update and rollback use only the orders info and exec, which every node answers, an old one too.
+// update and update --rollback use only the orders info and exec, which every node answers, an old one too.
 
 const (
 	updateDefaultWait = 5 * time.Minute
@@ -27,35 +27,31 @@ const (
 // releaseTagShape goes into a URL inside single quotes, so it holds nothing a shell reads there.
 var releaseTagShape = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
+// update --rollback starts the device's upgrade --rollback instead of a new install: it takes no target.
 func runUpdate(e *env, args []string) error {
 	flags := flag.NewFlagSet("update", flag.ContinueOnError)
 	sender := flags.String("sender", "", "")
 	version := flags.String("version", "", "")
 	url := flags.String("download-url", "", "")
 	sum := flags.String("sha256", "", "")
+	rollback := flags.Bool("rollback", false, "")
 	wait := flags.Duration("wait", updateDefaultWait, "")
 	device, rest, err := positional(args, flags)
 	if err != nil || len(rest) > 0 || *wait <= 0 {
 		return errUsage
+	}
+	u := updater{device: device, orders: channelOrders{e: e, sender: *sender, device: device}, wait: *wait, every: updatePollEvery, out: e.out}
+	if *rollback {
+		if *version != "" || *url != "" || *sum != "" {
+			return errors.New("--rollback returns to the install before the last upgrade: give it no --version, --download-url or --sha256")
+		}
+		return u.rollback()
 	}
 	target, err := newUpdateTarget(*version, *url, *sum)
 	if err != nil {
 		return err
 	}
-	u := updater{device: device, orders: channelOrders{e: e, sender: *sender, device: device}, wait: *wait, every: updatePollEvery, out: e.out}
 	return u.update(target)
-}
-
-func runRollback(e *env, args []string) error {
-	flags := flag.NewFlagSet("rollback", flag.ContinueOnError)
-	sender := flags.String("sender", "", "")
-	wait := flags.Duration("wait", updateDefaultWait, "")
-	device, rest, err := positional(args, flags)
-	if err != nil || len(rest) > 0 || *wait <= 0 {
-		return errUsage
-	}
-	u := updater{device: device, orders: channelOrders{e: e, sender: *sender, device: device}, wait: *wait, every: updatePollEvery, out: e.out}
-	return u.rollback()
 }
 
 type updateTarget struct {

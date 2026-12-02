@@ -88,22 +88,6 @@ func TestLogoutDeletesThisMachinesPassesAndKeysWithoutAskingTheIssuer(t *testing
 	}
 }
 
-func TestLogoutDeletesTheKeyOfAnAgentAnOlderCLIDidNotList(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.devices["jetson-1"] = randomKey() })
-	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
-	if err := store.Delete(requestAgentsAccount); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted from "+store.dir+": the passes of anna_claude; request-key:claude; the issuer session\n") {
-		t.Fatalf("logout exit %d: %s", code, stderr)
-	}
-	if files := storeFiles(t, store); len(files) != 0 {
-		t.Fatalf("the store holds %v", files)
-	}
-}
-
 func TestLogoutFindsAnAgentWhosePassesAllExpired(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
@@ -159,46 +143,6 @@ func TestLogoutWithoutPassesDeletesTheKeyAndTheSession(t *testing.T) {
 	}
 }
 
-func TestLogoutFindsAPassKeptBeforeIssuerPassesExisted(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	f.with(func() { f.devices["jetson-1"] = randomKey() })
-	id := requestGranted(t, f, store, 0, "jetson-1")
-	if err := store.Delete(issuerPassesAccount); err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := runMain("logout")
-	note := store.dir + " holds no issuer-passes, so a device-access that did not list its passes kept it: logout knows the passes of anna only"
-	if code != 0 || !strings.Contains(stderr, stayValidLine(id.token.Exp, id.token.Jti)) || !strings.Contains(stderr, note) {
-		t.Fatalf("logout exit %d: %s", code, stderr)
-	}
-	if files := storeFiles(t, store); len(files) != 0 {
-		t.Fatalf("the store holds %v", files)
-	}
-}
-
-func TestARenewalListsThePassItReplaces(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	newFakeDevice(t, f, "jetson-1")
-	old := requestGranted(t, f, store, 13*time.Hour, "jetson-1")
-	if err := store.Delete(issuerPassesAccount); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, stderr := runMain("info", "jetson-1"); code != 0 || !strings.Contains(stderr, renewedLine("anna")) {
-		t.Fatalf("info exit %d: %s", code, stderr)
-	}
-	renewed, err := loadIdentity(store, "anna")
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := runMain("logout")
-	if code != 0 || strings.Contains(stderr, "holds no issuer-passes") ||
-		!strings.Contains(stderr, stayValidLine(max(old.token.Exp, renewed.token.Exp), old.token.Jti, renewed.token.Jti)) {
-		t.Fatalf("logout exit %d: %s", code, stderr)
-	}
-}
-
 // deleteRefused fails one Delete, as a locked Keychain does.
 type deleteRefused struct {
 	fileStore
@@ -237,16 +181,12 @@ func TestALogoutWhoseDeleteFailsKeepsTheListForTheNextLogout(t *testing.T) {
 	}
 }
 
-// The agent's key, unlisted by an older CLI, is found through its renewal item; a logout that fails after deleting
-// that item must leave the merged list behind.
+// A logout that fails after deleting the agent's pass and renewal item must leave request-agents for the next one.
 func TestALogoutThatFailsMidwayLeavesEveryKeyForTheNextOne(t *testing.T) {
 	f, store := newIssuerTest(t)
 	f.loggedIn(t, store)
 	f.with(func() { f.devices["jetson-1"] = randomKey() })
 	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
-	if err := store.Delete(requestAgentsAccount); err != nil {
-		t.Fatal(err)
-	}
 	iss, err := openIssuer(store)
 	if err != nil {
 		t.Fatal(err)
@@ -260,5 +200,25 @@ func TestALogoutThatFailsMidwayLeavesEveryKeyForTheNextOne(t *testing.T) {
 	}
 	if files := storeFiles(t, store); len(files) != 0 {
 		t.Fatalf("the store holds %v after the second logout", files)
+	}
+}
+
+// A user whose default user is another's bundle (use) and whose agent's passes all expired: logout finds the agent's
+// pass by issuer-names, as neither issuer-passes nor default-sender names the user.
+func TestLogoutFindsAnExpiredAgentPassAfterUse(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	f.with(func() { f.devices["jetson-1"] = randomKey() })
+	requestGranted(t, f, store, 0, "jetson-1", "--agent", "claude")
+	keepOwnersBundle(t)
+	// As after the passes of anna_claude expired.
+	if err := writeJSON(store, issuerPassesAccount, map[string]issuedPass{}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted from "+store.dir+": the passes of anna_claude; ") {
+		t.Fatalf("logout exit %d: %s", code, stderr)
+	}
+	if files, want := storeFiles(t, store), []string{"default-sender", "sender_bob"}; !slices.Equal(files, want) {
+		t.Fatalf("the store holds %v, want %v", files, want)
 	}
 }

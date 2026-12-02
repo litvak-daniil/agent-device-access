@@ -35,8 +35,7 @@ user (a person or an agent):
   status [--sender NAME]
   info <device> [--sender NAME]
   exec <device> [--timeout-s 60] [--sender NAME] -- <command>
-  update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX] [--wait 5m] [--sender NAME]
-  rollback <device> [--wait 5m] [--sender NAME]
+  update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m] [--sender NAME]
   login [<sign-in link>] [--provider google|github]
   login [<sign-in link>] --password [--email E]
   mfa enroll                            add a second factor (TOTP)
@@ -80,7 +79,6 @@ var commands = map[string]command{
 	"logout":    {"user", runLogout},
 	"request":   {"user", runRequest},
 	"update":    {"user", runUpdate},
-	"rollback":  {"user", runRollback},
 	"join":      {"device", runJoin},
 	"check":     {"device", runCheck},
 	"run":       {"device", runNode},
