@@ -244,6 +244,6 @@ Pre-1.0, version 0.10.0 ([`CHANGELOG.md`](../CHANGELOG.md)), wire contract v3, n
 1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
 2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only
    firewall, the Quick start, U1-U6, the issuer I1-I9 on a local Supabase.
-3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.9.0, `rollback`, `update`; commands through the issuer.
+3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.10.0, `rollback`, `update`; commands through the issuer.
 4. Not run: linux/amd64, armv7, armv6 on a real device; a Mac or Windows PC as a device outside CI; a captive portal
    or proxy.
