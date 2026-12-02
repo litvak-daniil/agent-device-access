@@ -151,6 +151,34 @@ func TestOnlyTheAnswersOfTheWindowAreKeptAndTheFileIsCompacted(t *testing.T) {
 	}
 }
 
+func TestARefusalOfAnOrderDatedAheadIsKeptUntilItOrItsPassComes(t *testing.T) {
+	r := newRig(t)
+	clk, pass := movableClock()
+	r.node.clock = clk
+	token := r.token(map[string]any{"exp": testNow + 3600})
+	soon := orderMessage(token, r.order("soon", map[string]any{"issued_at": testNow + 2000}))
+	farAhead := orderMessage(token, r.order("far ahead", map[string]any{"issued_at": 1e12}))
+	for _, message := range []wire.OrderMessage{soon, farAhead} {
+		if answer := r.handle(message); answer.Reason != "order from the future" {
+			t.Fatalf("answer %+v", answer)
+		}
+	}
+	pass(2000 * time.Second) // the first one's issued_at comes: its refusal still holds
+	if err := r.node.pruneAnswers(); err != nil || len(r.heldAnswers()) != 2 {
+		t.Fatalf("%d answers held when the first order's issued_at came (%v)", len(r.heldAnswers()), err)
+	}
+	if answer := r.handle(soon); answer.Reason != "order from the future" || r.runsNow() != 0 {
+		t.Fatalf("a copy got %+v, runs %d", answer, r.runsNow())
+	}
+	pass(1600*time.Second + repeatAnswerFor + time.Second) // the pass expired more than repeatAnswerFor ago
+	if err := r.node.pruneAnswers(); err != nil || len(r.heldAnswers()) != 0 {
+		t.Fatalf("%d answers held after the pass expired; a refusal of an order dated year 33658 would stay for ever (%v)", len(r.heldAnswers()), err)
+	}
+	if answer := r.handle(farAhead); answer.Decision != "refused" || r.runsNow() != 0 {
+		t.Fatalf("a copy after the pass expired got %+v, runs %d", answer, r.runsNow())
+	}
+}
+
 func TestAnAnswerIsKeptItsWindowOfSteadyTimeWhateverTheSources(t *testing.T) {
 	r := newRig(t)
 	var monotonic atomic.Int64

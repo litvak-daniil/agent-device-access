@@ -133,14 +133,16 @@ func (s *Store) cutTornLine(file *os.File, name string, complete int64, torn int
 	return nil
 }
 
-// IssuedAt is the order's issued_at, which says when Node.pruneAnswers drops the line. A line written by v0.10.0 has
-// none; v0.10.0 reads a line that has one, since encoding/json skips a field it does not know.
+// IssuedAt is the order's issued_at and PassExp its pass's exp, which say when Node.pruneAnswers drops the line. A
+// line written by v0.10.0 has neither; v0.10.0 reads a line that has them, since encoding/json skips a field it does
+// not know.
 type answerRecord struct {
 	OrderID   string   `json:"order_id"`
 	Answer    string   `json:"answer"`
 	Reply     string   `json:"reply_x25519"`
 	OrderHash string   `json:"order_sha256"`
 	IssuedAt  *float64 `json:"issued_at"`
+	PassExp   *float64 `json:"pass_exp"`
 }
 
 func (s *Store) loadAnswers(keptSince time.Duration) (map[string]storedAnswer, error) {
@@ -150,7 +152,7 @@ func (s *Store) loadAnswers(keptSince time.Duration) (map[string]storedAnswer, e
 		if err := json.Unmarshal(line, &record); err != nil {
 			return err
 		}
-		answers[record.OrderID] = storedAnswer{answer: record.Answer, reply: record.Reply, orderHash: record.OrderHash, issuedAt: record.IssuedAt, keptSince: keptSince}
+		answers[record.OrderID] = storedAnswer{answer: record.Answer, reply: record.Reply, orderHash: record.OrderHash, issuedAt: record.IssuedAt, passExp: record.PassExp, keptSince: keptSince}
 		return nil
 	})
 	return answers, err
@@ -161,7 +163,7 @@ func (s *Store) rewriteAnswers(answers map[string]storedAnswer) error {
 	var text bytes.Buffer
 	for _, id := range slices.Sorted(maps.Keys(answers)) {
 		stored := answers[id]
-		raw, err := json.Marshal(answerRecord{OrderID: id, Answer: stored.answer, Reply: stored.reply, OrderHash: stored.orderHash, IssuedAt: stored.issuedAt})
+		raw, err := json.Marshal(answerRecord{OrderID: id, Answer: stored.answer, Reply: stored.reply, OrderHash: stored.orderHash, IssuedAt: stored.issuedAt, PassExp: stored.passExp})
 		if err != nil {
 			return err
 		}

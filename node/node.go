@@ -56,6 +56,7 @@ type storedAnswer struct {
 	reply     string
 	orderHash string
 	issuedAt  *float64      // the order's issued_at; nil for an answer of v0.10.0
+	passExp   *float64      // its pass's exp; nil for an answer of v0.10.0, or of a cut order whose pass does not open
 	keptSince time.Duration // Clock.Monotonic when it was written or loaded
 }
 
@@ -154,7 +155,11 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 		return handledOrder{answer: previous.answer, orderID: peeked.ID, send: true, reply: previous.reply, repeat: true, issuedAt: peeked.IssuedAt}, nil
 	}
 
-	sender, order, verified, reason := n.check(msg)
+	pass, order, verified, reason := n.check(msg)
+	var sender *string
+	if pass != nil {
+		sender = &pass.Sub
+	}
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: peeked.ID, Host: n.cfg.Name, Sender: sender}
 	// An order issued more than repeatAnswerFor ago may be a recorded copy of one whose answer pruneAnswers dropped,
 	// sent again: storing its refusal would write a line for every such copy. No later copy can pass check 8.
@@ -174,7 +179,7 @@ func (n *Node) Handle(msg wire.OrderMessage, path string) (handledOrder, error) 
 		result = n.execute(order)
 	}
 	answer.Decision, answer.Reason, answer.Output, answer.ExitCode = result.decision, result.reason, result.output, result.exitCode
-	signed, err := n.commit(answer, peeked.Kind, path, peeked.Reply, orderHash(msg.Order), peeked.IssuedAt)
+	signed, err := n.commit(answer, peeked.Kind, path, peeked.Reply, orderHash(msg.Order), peeked.IssuedAt, &pass.Exp)
 	return handledOrder{answer: signed, orderID: peeked.ID, send: true, reply: peeked.Reply}, err
 }
 
@@ -200,16 +205,16 @@ func senderName(sender *string) string {
 }
 
 // Answer, then journal, then running.json removal, all before anything is sent. Needs n.mu or startup.
-func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string, issuedAt float64) (string, error) {
+func (n *Node) commit(answer wire.Answer, kind, path, reply, hash string, issuedAt float64, passExp *float64) (string, error) {
 	signed, err := wire.Sign(n.priv, answer)
 	if err != nil {
 		return "", err
 	}
 	entry := JournalEntry{At: n.now(), OrderID: answer.OrderID, Sender: answer.Sender, Kind: kind, Decision: answer.Decision, Reason: answer.Reason, Path: path}
-	if err := n.store.appendLine(answersFile, answerRecord{OrderID: answer.OrderID, Answer: signed, Reply: reply, OrderHash: hash, IssuedAt: &issuedAt}); err != nil {
+	if err := n.store.appendLine(answersFile, answerRecord{OrderID: answer.OrderID, Answer: signed, Reply: reply, OrderHash: hash, IssuedAt: &issuedAt, PassExp: passExp}); err != nil {
 		return "", err
 	}
-	n.handled[answer.OrderID] = storedAnswer{answer: signed, reply: reply, orderHash: hash, issuedAt: &issuedAt, keptSince: n.clock.Monotonic()}
+	n.handled[answer.OrderID] = storedAnswer{answer: signed, reply: reply, orderHash: hash, issuedAt: &issuedAt, passExp: passExp, keptSince: n.clock.Monotonic()}
 	if err := n.store.appendLine(journalFile, entry); err != nil {
 		return "", err
 	}
@@ -232,16 +237,17 @@ func (n *Node) recoverRunning() error {
 		return n.store.removeFile(runningFile) // the answer was written, only the cleanup was missing
 	}
 	var sender *string
+	var passExp *float64
 	var token wire.Token
 	if wire.Open(n.cfg.OwnerKey, run.Message.Token, &token) == nil {
-		sender = &token.Sub
+		sender, passExp = &token.Sub, &token.Exp
 	}
 	peeked, ok := wire.PeekOrder(run.Message.Order)
 	if !ok {
 		log.Printf("order %q was running when the node stopped, and its payload has no valid id, kind and reply key: the answer is kept, never sent", run.OrderID)
 	}
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: run.OrderID, Host: n.cfg.Name, Decision: "interrupted", Reason: "node restarted while running", Sender: sender}
-	_, err = n.commit(answer, peeked.Kind, run.Path, peeked.Reply, orderHash(run.Message.Order), peeked.IssuedAt)
+	_, err = n.commit(answer, peeked.Kind, run.Path, peeked.Reply, orderHash(run.Message.Order), peeked.IssuedAt, passExp)
 	return err
 }
 
@@ -280,16 +286,22 @@ func (n *Node) pruneAnswers() error {
 	return nil
 }
 
-// needed is false once the answer was kept repeatAnswerFor on the steady clock, which no time source moves, and its
-// order was issued more than repeatAnswerFor ago on the corrected one. A copy of such an order cannot run: if it ran,
-// it passed check 8 when it was handled, so it was issued at most maxOrderFutureS after that, and check 8 now refuses
-// an order issued more than maxOrderAgeS ago; Handle does not store that refusal either.
+// needed is false once the answer was kept repeatAnswerFor on the steady clock, which no time source moves, and the
+// corrected time is more than repeatAnswerFor past its order's issued_at or its pass's exp, whichever comes first. A
+// copy of such an order cannot run: if it ran, it passed check 8 when it was handled, so it was issued at most
+// maxOrderFutureS after that, and check 8 now refuses an order issued more than maxOrderAgeS ago; Handle does not
+// store that refusal either. An order dated ahead was refused, and its refusal is kept until its issued_at comes, or
+// until its pass expires: check 2 refuses every copy after that.
 func (stored storedAnswer) needed(now float64, steady time.Duration) bool {
 	if steady-stored.keptSince <= repeatAnswerFor {
 		return true
 	}
 	if stored.issuedAt != nil {
-		return now-*stored.issuedAt <= repeatAnswerFor.Seconds() // an order dated ahead was refused; it keeps its answer until then
+		until := *stored.issuedAt
+		if stored.passExp != nil {
+			until = min(until, *stored.passExp)
+		}
+		return now-until <= repeatAnswerFor.Seconds()
 	}
 	// v0.10.0 wrote no issued_at. An order that ran was issued at most maxOrderFutureS after it was handled, which was
 	// before the answer was loaded: being kept repeatAnswerFor is enough. A refusal is kept, since it is small and its
@@ -298,43 +310,43 @@ func (stored storedAnswer) needed(now float64, steady time.Duration) bool {
 	return wire.Peek(stored.answer, &answer) != nil || answer.Decision == "refused"
 }
 
-func (n *Node) check(msg wire.OrderMessage) (sender *string, order wire.Order, verified bool, reason string) {
+func (n *Node) check(msg wire.OrderMessage) (pass *wire.Token, order wire.Order, verified bool, reason string) {
 	now := n.now()
 
 	token, signed := openToken(n.cfg.OwnerKey, msg.Token)
 	if !signed {
 		return nil, order, false, "bad token signature"
 	}
-	sender = &token.Sub
+	pass = &token
 	if token.Exp <= now {
-		return sender, order, false, "token expired"
+		return pass, order, false, "token expired"
 	}
 	if n.revocations.Has(token.Jti) {
-		return sender, order, false, "token revoked"
+		return pass, order, false, "token revoked"
 	}
 	senderKey, err := wire.PublicKey(token.SenderKey)
 	if err != nil || wire.Open(senderKey, msg.Order, &order) != nil || order.V != wire.Version || order.Typ != "order" {
-		return sender, order, false, "bad order signature"
+		return pass, order, false, "bad order signature"
 	}
 	if order.Host != n.cfg.Name {
-		return sender, order, true, "wrong host"
+		return pass, order, true, "wrong host"
 	}
 	if !n.namedIn(token.Hosts) {
-		return sender, order, true, "host not in token"
+		return pass, order, true, "host not in token"
 	}
 	if !slices.Contains(token.Kinds, order.Kind) {
-		return sender, order, true, "kind not in token"
+		return pass, order, true, "kind not in token"
 	}
 	if !n.cfg.AllowedKinds[order.Kind] || !wire.Kinds[order.Kind] {
-		return sender, order, true, "kind not allowed on this host"
+		return pass, order, true, "kind not allowed on this host"
 	}
 	if order.IssuedAt < now-maxOrderAgeS {
-		return sender, order, true, "order too old"
+		return pass, order, true, "order too old"
 	}
 	if order.IssuedAt > now+maxOrderFutureS {
-		return sender, order, true, "order from the future"
+		return pass, order, true, "order from the future"
 	}
-	return sender, order, true, ""
+	return pass, order, true, ""
 }
 
 // openToken is check 1: the pass is signed by the owner key and is a token of this contract. It needs no clock.
