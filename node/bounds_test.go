@@ -74,7 +74,8 @@ func TestOnlyTheAnswersOfTheWindowAreKeptAndTheFileIsCompacted(t *testing.T) {
 	r := newRig(t)
 	ran := orderMessage(r.token(nil), r.order("ran", nil))
 	legacyRan := orderMessage(r.token(nil), r.order("legacy ran", nil))
-	legacyRefused := orderMessage(r.token(nil), r.order("legacy refused", map[string]any{"host": "other"}))
+	// Refused now; under a pass still valid when its issued_at comes, it would run then if it were forgotten.
+	legacyRefused := orderMessage(r.token(map[string]any{"exp": testNow + 7200}), r.order("legacy refused", map[string]any{"issued_at": testNow + 3600}))
 	for _, message := range []wire.OrderMessage{ran, legacyRan, legacyRefused} {
 		r.handle(message)
 	}
@@ -110,9 +111,10 @@ func TestOnlyTheAnswersOfTheWindowAreKeptAndTheFileIsCompacted(t *testing.T) {
 	}
 	held := r.heldAnswers()
 	_, recentHeld := held[testID("recent")]
+	_, refusalHeld := held[testID("legacy refused")]
 	compacted := r.read(answersFile)
-	if len(held) != 1 || !recentHeld || len(compacted) > 16<<10 {
-		t.Fatalf("%d answers held, answers.jsonl %d bytes (was %d); want the recent one: the lines of v0.10.0 go too", len(held), len(compacted), large)
+	if len(held) != 2 || !recentHeld || !refusalHeld || len(compacted) > 16<<10 {
+		t.Fatalf("%d answers held, answers.jsonl %d bytes (was %d); want the recent one and the refusal of v0.10.0", len(held), len(compacted), large)
 	}
 	t.Logf("answers.jsonl: %d bytes before the prune, %d after", large, len(compacted))
 	for _, line := range bytes.Split(bytes.TrimSpace(compacted), []byte("\n")) {
@@ -121,22 +123,31 @@ func TestOnlyTheAnswersOfTheWindowAreKeptAndTheFileIsCompacted(t *testing.T) {
 		if json.Unmarshal(line, &old) != nil || json.Unmarshal(line, &record) != nil || held[old.OrderID].answer != old.Answer {
 			t.Fatalf("a line v0.10.0 cannot read: %s", line)
 		}
-		if record.IssuedAt == nil || *record.IssuedAt != now {
+		if legacy := record.OrderID == testID("legacy refused"); legacy != (record.IssuedAt == nil) || (!legacy && *record.IssuedAt != now) {
 			t.Fatalf("%s: issued_at %v", record.OrderID, record.IssuedAt)
 		}
 	}
 
 	journal := r.read(journalFile)
-	for _, dropped := range []wire.OrderMessage{ran, legacyRan, legacyRefused} {
-		if answer := r.handle(dropped); answer.Decision != "refused" || r.runsNow() != 1 {
-			t.Fatalf("a copy of an order whose answer was dropped got %+v, runs %d", answer, r.runsNow())
-		}
+	if answer := r.handle(ran); answer.Reason != "order too old" || r.runsNow() != 1 {
+		t.Fatalf("a copy of the order whose answer was dropped got %+v, runs %d", answer, r.runsNow())
 	}
 	if !bytes.Equal(r.read(answersFile), compacted) || !bytes.Equal(r.read(journalFile), journal) {
 		t.Fatal("the refusal of a copy older than the window was written")
 	}
 	if answer := r.handle(recent); answer.Output != "hi" || r.runsNow() != 1 {
 		t.Fatalf("a copy of the recent order got %+v, runs %d", answer, r.runsNow())
+	}
+
+	pass(3600*time.Second - repeatAnswerFor - time.Second) // the refused order's issued_at comes
+	if err := r.node.pruneAnswers(); err != nil {
+		t.Fatal(err)
+	}
+	if held := r.heldAnswers(); len(held) != 1 {
+		t.Fatalf("%d answers held an hour later, want only the refusal of v0.10.0", len(held))
+	}
+	if answer := r.handle(legacyRefused); answer.Reason != "order from the future" || r.runsNow() != 1 {
+		t.Fatalf("the order refused by v0.10.0 got %+v, runs %d, when its issued_at came", answer, r.runsNow())
 	}
 }
 

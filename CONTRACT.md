@@ -419,8 +419,8 @@ temp file, fsynced, renamed, and the directory fsynced.
    **(v3, E30)** `issued_at` is the order's and `pass_exp` its token's `exp` (`null` for a cut order whose token does
    not check); v0.10.0 wrote lines without them. Once the clock's sources first agree, and every 10 minutes after, the
    node drops each answer kept 1230 s on the monotonic clock when the corrected time is more than 1230 s past its
-   `issued_at` or its `pass_exp`, whichever comes first, and rewrites the file with the rest. A line without
-   `issued_at` is dropped once kept 1230 s, a refusal too.
+   `issued_at` or its `pass_exp`, whichever comes first, and rewrites the file with the rest. Of the lines without
+   `issued_at`, a refusal is kept and any other answer is dropped once kept 1230 s.
 3. `journal.jsonl`: one journal entry per line, every entry kept; the node reads it line by line at start and holds
    the newest entries for `GET /journal` (E30). A last line without `"\n"` in either file is cut at start (an append a
    crash interrupted); any other line that does not parse stops the node.
@@ -615,6 +615,4 @@ Taken while implementing (E1-E30), each the smallest option that keeps the trust
     `order from the future` whose refusal was dropped at its token's `exp` + 1230 s can run once its time comes, if its
     sender sends the same signed order again under a new token for the same key. Only that sender can: it takes the
     signed order, which only the sender and the device have, and a valid token for the sender's key. A node of v0.10.0
-    reads the new lines, as JSON ignores unknown fields. A line v0.10.0 wrote has no `issued_at`, so its refusal of an
-    order dated ahead goes once kept 1230 s: a recorded copy of that order runs once its time comes if its token is
-    valid then.
+    reads the new lines, as JSON ignores unknown fields.

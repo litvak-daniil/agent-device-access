@@ -55,8 +55,8 @@ type storedAnswer struct {
 	answer    string
 	reply     string
 	orderHash string
-	issuedAt  *float64      // the order's issued_at; nil in a line v0.10.0 wrote
-	passExp   *float64      // its pass's exp; nil in a line v0.10.0 wrote, or for a cut order whose pass does not open
+	issuedAt  *float64      // the order's issued_at; nil for an answer of v0.10.0
+	passExp   *float64      // its pass's exp; nil for an answer of v0.10.0, or of a cut order whose pass does not open
 	keptSince time.Duration // Clock.Monotonic when it was written or loaded
 }
 
@@ -293,22 +293,22 @@ func (n *Node) pruneAnswers() error {
 // maxOrderFutureS after that, and check 8 now refuses an order issued more than maxOrderAgeS ago; Handle does not
 // store that refusal either. An order dated ahead was refused, and its refusal is kept until its issued_at comes, or
 // until its pass expires: check 2 refuses every copy after that.
-//
-// A line v0.10.0 wrote has no issued_at and goes like any other once it was kept repeatAnswerFor since it was loaded:
-// its order was handled before that, so check 8 refuses every copy. The one exception is an order v0.10.0 refused as
-// "order from the future" under a pass still valid when its issued_at comes; that line is dropped all the same.
 func (stored storedAnswer) needed(now float64, steady time.Duration) bool {
 	if steady-stored.keptSince <= repeatAnswerFor {
 		return true
 	}
-	if stored.issuedAt == nil {
-		return false
+	if stored.issuedAt != nil {
+		until := *stored.issuedAt
+		if stored.passExp != nil {
+			until = min(until, *stored.passExp)
+		}
+		return now-until <= repeatAnswerFor.Seconds()
 	}
-	until := *stored.issuedAt
-	if stored.passExp != nil {
-		until = min(until, *stored.passExp)
-	}
-	return now-until <= repeatAnswerFor.Seconds()
+	// v0.10.0 wrote no issued_at. An order that ran was issued at most maxOrderFutureS after it was handled, which was
+	// before the answer was loaded: being kept repeatAnswerFor is enough. A refusal is kept, since it is small and its
+	// order may be dated ahead (Node checks 9: it must never run after the sender was told it was refused).
+	var answer wire.Answer
+	return wire.Peek(stored.answer, &answer) != nil || answer.Decision == "refused"
 }
 
 func (n *Node) check(msg wire.OrderMessage) (pass *wire.Token, order wire.Order, verified bool, reason string) {
