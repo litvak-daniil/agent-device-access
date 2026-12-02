@@ -383,7 +383,7 @@ func TestTheShortCode(t *testing.T) {
 func TestOrdersAndTheirRefusals(t *testing.T) {
 	c := newCLIStand(t)
 	claude, reader := c.bundle("claude", "info,exec"), c.bundle("reader", "info")
-	if got := c.run(with(reader), "exec", nodeName, "--", "id"); got.code != 255 || got.stderr != "device-access: your pass for "+nodeName+" allows info only; ask the owner for one with exec\n" {
+	if got := c.run(with(reader), "exec", nodeName, "--", "id"); got.code != 255 || got.stderr != "device-access: your pass for "+nodeName+" allows info only; ask the owner for a pass with exec\n" {
 		t.Fatalf("reader's exec: %+v", got)
 	}
 	info := c.run(with(reader), "info", nodeName)

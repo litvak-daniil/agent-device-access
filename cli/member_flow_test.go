@@ -442,33 +442,108 @@ func TestTheNewCLIAgainstAFunctionWithoutTheMemberFlow(t *testing.T) {
 	}
 }
 
-func TestAnOrderOfAKindThePassLacksStopsBeforeItGoesOut(t *testing.T) {
-	f, store := newIssuerTest(t)
-	f.loggedIn(t, store)
-	device := newFakeDevice(t, f, "jetson-1")
-	requestGranted(t, f, store, 0, "jetson-1", "--kinds", "info")
-	code, stdout, stderr := runMain("exec", "jetson-1", "--", "true")
-	if code != execFailed || stdout != "" ||
-		stderr != "device-access: your pass for jetson-1 allows info only; ask the owner, or run device-access request jetson-1 --kinds info,exec\n" {
-		t.Fatalf("exec with an info pass: exit %d %q %q", code, stdout, stderr)
+const askForExec = "device-access: your pass for jetson-1 allows info only; ask the owner for a pass with exec\n"
+
+// refusedExec runs exec, which must stop before the order goes out, its stderr ending with want; it returns stderr.
+func refusedExec(t *testing.T, device *fakeDevice, want string, args ...string) string {
+	t.Helper()
+	code, stdout, stderr := runMain(append(append([]string{"exec", "jetson-1"}, args...), "--", "true")...)
+	if code != execFailed || stdout != "" || !strings.HasSuffix(stderr, want) {
+		t.Fatalf("exec %v: exit %d %q %q, want %q", args, code, stdout, stderr, want)
 	}
 	if got := device.received(t); len(got) != 0 {
 		t.Fatalf("the device got %d orders", len(got))
 	}
+	return stderr
+}
+
+// ranExec runs exec, whose order must reach the device.
+func ranExec(t *testing.T, args ...string) {
+	t.Helper()
+	if code, stdout, stderr := runMain(append(append([]string{"exec", "jetson-1"}, args...), "--", "true")...); code != 0 || !strings.HasPrefix(stdout, "ran with pass ") {
+		t.Fatalf("exec %v: exit %d %q %q", args, code, stdout, stderr)
+	}
+}
+
+// The hint names request only where it gets a pass with exec, and the command it names does.
+func TestAPassFromTheIssuerWithoutExecNamesTheRequestThatAddsIt(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	requestGranted(t, f, store, 0, "jetson-1", "--kinds", "info")
+	f.with(func() { f.grantAtOnce = false })
+	hint := "device-access request jetson-1 --kinds info,exec"
+	want := "device-access: your pass for jetson-1 allows info only; your rule allows exec: " + hint + "\n"
+	if stderr := refusedExec(t, device, want); stderr != want {
+		t.Fatalf("exec with an info pass: %q", stderr)
+	}
+	if code, _, stderr := runMain(strings.Fields(hint)[1:]...); code != 0 {
+		t.Fatalf("the request the hint names: exit %d %s", code, stderr)
+	}
+	ranExec(t)
+}
+
+func TestAnAgentsPassWithoutExecNamesTheRequestOfThatAgent(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	requestGranted(t, f, store, 0, "jetson-1")
+	requestGranted(t, f, store, 0, "jetson-1", "--kinds", "info", "--agent", "claude")
+	f.with(func() { f.grantAtOnce = false })
+	hint := "device-access request jetson-1 --kinds info,exec --agent claude"
+	want := "device-access: your pass for jetson-1 allows info only; your rule allows exec: " + hint + "\n"
+	if stderr := refusedExec(t, device, want, "--sender", "anna_claude"); stderr != want {
+		t.Fatalf("exec with the info pass of anna_claude: %q", stderr)
+	}
+	if code, _, stderr := runMain(strings.Fields(hint)[1:]...); code != 0 {
+		t.Fatalf("the request the hint names: exit %d %s", code, stderr)
+	}
+	ranExec(t, "--sender", "anna_claude")
+	if id, err := loadIdentity(store, "anna_claude"); err != nil || !slices.Contains(id.token.Kinds, "exec") {
+		t.Fatalf("the pass of anna_claude: %+v %v", id.token, err)
+	}
+}
+
+func TestAPassByARuleWithoutExecSendsToTheOwner(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	f.with(func() { f.rule = &ruleAnswer{Sub: "anna", Devices: []string{"*"}, Kinds: []string{"info"}, MaxDays: 1} })
+	stderr := refusedExec(t, device, askForExec)
+	id, err := loadIdentity(store, "anna")
+	if err != nil || stderr != "device-access: got a pass of anna by your rule: devices jetson-1, kinds info, valid until "+passExpiry(id.token.Exp)+"\n"+askForExec {
+		t.Fatalf("exec with no pass yet: %q (%v)", stderr, err)
+	}
+}
+
+func TestABundleWithoutExecSendsToTheOwnerInBothModes(t *testing.T) {
+	f, store := newIssuerTest(t)
+	f.loggedIn(t, store)
+	device := newFakeDevice(t, f, "jetson-1")
+	f.with(func() { f.rule = everyDevice() })
+	code, bundle, stderr := runMain("pass", "bob", "--devices", "jetson-1", "--kinds", "info")
+	if code != 0 {
+		t.Fatalf("pass in the issuer mode exit %d: %s", code, stderr)
+	}
+	t.Setenv(bundleEnv, strings.TrimSpace(bundle))
+	if stderr := refusedExec(t, device, askForExec); stderr != askForExec {
+		t.Fatalf("exec with an info bundle: %q", stderr)
+	}
+
 	withoutIssuerVariables(t)
 	makeOwnerKey(t, store)
 	if err := openKnownDevicesForTest(t).pin("jetson-1", device.key()); err != nil {
 		t.Fatal(err)
 	}
-	code, bundle, stderr := runMain("pass", "bob", "--devices", "jetson-1", "--kinds", "info")
+	t.Setenv(bundleEnv, "")
+	code, bundle, stderr = runMain("pass", "bob", "--devices", "jetson-1", "--kinds", "info")
 	if code != 0 {
-		t.Fatalf("pass exit %d: %s", code, stderr)
+		t.Fatalf("pass in the local mode exit %d: %s", code, stderr)
 	}
 	t.Setenv(bundleEnv, strings.TrimSpace(bundle))
 	t.Setenv("DEVICE_ACCESS_GATEWAYS", downIssuerURL(t)) // a board read would fail otherwise
-	code, stdout, stderr = runMain("exec", "jetson-1", "--", "true")
-	if code != execFailed || stdout != "" || stderr != "device-access: your pass for jetson-1 allows info only; ask the owner for one with exec\n" {
-		t.Fatalf("exec with an info bundle: exit %d %q %q", code, stdout, stderr)
+	if stderr := refusedExec(t, device, askForExec); stderr != askForExec {
+		t.Fatalf("exec with an info bundle: %q", stderr)
 	}
 }
 

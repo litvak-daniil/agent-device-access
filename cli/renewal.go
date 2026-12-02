@@ -82,22 +82,9 @@ func renewalOf(store Store, id identity) (*renewal, error) {
 	return &r, nil
 }
 
-// A command that replaces the pass takes the renewal lock and looks again, so concurrent commands ask the issuer once.
-func checkedPass(store Store, iss *issuer, id identity, r renewal, device string, out *output) (identity, error) {
-	loggedIn, err := iss.loggedIn()
-	if err != nil {
-		return id, err
-	}
-	if !loggedIn {
-		return asItIs(id, "not logged in to the issuer: run device-access login", out)
-	}
-	me, err := iss.within(orderCheckTimeout).me()
-	if err != nil {
-		if !names(id, device) {
-			return id, fmt.Errorf("no pass of yours names %s, and the issuer did not say what your rule covers: %w", device, err)
-		}
-		return asItIs(id, "GET /me failed: "+err.Error(), out)
-	}
+// checkedPass keeps the pass or replaces it, by me, the GET /me of this command. A command that replaces the pass takes
+// the renewal lock and looks again, so concurrent commands ask the issuer once.
+func checkedPass(store Store, iss *issuer, id identity, r renewal, device string, me meAnswer, out *output) (identity, error) {
 	why := staleReason(id, me, device)
 	if why == "" && !r.due(id.token.Exp, time.Now()) {
 		return id, nil

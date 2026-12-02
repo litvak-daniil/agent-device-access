@@ -378,7 +378,7 @@ func deviceState(b *board, nodeKey string) string {
 
 // An old record is said on stderr, and the order still goes: the record may be late while the device is up.
 func ask(store Store, b *board, iss *issuer, name, device, kind string, args map[string]any, patience time.Duration, out *output) (wire.Answer, error) {
-	id, err := userFor(store, iss, name, device, out)
+	id, me, err := userFor(store, iss, name, device, out)
 	if err != nil {
 		return wire.Answer{}, err
 	}
@@ -391,7 +391,7 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 	if nodeKey == "" {
 		return wire.Answer{}, fmt.Errorf("the pass of %s does not name %s", id.name, device)
 	}
-	if err := kindErr(id, device, kind, iss); err != nil {
+	if err := kindErr(store, id, device, kind, me); err != nil {
 		return wire.Answer{}, err
 	}
 	key, err := wire.PublicKey(nodeKey)
@@ -430,16 +430,32 @@ func ask(store Store, b *board, iss *issuer, name, device, kind string, args map
 }
 
 // kindErr refuses here, before anything goes out, an order whose kind the pass does not name: the device would refuse
-// it with "kind not in token".
-func kindErr(id identity, device, kind string, iss *issuer) error {
+// it with "kind not in token". It names request only where request works: a pass from the issuer (one with its renewal
+// item; DEVICE_ACCESS_BUNDLE has none), for an issuer whose GET /me in this command (me, nil when not asked) says the
+// rule covers the device and allows the kind; else the owner gives the kind.
+func kindErr(store Store, id identity, device, kind string, me *meAnswer) error {
 	if slices.Contains(id.token.Kinds, kind) {
 		return nil
 	}
-	allows := strings.Join(id.token.Kinds, ",")
-	if iss == nil {
-		return fmt.Errorf("your pass for %s allows %s only; ask the owner for one with %s", device, allows, kind)
+	refused := fmt.Sprintf("your pass for %s allows %s only", device, strings.Join(id.token.Kinds, ","))
+	if me == nil || coverErr(*me, device) != nil || !slices.Contains(me.Rule.Kinds, kind) {
+		return fmt.Errorf("%s; ask the owner for a pass with %s", refused, kind)
 	}
-	return fmt.Errorf("your pass for %s allows %s only; ask the owner, or run device-access request %s --kinds %s,%s", device, allows, device, allows, kind)
+	r, err := renewalOf(store, id)
+	if err != nil || r == nil {
+		return fmt.Errorf("%s; ask the owner for a pass with %s", refused, kind)
+	}
+	var kinds []string
+	for _, each := range id.token.Kinds {
+		if slices.Contains(me.Rule.Kinds, each) {
+			kinds = append(kinds, each)
+		}
+	}
+	command := "device-access request " + device + " --kinds " + strings.Join(append(kinds, kind), ",")
+	if r.Agent != "" {
+		command += " --agent " + r.Agent
+	}
+	return fmt.Errorf("%s; your rule allows %s: %s", refused, kind, command)
 }
 
 func orderMessage(id identity, device, kind string, args map[string]any) (wire.OrderMessage, string, error) {
