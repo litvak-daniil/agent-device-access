@@ -16,7 +16,8 @@ const (
 )
 
 // No network-online dependency: the node retries the network itself. StartLimitIntervalSec=0: by default systemd stops
-// restarting a unit after 5 starts in 10 s, and the device would stay unreachable.
+// restarting a unit after 5 starts in 10 s, and the device would stay unreachable. KillMode=mixed: a stop's SIGTERM goes
+// to the node alone, which kills the running command and answers it; the SIGKILL after the timeout goes to all.
 func unitText(dir string) string {
 	return `[Unit]
 Description=agent-device-access node: the agent's hand on this device
@@ -26,6 +27,7 @@ StartLimitIntervalSec=0
 ExecStart=` + installedBinary + ` run --dir ` + dir + `
 Restart=always
 RestartSec=1
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target
@@ -39,6 +41,9 @@ func requireAdmin() error {
 	}
 	return nil
 }
+
+// Not checked: Debian's /usr/local/bin may be root:staff 2775, and Debian counts staff as root.
+func requireRootOnly(string) error { return nil }
 
 func requireServiceManager() error {
 	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {

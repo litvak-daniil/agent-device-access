@@ -115,7 +115,7 @@ func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
 	f.with(func() { f.orderLife = 500 * time.Millisecond })
 	start := time.Now()
 	code, stdout, stderr := runMain("info", testDevice)
-	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
 		t.Fatalf("info exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if took := time.Since(start); took < 400*time.Millisecond {
@@ -145,7 +145,7 @@ func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
 			start := time.Now()
 			code, _, stderr := runMain("info", testDevice)
 			took := time.Since(start)
-			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
 				t.Fatalf("info exit %d, stderr %q", code, stderr)
 			}
 			if took < 450*time.Millisecond || took > 5*time.Second {
@@ -161,7 +161,7 @@ func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
 }
 
 // A taken order whose answer comes after the CLI saw it taken plus timeout_s and the grace, but before its exp plus
-// them, is still waited for: it may have waited for an order taken with it.
+// them, is still waited for: the device may have taken it just before its exp.
 func TestATakenOrderIsWaitedForUntilItsExpPlusTimeoutAndGrace(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)
@@ -294,6 +294,65 @@ func TestAWaitWithoutRealtimeFindsTheAnswerByTheReadsAfterItsAttempts(t *testing
 	}
 	if f.count("JOIN ") != 0 {
 		t.Error("a socket joined while Realtime was down")
+	}
+}
+
+// waitFor polls until condition holds, for the device's steps.
+func waitFor(t *testing.T, condition func() bool) {
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("not within 5 s")
+			return
+		}
+	}
+}
+
+func TestAReadThatDoesNotReachTheHubIsTriedAgain(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.subscribe = false }) // only the change frames lead to the reads
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("GET /rest/v1/hub_orders?") > 0 }) // the read that gives the deadlines
+		f.with(func() { f.down["GET /rest/v1/hub_orders"] = 2 })
+		takeAndAnswer(f.node, accepted("after two 503\n", 0))(f, id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "after two 503\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestARingThatDoesNotReachTheHubIsRungAgain(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.down["POST /rest/v1/rpc/order_ring"] = 1 })
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("POST /rest/v1/rpc/order_ring") > 1 })
+		takeAndAnswer(f.node, accepted("rung twice\n", 0))(f, id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "rung twice\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestAWaitWhoseReadsNeverReachTheHubSaysSoAtItsDeadline(t *testing.T) {
+	shortDelays(t)
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.orderLife = 300 * time.Millisecond })
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("GET /rest/v1/hub_orders?") > 0 })
+		f.with(func() { f.down["GET /rest/v1/hub_orders"] = 1000 })
+		f.setStatus(id, "taken")
+		f.change(id)
+	})
+	code, _, stderr := runMain("exec", testDevice, "--timeout-s", "1", "--", "true")
+	if code != 1 || !strings.Contains(stderr, "the hub could not be reached to read order ") || !strings.Contains(stderr, "503") {
+		t.Fatalf("exec exit %d, stderr %q", code, stderr)
 	}
 }
 

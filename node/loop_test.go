@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +37,8 @@ func prepareNode(t *testing.T, h *fakeHub, session login) *rig {
 	return r
 }
 
-func (r *rig) serve() {
+// serve runs the node until the test ends or stop, which waits for serve to return.
+func (r *rig) serve() (stop func()) {
 	r.t.Helper()
 	n, err := open(r.dir)
 	if err != nil {
@@ -43,7 +48,9 @@ func (r *rig) serve() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { n.serve(ctx); close(done) }()
-	r.t.Cleanup(func() { cancel(); <-done })
+	stop = func() { cancel(); <-done }
+	r.t.Cleanup(stop)
+	return stop
 }
 
 func (r *rig) health() healthReply {
@@ -120,6 +127,38 @@ func TestOnlyANewOrdersDoorbellTakes(t *testing.T) {
 	h.doorbell(row.OrderID, "taken")
 	nothingFor(t, h.answers, 300*time.Millisecond)
 	h.doorbell(row.OrderID, "new")
+	expectAnswer(t, h, row, "accepted", "hi")
+}
+
+// node_take hands out one order: after each answer the node takes again, with no doorbell between.
+func TestQueuedOrdersAreTakenOneByOneAfterOneDoorbell(t *testing.T) {
+	h := newFakeHub(t)
+	startNode(t, h, joinedLogin)
+	receive(t, h.joins, 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // the takes of the connect, the join reply and Subscribed
+	rows := []takenOrder{signed(t, ownerPriv, order("first", nil)), signed(t, ownerPriv, order("second", nil)),
+		signed(t, ownerPriv, order("third", nil))}
+	h.add(rows...)
+	h.doorbell(rows[0].OrderID, "new")
+	for _, row := range rows {
+		expectAnswer(t, h, row, "accepted", "hi")
+	}
+}
+
+// After a sleep the session may end before the node's timer says so: a 401 from node_take signs in at once.
+func TestA401FromNodeTakeSignsInAndTakesAgain(t *testing.T) {
+	h := newFakeHub(t)
+	startNode(t, h, joinedLogin)
+	receive(t, h.joins, 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // the takes of the connect, the join reply and Subscribed
+	receive(t, h.grants, time.Second)  // the first login
+	h.lock(func() (int, string) { h.expired = 1; return 0, "" })
+	row := signed(t, ownerPriv, order("after401", nil))
+	h.add(row)
+	h.doorbell(row.OrderID, "new")
+	if grant := receive(t, h.grants, 5*time.Second); grant != "refresh_token" {
+		t.Fatalf("the grant after the 401: %s", grant)
+	}
 	expectAnswer(t, h, row, "accepted", "hi")
 }
 
@@ -253,6 +292,47 @@ func TestTheAnswerOfACutOrderGoesOutAfterTheLogin(t *testing.T) {
 	}
 }
 
+// node_answer fails while the hub is down, and the node restarts before the hub is back.
+func TestAnAnswerNotYetDeliveredGoesOutAfterARestart(t *testing.T) {
+	h := newFakeHub(t)
+	var down atomic.Bool
+	down.Store(true)
+	upstream, _ := url.Parse(h.url)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if down.Load() && req.URL.Path == "/rest/v1/rpc/node_answer" {
+			http.Error(w, `{"message":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(upstream).ServeHTTP(w, req) // the Realtime socket too
+	}))
+	t.Cleanup(proxy.Close)
+	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
+	writeNodeFiles(t, r.dir, proxy.URL, joinedLogin)
+	h.dir = r.dir
+	row := signed(t, ownerPriv, order("undelivered", nil))
+	h.add(row)
+	stop := r.serve()
+	until(t, func() bool { return strings.Contains(r.read(journalFile), row.OrderID) }, "the node answers the order")
+	stop()
+	down.Store(false)
+	r.serve()
+	expectAnswer(t, h, row, "accepted", "hi")
+}
+
+func (r *rig) read(name string) string {
+	raw, _ := os.ReadFile(filepath.Join(r.dir, name))
+	return string(raw)
+}
+
+func until(t *testing.T, condition func() bool, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 5 s", what)
+		}
+	}
+}
+
 func TestOrdersAreCheckedAgainstTheHubsClock(t *testing.T) {
 	h := newFakeHub(t)
 	h.hubAhead = time.Hour
@@ -260,6 +340,60 @@ func TestOrdersAreCheckedAgainstTheHubsClock(t *testing.T) {
 	h.add(ahead)
 	startNode(t, h, joinedLogin)
 	expectAnswer(t, h, ahead, "accepted", "hi")
+}
+
+// node_take reports a time 2 h back and hands out, after a restart, an order the node ran before (Node check 5).
+func TestAReplayedOrderDoesNotRunAgainAfterARestart(t *testing.T) {
+	h := newFakeHub(t)
+	h.hubAhead = -2 * time.Hour
+	r := prepareNode(t, h, joinedLogin)
+	ran := filepath.Join(t.TempDir(), "ran")
+	row := signed(t, ownerPriv, order("replayed", func(o *wire.Order) {
+		o.IssuedAt, o.Exp = o.IssuedAt-7200, o.Exp-7200
+		cmd, _ := json.Marshal("echo ran >> " + ran)
+		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": cmd}
+	}))
+	h.add(row)
+	stop := r.serve()
+	expectAnswer(t, h, row, "accepted", "")
+	stop()
+	h.add(row)
+	r.serve()
+	expectAnswer(t, h, row, "accepted", "")
+	if raw, _ := os.ReadFile(ran); strings.Count(string(raw), "ran") != 1 {
+		t.Fatalf("the order ran %d times", strings.Count(string(raw), "ran"))
+	}
+}
+
+// A take reported a time 2 h ahead; after a restart node_take reports the real time, and an order made by it is late.
+func TestOrdersAreNeverCheckedAgainstAnEarlierTimeThanATookReported(t *testing.T) {
+	h := newFakeHub(t)
+	h.hubAhead = 2 * time.Hour
+	r := prepareNode(t, h, joinedLogin)
+	stop := r.serve()
+	until(t, func() bool { return r.read(hubTimeFile) != "" }, "the node keeps the take's time")
+	stop()
+	h.lock(func() (int, string) { h.hubAhead = 0; return 0, "" })
+	row := signed(t, ownerPriv, order("late", nil))
+	h.add(row)
+	r.serve()
+	if answer := expectAnswer(t, h, row, "refused", ""); answer.Reason != "order expired" {
+		t.Fatalf("the answer %+v", answer)
+	}
+}
+
+// The hub's time, 2 h ahead of the local clock, is an hour past the answer's exp; the local time is not.
+func TestAnswersAnHourPastTheirExpAreDroppedOnATake(t *testing.T) {
+	h := newFakeHub(t)
+	h.hubAhead = 2 * time.Hour
+	r := prepareNode(t, h, joinedLogin)
+	old := answerRecord{OrderID: testID("old"), Answer: "a", Exp: unixSeconds(time.Now()) - 100}
+	if err := (&Store{dir: r.dir}).appendLine(answersFile, old); err != nil {
+		t.Fatal(err)
+	}
+	r.serve()
+	receive(t, h.takes, 5*time.Second)
+	until(t, func() bool { return !strings.Contains(r.read(answersFile), old.OrderID) }, "the take drops the old answer")
 }
 
 func TestASessionThatCannotBeWrittenIsNotUsed(t *testing.T) {
@@ -281,5 +415,27 @@ func TestASessionThatCannotBeWrittenIsNotUsed(t *testing.T) {
 	}
 	if got := n.currentLogin(); got != joinedLogin {
 		t.Fatalf("the node holds the session it could not write: %+v", got)
+	}
+}
+
+func TestAStopAnswersTheRunningOrderInterruptedAndReturns(t *testing.T) {
+	h := newFakeHub(t)
+	long := signed(t, ownerPriv, order("long", func(o *wire.Order) {
+		o.Kind, o.Args = "sleep", map[string]json.RawMessage{"seconds": json.RawMessage("30")}
+	}))
+	h.add(long)
+	r := prepareNode(t, h, joinedLogin)
+	stop := r.serve()
+	until(t, func() bool { return r.read(runningFile) != "" }, "the node writes running.json")
+
+	stopped := time.Now()
+	stop()
+
+	if elapsed := time.Since(stopped); elapsed > 5*time.Second {
+		t.Fatalf("the stop took %v", elapsed)
+	}
+	answer := expectAnswer(t, h, long, "interrupted", "")
+	if answer.Reason != stoppedWhileRunning || r.read(runningFile) != "" {
+		t.Fatalf("answer %+v and running.json %q; want %q and no running.json", answer, r.read(runningFile), stoppedWhileRunning)
 	}
 }

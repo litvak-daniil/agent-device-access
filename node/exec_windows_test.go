@@ -3,6 +3,7 @@
 package node
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,7 +57,7 @@ func TestExecTimeoutKillsTheProcessTree(t *testing.T) {
 func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 	r := newRig(t)
 	answer := r.exec("x4", map[string]any{"cmd": "(for /L %i in (1,1,700) do @echo " + strings.Repeat("a", 99) + ")& echo END"})
-	header := "[device-access: output cut to its last 65536 of 70705 bytes]\n"
+	header := fmt.Sprintf("[device-access: output cut to its last %d of 70705 bytes]\n", execOutputLimit)
 	if !strings.HasPrefix(answer.Output, header) || !strings.HasSuffix(answer.Output, "aaa\r\nEND\r\n") {
 		t.Fatalf("output %+v", answer)
 	}

@@ -74,7 +74,7 @@ it did not get from the function is refused by the device.
    5. A background process loses its output pipe 1 s after the shell exits unless its output is redirected.
    6. `/bin/sh` cannot start: `refused`, reason `cannot start /bin/sh` (`cannot start cmd.exe` on Windows), the error
       as output.
-   7. One order runs at a time on a device; orders taken together run in the order of their `issued_at`.
+   7. One order runs at a time on a device: `node_take` hands out one, and the node takes again after each answer.
 
 ## The hub's tables
 
@@ -172,8 +172,9 @@ backoff 1, 2, 5, 10, 30 s.
 1. The CLI opens its socket and joins its channel, and at the same time calls `POST /order`.
 2. The function signs and inserts the order: status `new`. The insert rings the device's doorbell.
 3. The device calls `node_take` on every frame whose row has status `new`, on the join reply, on the
-   `Subscribed to PostgreSQL` system message (it comes up to 2.5 s after the join reply) and after every reconnect. An
-   order is taken once: status `taken`; the member's channel sees the update.
+   `Subscribed to PostgreSQL` system message (it comes up to 2.5 s after the join reply), after every reconnect, and
+   after it delivered the answer to an order it took. An order is taken once: status `taken`; the member's channel sees
+   the update.
 4. The CLI reads its order row when `POST /order` answered (its signed order gives the deadlines, 5), once after
    `Subscribed to PostgreSQL`, so that a change before its subscription is not lost, after each attempt to reconnect
    its socket, and on every frame about its order.

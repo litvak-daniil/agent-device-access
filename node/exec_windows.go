@@ -33,9 +33,9 @@ func runShell(ctx context.Context, line string, output io.Writer) shellRun {
 	cmd := exec.CommandContext(ctx, filepath.Join(system, shellName))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: shellName + ` /S /C "` + line + `"`, CreationFlags: windows.CREATE_SUSPENDED}
 	cmd.Dir = driveRoot(system)
-	var timedOut atomic.Bool
+	var killed atomic.Bool
 	cmd.Cancel = func() error {
-		timedOut.Store(true)
+		killed.Store(true)
 		return windows.TerminateJobObject(job, 1)
 	}
 	cmd.WaitDelay = execPipeWait
@@ -49,7 +49,7 @@ func runShell(ctx context.Context, line string, output io.Writer) shellRun {
 		return shellRun{err: err}
 	}
 	err = cmd.Wait()
-	return shellRun{state: cmd.ProcessState, err: err, timedOut: timedOut.Load()}
+	return shellRun{state: cmd.ProcessState, err: err, killed: killed.Load()}
 }
 
 func driveRoot(directory string) string { return filepath.VolumeName(directory) + `\` }

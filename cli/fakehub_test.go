@@ -49,6 +49,7 @@ type fakeHub struct {
 	life      time.Duration               // of an access token
 	factor    bool                        // the user has a verified TOTP factor
 	replies   map[string]fakeReply        // a function route's reply instead of its own
+	down      map[string]int              // "<method> <path>": answer this many calls 503
 	me        string                      // GET /me's reply
 	orders    map[string]*fakeOrder       // by order id
 	orderLife time.Duration               // exp - issued_at
@@ -74,7 +75,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 	_, owner, _ := ed25519.GenerateKey(rand.Reader)
 	_, node, _ := ed25519.GenerateKey(rand.Reader)
 	f := &fakeHub{t: t, owner: owner, node: node, bodies: map[string]string{}, tokens: map[string]string{},
-		refreshes: map[string]string{}, life: time.Hour, replies: map[string]fakeReply{}, orders: map[string]*fakeOrder{},
+		refreshes: map[string]string{}, life: time.Hour, replies: map[string]fakeReply{}, down: map[string]int{}, orders: map[string]*fakeOrder{},
 		orderLife: 300 * time.Second, subscribe: true, joined: make(chan string, 10)}
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
@@ -155,6 +156,11 @@ func (f *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, call+"?"+r.URL.RawQuery)
 	f.bodies[call] = string(raw)
+	if f.down[call] > 0 {
+		f.down[call]--
+		reply(w, http.StatusServiceUnavailable, `{"message":"upstream unavailable"}`)
+		return
+	}
 	if r.Header.Get("apikey") != testKey {
 		reply(w, http.StatusUnauthorized, `{"message":"no apikey"}`)
 		return
@@ -328,8 +334,8 @@ func (f *fakeHub) setStatus(id, status string) {
 func (f *fakeHub) answer(id string, key ed25519.PrivateKey, answer wire.Answer) {
 	answer.V, answer.Typ, answer.OrderID, answer.Host = wire.Version, "answer", id, testDevice
 	signed, err := wire.Sign(key, answer)
-	if err != nil {
-		f.t.Error(err)
+	if err != nil || len(signed) > wire.MaxAnswerBytes {
+		f.t.Errorf("node_answer refuses this answer of %d bytes (%v)", len(signed), err)
 	}
 	f.with(func() {
 		f.orders[id].answer = signed

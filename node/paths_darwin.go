@@ -5,7 +5,7 @@ import "path/filepath"
 const (
 	serviceName     = "device-access-node"
 	plistFile       = "/Library/LaunchDaemons/" + serviceName + ".plist"
-	installedBinary = "/usr/local/bin/device-access"
+	installedBinary = "/Library/PrivilegedHelperTools/device-access"
 	installStateDir = "/var/db/device-access"
 	logFile         = "/var/log/device-access.log"
 )

@@ -6,10 +6,14 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 )
 
-// Run is the node itself, what the service starts; it returns only by ending the process.
+// Run is the node itself, what the service starts. A SIGTERM or Ctrl-C kills the running command, answers it
+// interrupted and returns.
 func Run(dir string) {
 	runService(dir, func() {
 		n, err := open(dir)
@@ -19,7 +23,10 @@ func Run(dir string) {
 		log.Printf("node %s %s, node key %s, hub %s, kinds %v, health on %s", n.cfg.Name, Version, n.nodeKey, n.cfg.Hub,
 			n.cfg.Kinds, n.cfg.HealthAddr)
 		go n.serveHealth()
-		n.serve(context.Background())
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
+		n.serve(ctx)
+		log.Print("node stopped")
 	})
 }
 

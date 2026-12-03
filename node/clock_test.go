@@ -36,3 +36,29 @@ func TestTheNewestTakeCountsWhenNoneIsFromTheLastHour(t *testing.T) {
 		t.Fatalf("the offset is %.3f s; want 30 s", offset)
 	}
 }
+
+func TestTheClockNeverReadsBeforeTheLatestTimeATakeReported(t *testing.T) {
+	var c hubClock
+	now := time.Now()
+	if !c.observe(now, now.Add(time.Second), unixSeconds(now)+3600) {
+		t.Fatal("the first take's time is not the latest")
+	}
+	// A later take with a shorter round trip says the hub is an hour behind what it said before.
+	if c.observe(now.Add(time.Second), now.Add(time.Second+time.Millisecond), unixSeconds(now)) {
+		t.Fatal("an earlier time counts as the latest")
+	}
+	if got := c.now(); got.Before(now.Add(time.Hour - time.Millisecond)) { // the float of Unix seconds drops nanoseconds
+		t.Fatalf("the clock reads %v, before the latest time a take reported", got)
+	}
+}
+
+// The take was an hour ago by the hub's and the wall clock, and the machine slept since: the monotonic clock stopped.
+func TestASleepDropsTheClockSamples(t *testing.T) {
+	var c hubClock
+	now := time.Now()
+	c.observe(now, now, unixSeconds(now)-3600)
+	c.samples[0].wall = c.samples[0].wall.Add(-time.Hour)
+	if offset := c.now().Sub(time.Now()); offset < -time.Second {
+		t.Fatalf("the clock is %v behind: it counts the hour slept by the monotonic clock", -offset)
+	}
+}

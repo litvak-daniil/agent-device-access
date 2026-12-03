@@ -67,9 +67,10 @@ Runs the command on the device and prints its output.
    Windows `cmd.exe /S /C "<command>"` in the system drive's root), with no stdin. **The node runs as root (SYSTEM on
    Windows): `exec` is root on the device.**
 2. `--timeout-s` is 1 to 600 (default 60). At the timeout the device kills the command and everything it started;
-   the answer is `interrupted`, reason `timed out`, with the output so far.
-3. stdout and stderr come back combined, on stdout. Output over 65536 bytes keeps its last 65536 under a first line
-   `[device-access: output cut to its last 65536 of <N> bytes]`.
+   the answer is `interrupted`, reason `timed out`, with the output so far. When the node gets SIGTERM (a service
+   stop on Linux and macOS) or Ctrl-C, it kills the command the same way, reason `node stopped while running`.
+3. stdout and stderr come back combined, on stdout. Output over 30720 bytes keeps its last 30720 under a first line
+   `[device-access: output cut to its last 30720 of <N> bytes]`.
 4. The exit code is the command's. A refusal or an interruption exits 255 with
    `device-access: <device> refused the order: <reason>` (or `interrupted`) on stderr.
 5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's
@@ -78,8 +79,8 @@ Runs the command on the device and prints its output.
 While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
 `<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
 then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time` (exit 1): nothing ran. A taken order with no answer by its expiry plus the timeout plus 30 s ends with
-`taken, no answer: ...` (exit 1): the command may have run.
+time: it was away or busy with another order` (exit 1): nothing ran. A taken order with no answer by its expiry plus
+the timeout plus 30 s ends with `taken, no answer: ...` (exit 1): the command may have run.
 
 ### `version`
 
@@ -228,9 +229,10 @@ other hub). In the Keychain they are accounts of the service `device-access`; in
 
 1. Linux (systemd): the binary `/usr/local/bin/device-access`, the unit `device-access-node.service`, the state in
    `/var/lib/device-access`, the log in `journalctl -u device-access-node`.
-2. macOS: `/usr/local/bin/device-access`, the launchd daemon `/Library/LaunchDaemons/device-access-node.plist`, the
-   state in `/var/db/device-access`, the log `/var/log/device-access.log`. A root daemon has no Full Disk Access unless
-   System Settings gives it.
+2. macOS: `/Library/PrivilegedHelperTools/device-access` (root's alone, not on the PATH: run it as
+   `sudo /Library/PrivilegedHelperTools/device-access check`), the launchd daemon
+   `/Library/LaunchDaemons/device-access-node.plist`, the state in `/var/db/device-access`, the log
+   `/var/log/device-access.log`. A root daemon has no Full Disk Access unless System Settings gives it.
 3. Windows: `%ProgramFiles%\device-access\device-access.exe`, the service `device-access-node` (LocalSystem), the state
    and the log `node.log` in `%ProgramData%\device-access`, open to SYSTEM and the Administrators only.
 
@@ -239,11 +241,12 @@ The state directory (0700) holds:
 1. `node-key.txt` (0600): the node key's seed. Made once, never replaced; it signs every answer.
 2. `node.json`: the name, the owner key, the hub, the kinds and the health address, written by `join`.
 3. `login.json` (0600): the device's email, password and session on the hub.
-4. `answers.jsonl`: each answer, with the command's output, until an hour after its order expired.
+4. `answers.jsonl`: each answer, with the command's output, until an hour after its order expired by the hub's time.
 5. `journal.jsonl`: one line per order (time, id, sender, kind, decision, reason; no command), never pruned. To see who
    ran what on Linux: `device-access exec raspberry -- tail -n 20 /var/lib/device-access/journal.jsonl`.
-6. `running.json`: the order being run; after a crash the node answers it `interrupted`, reason
-   `node restarted while running`, and never runs it again.
+6. `running.json`: the order being run, kept until its answer is delivered; after a crash the node sends that answer,
+   or answers the order `interrupted`, reason `node restarted while running`, and never runs it again.
+7. `hub-time.json`: the latest time the hub reported; the node never checks an order against an earlier one.
 
 `update` keeps its status and log in `<state dir>.upgrade/` (`status.json`, `upgrade.log`) and the previous install in
 `<state dir>.prev/`.
@@ -252,7 +255,8 @@ The state directory (0700) holds:
 
 1. `exec` says the device has not taken the order: the device is off, offline, or its node is down. On the device,
    `sudo device-access check`, then the log ([Files](#the-device)).
-2. `expired: <device> did not take the order in time`: the same; nothing ran, so the order can be sent again.
+2. `expired: <device> did not take the order in time: ...`: the same, or the device ran other orders for the 300 s;
+   nothing ran, so the order can be sent again.
 3. `taken, no answer`: the device took the order and its answer did not come. The command may have run: look before
    sending a changing command again.
 4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
@@ -265,7 +269,7 @@ The state directory (0700) holds:
 
 1. The hub holds the owner key and reads every command and its output: orders and answers are signed, not encrypted.
    What that means: [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md).
-2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest.
+2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest, which expire after 300 s.
 3. A device that is offline for the 300 s of an order's life misses it: nothing queues longer.
 4. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
    (`join --no-service`, then `run`).

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -20,8 +21,8 @@ const (
 	unloadWait    = 10 * time.Second
 )
 
-// PATH is that of macOS's /etc/paths, so that exec finds /usr/local/bin; launchd's own default lacks it. dir holds no
-// character XML would read as markup: join checks it.
+// PATH has /usr/local/bin, which launchd's default lacks, after the system's directories: a root command finds the
+// system's tools first. dir holds no character XML would read as markup: join checks it.
 func plistText(dir string) string {
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,7 +40,7 @@ func plistText(dir string) string {
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
@@ -64,6 +65,25 @@ func requireAdmin() error {
 }
 
 func requireServiceManager() error { return nil }
+
+// requireRootOnly fails unless path and every directory above it that exists are root's and writable by root alone:
+// launchd runs the binary as root, and Homebrew on Intel made /usr/local/bin a user's.
+func requireRootOnly(path string) error {
+	for ; ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist): // join makes it, as root
+		case err != nil:
+			return err
+		case info.Sys().(*syscall.Stat_t).Uid != 0 || info.Mode()&(os.ModeSymlink|0o022) != 0:
+			return fmt.Errorf("%s must be root's, not a link, and not writable by group or others (it is %v, owner uid %d): "+
+				"another user could swap the binary the service runs as root", path, info.Mode(), info.Sys().(*syscall.Stat_t).Uid)
+		}
+		if path == "/" {
+			return nil
+		}
+	}
+}
 
 // bootout first, so that launchd reads the new plist; enable undoes a disable, which would make bootstrap fail.
 func startService(dir string) error {

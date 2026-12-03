@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 const (
@@ -30,8 +31,9 @@ type fakeHub struct {
 	dir string // the node's state directory, set by the rig
 
 	mu        sync.Mutex
-	queue     []takenOrder // the orders the next node_take hands out
+	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
 	hubAhead  time.Duration
+	expired   int // node_take answers this many takes 401, as for a session that ended
 	password  func() (int, string)
 	refresh   func() (int, string)
 	joinReply func(body string) (int, string)
@@ -96,11 +98,17 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &args)
 		h.takes <- args.Version
 		h.mu.Lock()
-		orders, _ := json.Marshal(h.queue)
-		if h.queue == nil {
-			orders = []byte("[]")
+		if h.expired > 0 {
+			h.expired--
+			h.mu.Unlock()
+			status, reply = 401, `{"code":"PGRST303","message":"JWT expired"}`
+			break
 		}
-		h.queue = nil
+		orders := []byte("[]")
+		if len(h.queue) > 0 {
+			orders, _ = json.Marshal(h.queue[:1])
+			h.queue = h.queue[1:]
+		}
 		now := unixSeconds(time.Now().Add(h.hubAhead))
 		h.mu.Unlock()
 		status, reply = 200, fmt.Sprintf(`{"now": %.6f, "orders": %s}`, now, orders)
@@ -108,6 +116,10 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.mustBeStored(token, "node_answer")
 		var answer nodeAnswer
 		_ = json.Unmarshal(body, &answer)
+		if len(answer.Signed) > wire.MaxAnswerBytes {
+			status, reply = 400, `{"code":"P0001","message":"the answer is empty or over 256 KiB"}`
+			break
+		}
 		h.answers <- answer
 		status, reply = 200, ""
 	case "/functions/v1/hub/join?":

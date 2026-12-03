@@ -102,7 +102,7 @@ Supabase's [pricing page](https://supabase.com/pricing), read on 2026-12-03, quo
 3. Edge Function invocations: "500,000 included". One per order, `add`, `status` and member command.
 4. Realtime messages: "2 Million included". An order makes a few: new, taken and answered, to the device and to the
    member.
-5. "500 MB database size". An answer holds up to 64 KiB of output, kept 7 days.
+5. "500 MB database size". An answer holds up to 30 KiB of output, kept 7 days.
 6. "50,000 monthly active users". Every device is a user.
 
 ## Updating the hub

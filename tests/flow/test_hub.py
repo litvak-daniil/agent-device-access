@@ -2,10 +2,12 @@
 joined with the line `add` prints and run as `device-access run` processes. conftest.py says how to run it."""
 
 import json
+import os
 import secrets
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +16,7 @@ from tests.flow.conftest import TEST_VERSION, World
 from tests.flow.contract import (
     ANSWER_GRACE_S,
     EXEC_FAILED,
+    EXEC_OUTPUT_LIMIT,
     INFO_FACTS,
     KIND_NOT_ALLOWED,
     NOT_TAKEN_YET,
@@ -101,7 +104,7 @@ def refusals(world: World) -> list[Refusal]:
             ["exec", world.info_only.name, "--", "id"],
             f"the device {world.info_only.name} does not allow exec",
         ),
-        Refusal("person", ["info", unknown], f"the hub answered 404: no device {unknown}"),
+        Refusal("person", ["info", unknown], f"your rule does not name the device {unknown}"),
     ]
 
 
@@ -141,6 +144,15 @@ def test_an_exec_past_its_timeout_is_interrupted_with_the_output_so_far(flow: Hu
     assert f"device-access: {world.every_kind.name} interrupted the order: timed out" in done.stderr
 
 
+def test_an_output_that_json_escapes_six_fold_comes_back_cut_to_the_limit(flow: HubFlow, world: World) -> None:
+    """JSON writes "<" as 6 bytes; the signed answer of the longest output still fits node_answer's 256 KiB."""
+    done = flow.owner.run("exec", world.every_kind.name, "--", "head -c 70000 /dev/zero | tr '\\000' '<'")
+
+    assert done.returncode == 0, done.stderr
+    header = f"[device-access: output cut to its last {EXEC_OUTPUT_LIMIT} of 70000 bytes]\n"
+    assert done.stdout == header + "<" * EXEC_OUTPUT_LIMIT
+
+
 def test_a_removed_member_is_refused_at_once(flow: HubFlow, world: World) -> None:
     member = flow.add_agent("leaving", [world.every_kind], ["info"])
     assert member.run("info", world.every_kind.name).returncode == 0
@@ -176,7 +188,7 @@ def test_a_removed_device_gets_no_order_and_its_login_is_refused(flow: HubFlow) 
 
 
 def test_a_device_back_after_a_stop_takes_the_orders_it_missed_and_runs_them_one_by_one(flow: HubFlow) -> None:
-    """Both orders are taken together; the second waits for the first, past its own seen-taken + 30 s."""
+    """The second order waits for the first, longer than the 30 s of grace a taken order's answer gets."""
     device = flow.add_device("missed", ["info", "exec"])
     device.stop()
 
@@ -201,6 +213,18 @@ def test_a_device_back_after_a_stop_takes_the_orders_it_missed_and_runs_them_one
     assert kinds == ["exec", "info"]
 
 
+def test_two_members_exec_on_one_device_at_once_and_the_runs_do_not_overlap(flow: HubFlow, world: World) -> None:
+    """A device runs one command at a time: each run prints the second it started and the second it ended."""
+    timed = "date +%s; sleep 2; date +%s"
+    calls = [flow.owner.start("exec", world.every_kind.name, "--", timed)]
+    calls.append(world.person.start("exec", world.every_kind.name, "--", timed))
+    done = [call.finish() for call in calls]
+
+    assert [(run.returncode, run.stderr) for run in done] == [(0, ""), (0, "")]
+    first, second = ([int(at) for at in run.stdout.split()] for run in done)
+    assert first[1] <= second[0] or second[1] <= first[0], done
+
+
 def test_a_node_killed_during_an_exec_answers_it_interrupted_when_it_restarts(flow: HubFlow) -> None:
     device = flow.add_device("killed", ["exec"])
     running = flow.owner.start("exec", device.name, "--", "echo started; sleep 20")
@@ -217,6 +241,32 @@ def test_a_node_killed_during_an_exec_answers_it_interrupted_when_it_restarts(fl
     assert (entry["decision"], entry["reason"]) == ("interrupted", "node restarted while running")
     assert not (device.directory / "running.json").exists()
     assert (after.returncode, after.stdout) == (0, "back\n")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_node_stopped_during_an_exec_kills_the_command_and_answers_it_interrupted(
+    flow: HubFlow, tmp_path: Path
+) -> None:
+    device = flow.add_device("stopped", ["exec"])
+    child = tmp_path / "child.pid"
+    running = flow.owner.start("exec", device.name, "--", f"sleep 30 & echo $! > {child}; wait")
+    until(lambda: child.exists() and child.read_text().strip() != "", "the command starts its child", RESTART_ANSWER_S)
+    pid = int(child.read_text())
+
+    device.stop()
+    done = running.finish()
+
+    assert (done.returncode, done.stdout) == (EXEC_FAILED, "")
+    assert f"device-access: {device.name} interrupted the order: node stopped while running" in done.stderr
+    assert not (device.directory / "running.json").exists()
+    until(lambda: not alive(pid), f"the command's child {pid} ends with the node", 5.0)
 
 
 def test_orders_in_parallel_from_several_members_reach_the_right_devices(flow: HubFlow, world: World) -> None:

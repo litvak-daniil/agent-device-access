@@ -12,7 +12,8 @@ import (
 const (
 	execDefaultTimeoutS = 60
 	execMaxTimeoutS     = 600
-	execOutputLimit     = 64 << 10
+	// The signed answer is b64 of JSON, which writes a byte as at most 6 ("\u0000"): 30 KiB fits wire.MaxAnswerBytes.
+	execOutputLimit = 30 << 10
 	// A background child may hold the output pipe after the shell exits; the answer waits this long for it.
 	execPipeWait = time.Second
 )
@@ -41,20 +42,23 @@ func parseExecArgs(args map[string]json.RawMessage) (execArgs, bool) {
 
 // state is nil only when the shell did not start.
 type shellRun struct {
-	state    *os.ProcessState
-	err      error
-	timedOut bool
+	state  *os.ProcessState
+	err    error
+	killed bool
 }
 
-func runExec(args execArgs) outcome {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(args.timeoutS)*time.Second)
+// runExec runs the command until it ends, its timeout or ctx ends, the node's stop.
+func runExec(ctx context.Context, args execArgs) outcome {
+	limited, cancel := context.WithTimeout(ctx, time.Duration(args.timeoutS)*time.Second)
 	defer cancel()
 	output := &tailBuffer{limit: execOutputLimit}
-	run := runShell(ctx, args.cmd, output)
-	if run.state == nil {
+	run := runShell(limited, args.cmd, output)
+	switch {
+	case ctx.Err() != nil:
+		return outcome{decision: "interrupted", reason: stoppedWhileRunning, output: output.text()}
+	case run.state == nil:
 		return outcome{decision: "refused", reason: "cannot start " + shellName, output: run.err.Error()}
-	}
-	if run.timedOut {
+	case run.killed:
 		return outcome{decision: "interrupted", reason: "timed out", output: output.text()}
 	}
 	code := exitCode(run.state)

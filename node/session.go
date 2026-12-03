@@ -12,7 +12,11 @@ import (
 	"github.com/litvak-daniil/agent-device-access/hub"
 )
 
-const refreshBefore = 5 * time.Minute
+const (
+	refreshBefore = 5 * time.Minute
+	// Timers stop while the machine sleeps: the session's due time is read again at least this often.
+	refreshCheckEvery = time.Minute
+)
 
 // loginRetry is a variable so that a test does not wait it out.
 var loginRetry = 10 * time.Minute
@@ -26,6 +30,8 @@ func (n *Node) currentLogin() login {
 // signIn refreshes the stored session, or logs in with the password when there is none or the refresh fails. The new
 // session is in login.json before anything uses it: the hub may have revoked the refresh token it replaces.
 func (n *Node) signIn(ctx context.Context) error {
+	n.signing.Lock() // the listener and the worker: one refresh token is used once
+	defer n.signing.Unlock()
 	current := n.currentLogin()
 	var session hub.Session
 	err := errors.New("no stored session")
@@ -72,6 +78,15 @@ func (n *Node) signInUntilDone(ctx context.Context) {
 func (n *Node) untilRefresh() time.Duration {
 	expires := time.Unix(n.currentLogin().ExpiresAt, 0)
 	return expires.Add(-refreshBefore).Sub(n.clock.now())
+}
+
+// hubStatus is the status of the hub's reply that err is, else 0.
+func hubStatus(err error) int {
+	var hubErr *hub.Error
+	if errors.As(err, &hubErr) {
+		return hubErr.Status
+	}
+	return 0
 }
 
 // refusedByHub is a 4xx reply that trying again soon will not change; retryable lists 4xx statuses that it may.

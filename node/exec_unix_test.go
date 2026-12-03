@@ -3,6 +3,9 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 func TestExecReturnsCombinedOutputAndExitCode(t *testing.T) {
@@ -48,15 +53,49 @@ func TestExecTimeoutKillsTheProcessGroup(t *testing.T) {
 	}
 }
 
+func TestAStopKillsTheProcessGroupOfTheRunningCommand(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "survived")
+	ctx, stop := context.WithCancel(context.Background())
+	time.AfterFunc(500*time.Millisecond, stop)
+	result := runExec(ctx, execArgs{cmd: "(sleep 2; touch " + marker + ") & echo started; sleep 30", timeoutS: 60})
+	if result.decision != "interrupted" || result.reason != stoppedWhileRunning || result.output != "started\n" {
+		t.Fatalf("outcome %+v, want interrupted / %s with the output so far", result, stoppedWhileRunning)
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a child of the stopped command kept running: %v", err)
+	}
+}
+
 func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 	r := newRig(t)
 	answer := r.exec("x4", map[string]any{"cmd": "head -c 70000 /dev/zero | tr '\\000' a; echo END"})
-	header := "[device-access: output cut to its last 65536 of 70004 bytes]\n"
+	header := fmt.Sprintf("[device-access: output cut to its last %d of 70004 bytes]\n", execOutputLimit)
 	if !strings.HasPrefix(answer.Output, header) || !strings.HasSuffix(answer.Output, "aaaEND\n") {
 		t.Fatalf("output starts %q and ends %q", answer.Output[:60], answer.Output[len(answer.Output)-10:])
 	}
 	if len(answer.Output) != len(header)+execOutputLimit {
 		t.Fatalf("output is %d bytes, want the header plus %d", len(answer.Output), execOutputLimit)
+	}
+}
+
+// JSON writes a NUL byte as 6 ("\u0000"); the longest sender is a member and an agent of 64 characters each.
+func TestTheSignedAnswerOfTheWorstOutputFitsNodeAnswer(t *testing.T) {
+	r := newRig(t)
+	row := signed(t, ownerPriv, order("zeros", func(o *wire.Order) {
+		o.Sub = strings.Repeat("m", 64) + "/" + strings.Repeat("a", 64)
+		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"head -c 70000 /dev/zero"`)}
+	}))
+	blob, err := r.node.process(context.Background(), row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blob) > wire.MaxAnswerBytes {
+		t.Fatalf("the signed answer is %d bytes; node_answer takes at most %d", len(blob), wire.MaxAnswerBytes)
+	}
+	header := fmt.Sprintf("[device-access: output cut to its last %d of 70000 bytes]\n", execOutputLimit)
+	if answer := openAnswer(t, blob); answer.Output != header+strings.Repeat("\x00", execOutputLimit) {
+		t.Fatalf("the output starts %q and is %d bytes", answer.Output[:60], len(answer.Output))
 	}
 }
 

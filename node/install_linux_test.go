@@ -16,6 +16,7 @@ StartLimitIntervalSec=0
 ExecStart=/usr/local/bin/device-access run --dir /var/lib/device-access
 Restart=always
 RestartSec=1
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target

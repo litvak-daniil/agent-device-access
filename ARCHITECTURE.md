@@ -111,23 +111,24 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    inserts the row with its audit. [`handlers.orderRoute`](supabase/functions/hub/handlers.ts),
    [`handlers.covers`](supabase/functions/hub/handlers.ts), [`lib.makeOrder`](supabase/functions/hub/lib.ts),
    [`lib.signBlob`](supabase/functions/hub/lib.ts); SQL `hub_order_add`.
-3. **The device takes** its new orders with the hub's time, sorted by `issued_at`, one at a time.
+3. **The device takes** one order, the oldest new one, with the hub's time, and takes again after each answer.
    [`Node.work`](node/loop.go), [`Node.take`](node/loop.go), [`hubClock.observe`](node/clock.go); SQL `node_take`.
 4. **The checks**, in the contract's order; the first failure refuses. [`Node.process`](node/node.go),
    [`wire.PeekOrder`](wire/peek_order.go), [`wire.OpenOrder`](wire/payloads.go), [`Node.check`](node/node.go),
    [`hubClock.now`](node/clock.go).
 5. **Run**: `running.json` first, then the kind; `exec` in its own process group (a job object on Windows), killed at
-   the timeout, its output's tail kept. [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go),
-   [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go), [`node.runShell`](node/exec_windows.go),
-   [`node.systemInfoText`](node/info.go).
-6. **Answer**: signed, written to `answers.jsonl` and the journal, then sent until the hub takes or refuses it.
+   the timeout or a SIGTERM, its output's tail kept. [`Store.saveRunning`](node/state.go),
+   [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go),
+   [`node.runShell`](node/exec_windows.go), [`node.systemInfoText`](node/info.go).
+6. **Answer**: signed, written to `answers.jsonl` and the journal, then sent until the hub takes or refuses it; only
+   then does `running.json` go, so a restart sends an undelivered answer again.
    [`Node.finish`](node/node.go), [`wire.Sign`](wire/blob.go), [`Node.record`](node/node.go),
    [`Node.deliver`](node/loop.go), [`Client.RPC`](hub/client.go); SQL `node_answer`.
 7. **The CLI waits**: it reads the row after the subscription and on every event, rings at 5 s and every 30 s, refreshes
-   its session, reconnects once, and gives up at the expiry. [`orderWait.wait`](cli/order.go),
-   [`orderWait.next`](cli/order.go), [`orderWait.ring`](cli/order.go), [`orderWait.refresh`](cli/order.go),
-   [`orderWait.reconnect`](cli/order.go), [`orderWait.read`](cli/order.go), [`Client.Select`](hub/client.go); SQL
-   `order_ring`.
+   its session, reconnects, tries again a read or a ring that did not reach the hub, and gives up at the expiry.
+   [`orderWait.wait`](cli/order.go), [`orderWait.next`](cli/order.go), [`orderWait.ring`](cli/order.go),
+   [`orderWait.refresh`](cli/order.go), [`orderWait.reconnect`](cli/order.go), [`orderWait.read`](cli/order.go),
+   [`Client.Select`](hub/client.go); SQL `order_ring`.
 8. **The CLI checks the answer** against the node key `/order` named, the order id and the device.
    [`orderWait.answer`](cli/order.go), [`wire.OpenAnswer`](wire/payloads.go), [`wire.Open`](wire/blob.go).
 
