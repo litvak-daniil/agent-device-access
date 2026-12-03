@@ -27,9 +27,10 @@ const (
 // fakeHub is the hub's Auth, node_take, node_answer, /join and a Phoenix socket for one device. Every token the node
 // uses must already be in <dir>/login.json.
 type fakeHub struct {
-	t   *testing.T
-	url string
-	dir string // the node's state directory, set by the rig
+	t     *testing.T
+	url   string
+	close func() // closes the server, waiting for the handlers that run
+	dir   string // the node's state directory, set by the rig
 
 	mu        sync.Mutex
 	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
@@ -70,7 +71,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(srv.Close)
-	h.url = srv.URL
+	h.url, h.close = srv.URL, srv.Close
 	return h
 }
 

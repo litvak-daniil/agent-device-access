@@ -34,6 +34,9 @@ func prepareNode(t *testing.T, h *fakeHub, session login) *rig {
 	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
 	writeNodeFiles(t, r.dir, h.url, session)
 	h.dir = r.dir
+	// Cleanups run last registered first: the hub, whose handlers read login.json in r.dir, closes before TempDir
+	// removes r.dir.
+	t.Cleanup(h.close)
 	return r
 }
 
