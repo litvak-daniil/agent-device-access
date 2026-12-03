@@ -11,12 +11,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/hub"
 )
 
-var reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
-
-func backoff(failures int) time.Duration {
-	return reconnectBackoff[min(failures, len(reconnectBackoff)-1)]
-}
-
 // sleep is false when ctx ended first.
 func sleep(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -60,7 +54,7 @@ func (n *Node) listen(ctx context.Context) {
 			failures = 0
 		}
 		n.socketFailures.failed(err, time.Now())
-		sleep(ctx, backoff(failures))
+		sleep(ctx, hub.Backoff(failures))
 	}
 }
 
@@ -129,7 +123,7 @@ func (n *Node) work(ctx context.Context) {
 		}
 		n.unsent = nil
 		orders, err := n.take(ctx)
-		if hubStatus(err) == http.StatusUnauthorized { // the session ended before its time, after a sleep say
+		if hub.Status(err) == http.StatusUnauthorized { // the session ended before its time, after a sleep say
 			n.signInUntilDone(ctx)
 			n.ringWorker()
 		}
@@ -179,7 +173,7 @@ func (n *Node) deliver(ctx context.Context, d delivery) {
 	for failures := 0; ; failures++ {
 		args := map[string]string{"p_order_id": d.orderID, "p_signed": d.answer}
 		err := n.hub.RPC(context.WithoutCancel(ctx), n.currentLogin().AccessToken, "node_answer", args, nil)
-		if err == nil || refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
+		if err == nil || hub.Final(err) && hub.Status(err) != http.StatusUnauthorized { // a 401 ends with the session's refresh
 			if err != nil {
 				log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
 			}
@@ -190,7 +184,7 @@ func (n *Node) deliver(ctx context.Context, d delivery) {
 			return
 		}
 		n.answerFailures.failed(err, time.Now())
-		if !sleep(ctx, backoff(failures)) {
+		if !sleep(ctx, hub.Backoff(failures)) {
 			return
 		}
 	}

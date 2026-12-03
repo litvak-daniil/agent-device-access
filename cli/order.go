@@ -17,8 +17,6 @@ var (
 	ringAfter   = 5 * time.Second  // not taken this long after /order answered: ring the device's doorbell
 	ringEvery   = 30 * time.Second // and again while it stays new
 	answerGrace = 30 * time.Second // a taken order's answer may come until exp + timeout_s + answerGrace
-	// After any close of the socket, the next attempt waits this long (CONTRACT.md, "Realtime"); a join resets it.
-	reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
 )
 
 // placed is POST /order's reply; LastSeen is 0 when the device was never seen.
@@ -224,7 +222,7 @@ func (w *orderWait) lost() {
 		w.ch.Close()
 		w.ch = nil
 	}
-	w.reconnectAt = time.Now().Add(reconnectBackoff[min(w.failures, len(reconnectBackoff)-1)])
+	w.reconnectAt = time.Now().Add(hub.Backoff(w.failures))
 	w.failures++
 }
 
@@ -235,12 +233,6 @@ func (w *orderWait) reconnect() error {
 		w.lost()
 	}
 	return w.read()
-}
-
-// retryable is a failure to reach the hub, or its 5xx or 429: trying again later may help. A refusal is final.
-func retryable(err error) bool {
-	var refusal *hub.Error
-	return !errors.As(err, &refusal) || refusal.Status >= 500 || refusal.Status == http.StatusTooManyRequests
 }
 
 // refresh renews the session before its access token expires and gives the socket the new one, as Realtime closes a
@@ -264,11 +256,10 @@ func (w *orderWait) refresh() error {
 func (w *orderWait) ring(say bool) error {
 	var status string
 	err := w.c.RPC(w.ctx, w.s.AccessToken, "order_ring", map[string]string{"p_order_id": w.placed.OrderID}, &status)
-	if err != nil && retryable(err) {
+	if err != nil && !hub.Final(err) {
 		return nil
 	}
-	var refusal *hub.Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest {
+	if hub.Status(err) == http.StatusBadRequest {
 		return w.read() // "not your order": the order is gone, and the read of its row says so
 	}
 	if err != nil {
@@ -288,8 +279,8 @@ func (w *orderWait) ring(say bool) error {
 // tried again after a backoff, until the wait ends.
 func (w *orderWait) read() error {
 	rows, err := w.fetch()
-	if err != nil && retryable(err) && !w.exp.IsZero() {
-		w.readErr, w.readAgainAt = err, time.Now().Add(reconnectBackoff[min(w.readFails, len(reconnectBackoff)-1)])
+	if err != nil && !hub.Final(err) && !w.exp.IsZero() {
+		w.readErr, w.readAgainAt = err, time.Now().Add(hub.Backoff(w.readFails))
 		w.readFails++
 		return nil
 	}
