@@ -145,6 +145,23 @@ func TestQueuedOrdersAreTakenOneByOneAfterOneDoorbell(t *testing.T) {
 	}
 }
 
+// After a sleep the session may end before the node's timer says so: a 401 from node_take signs in at once.
+func TestA401FromNodeTakeSignsInAndTakesAgain(t *testing.T) {
+	h := newFakeHub(t)
+	startNode(t, h, joinedLogin)
+	receive(t, h.joins, 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // the takes of the connect, the join reply and Subscribed
+	receive(t, h.grants, time.Second)  // the first login
+	h.lock(func() (int, string) { h.expired = 1; return 0, "" })
+	row := signed(t, ownerPriv, order("after401", nil))
+	h.add(row)
+	h.doorbell(row.OrderID, "new")
+	if grant := receive(t, h.grants, 5*time.Second); grant != "refresh_token" {
+		t.Fatalf("the grant after the 401: %s", grant)
+	}
+	expectAnswer(t, h, row, "accepted", "hi")
+}
+
 func TestAReconnectTakesTheOrderWhoseDoorbellWasMissed(t *testing.T) {
 	h := newFakeHub(t)
 	r := startNode(t, h, joinedLogin)

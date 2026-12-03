@@ -33,6 +33,7 @@ type fakeHub struct {
 	mu        sync.Mutex
 	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
 	hubAhead  time.Duration
+	expired   int // node_take answers this many takes 401, as for a session that ended
 	password  func() (int, string)
 	refresh   func() (int, string)
 	joinReply func(body string) (int, string)
@@ -97,6 +98,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &args)
 		h.takes <- args.Version
 		h.mu.Lock()
+		if h.expired > 0 {
+			h.expired--
+			h.mu.Unlock()
+			status, reply = 401, `{"code":"PGRST303","message":"JWT expired"}`
+			break
+		}
 		orders := []byte("[]")
 		if len(h.queue) > 0 {
 			orders, _ = json.Marshal(h.queue[:1])

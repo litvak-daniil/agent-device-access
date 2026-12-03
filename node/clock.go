@@ -15,17 +15,24 @@ type hubClock struct {
 
 // mid carries Go's monotonic reading, so a step of the local wall clock does not move the corrected time.
 type clockSample struct {
-	mid time.Time     // halfway between sending the take and receiving its reply
-	rtt time.Duration // the round trip
-	hub time.Time     // the hub's time in the reply
+	mid  time.Time     // halfway between sending the take and receiving its reply
+	wall time.Time     // mid without the monotonic reading
+	rtt  time.Duration // the round trip
+	hub  time.Time     // the hub's time in the reply
 }
 
-const clockSamplesFor = time.Hour
+const (
+	clockSamplesFor = time.Hour
+	// The monotonic clock stops while the machine sleeps (darwin, linux); the wall clock this far ahead of it means a
+	// sleep, after which no sample gives the hub's time.
+	clockSleptAfter = 10 * time.Second
+)
 
 // observe returns whether the take's time is the latest yet.
 func (c *hubClock) observe(sent, received time.Time, hubNow float64) bool {
 	rtt := received.Sub(sent)
-	sample := clockSample{mid: sent.Add(rtt / 2), rtt: rtt, hub: time.Unix(0, int64(hubNow*1e9))}
+	mid := sent.Add(rtt / 2)
+	sample := clockSample{mid: mid, wall: mid.Round(0), rtt: rtt, hub: time.Unix(0, int64(hubNow*1e9))}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kept := []clockSample{sample}
@@ -52,6 +59,9 @@ func (c *hubClock) latestTime() time.Time {
 func (c *hubClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(c.samples) > 0 && time.Since(c.samples[0].wall)-time.Since(c.samples[0].mid) > clockSleptAfter {
+		c.samples = nil
+	}
 	now := time.Now()
 	if len(c.samples) > 0 {
 		best := c.samples[0] // the newest, kept even when it is older than an hour

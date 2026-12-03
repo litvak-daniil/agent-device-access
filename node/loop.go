@@ -76,13 +76,16 @@ func (n *Node) listenOnce(ctx context.Context) (joined bool, err error) {
 	defer n.up.Store(false)
 	n.ringWorker()
 	for {
-		wait, cancel := context.WithTimeout(ctx, n.untilRefresh())
+		wait, cancel := context.WithTimeout(ctx, min(n.untilRefresh(), refreshCheckEvery))
 		event, err := ch.Next(wait)
 		cancel()
 		if ctx.Err() != nil {
 			return joined, ctx.Err()
 		}
-		if err != nil { // the session is due for its refresh
+		if err != nil && n.untilRefresh() > 0 {
+			continue
+		}
+		if err != nil {
 			n.signInUntilDone(ctx)
 			if err := ch.SetToken(n.currentLogin().AccessToken); err != nil {
 				return joined, err
@@ -123,6 +126,10 @@ func (n *Node) work(ctx context.Context) {
 		}
 		n.unsent = nil
 		orders, err := n.take(ctx)
+		if hubStatus(err) == http.StatusUnauthorized { // the session ended before its time, after a sleep say
+			n.signInUntilDone(ctx)
+			n.ringWorker()
+		}
 		if err != nil {
 			n.takeFailures.failed(err, time.Now())
 			continue

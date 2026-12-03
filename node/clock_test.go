@@ -51,3 +51,14 @@ func TestTheClockNeverReadsBeforeTheLatestTimeATakeReported(t *testing.T) {
 		t.Fatalf("the clock reads %v, before the latest time a take reported", got)
 	}
 }
+
+// The take was an hour ago by the hub's and the wall clock, and the machine slept since: the monotonic clock stopped.
+func TestASleepDropsTheClockSamples(t *testing.T) {
+	var c hubClock
+	now := time.Now()
+	c.observe(now, now, unixSeconds(now)-3600)
+	c.samples[0].wall = c.samples[0].wall.Add(-time.Hour)
+	if offset := c.now().Sub(time.Now()); offset < -time.Second {
+		t.Fatalf("the clock is %v behind: it counts the hour slept by the monotonic clock", -offset)
+	}
+}

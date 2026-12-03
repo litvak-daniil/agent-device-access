@@ -35,8 +35,9 @@ type Node struct {
 	hub     *hub.Client
 	clock   hubClock
 
-	mu    sync.Mutex
-	login login
+	mu      sync.Mutex
+	login   login
+	signing sync.Mutex
 
 	up   atomic.Bool   // the Realtime channel is joined
 	ring chan struct{} // holds a token while a take is wanted
