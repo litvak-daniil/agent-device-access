@@ -53,10 +53,17 @@ environment; any value serves a local stack.
 says what it keeps in the state dir and how it starts `supabase functions serve`. Run both when a change touches
 `supabase/`; they are not in CI.
 
-### Tests on a VM and on real devices
+### The flow tests
 
-The tests in `tests/flow` drive a Lima VM as a Linux device and are deselected by default: `pyproject.toml` lists
-their markers, each with the command that runs it. The device smoke
-([`device-smoke.yml`](.github/workflows/device-smoke.yml), its steps in
-[`tests/smoke/device_smoke.py`](tests/smoke/device_smoke.py)) installs the node as a real service on a GitHub runner of
-each OS. Say in the pull request which of these you ran.
+The flow tests in `tests/flow` are not in CI and are deselected by default. They run the real binary as the owner,
+members and devices against a real hub, and each writes a masked transcript, headed by its replay command, to
+`tests/flow/transcripts/<UTC date>/` (git ignores it). Set up the local stack as above and as the docstring of
+`tests/flow/conftest.py` says, set `DEVICE_ACCESS_TEST_HUB` and `DEVICE_ACCESS_TEST_OWNER_FILE`, then run:
+
+    uv run pytest -m hub tests/flow        # about a minute: owner, members, devices, refusals, removal, restarts
+    uv run pytest -m slow tests/flow       # 5 minutes: an order nobody takes rings and expires
+    uv run pytest -m refresh tests/flow    # a stack started with short sessions, see test_refresh.py
+    uv run pytest -m vm tests/flow         # the Lima VM device-access-test installs the service, see test_vm.py
+
+`supabase/functions/hub/testdata/vectors.json` is made by `lib.test.ts`, and `go test ./wire` opens it in Go. Say in
+the pull request which of these you ran.
