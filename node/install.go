@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -37,6 +38,16 @@ type installPaths struct {
 func (p installPaths) prevDir() string    { return p.stateDir + ".prev" }
 func (p installPaths) swapDir() string    { return p.stateDir + ".swap" }
 func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
+
+// uninstalled is what uninstall removes. A snapshot keeps owned[i] as <snapshot>/<i>: the state's copy holds login.json.
+func (p installPaths) uninstalled(purge bool) []string {
+	state := strconv.Itoa(slices.Index(p.owned, p.stateDir))
+	paths := append(slices.Clone(p.removed), filepath.Join(p.prevDir(), state, loginFile), filepath.Join(p.swapDir(), state, loginFile))
+	if purge {
+		paths = append(paths, p.purged...)
+	}
+	return paths
+}
 
 func upgradeDirs(stateDir string) []string {
 	p := installPaths{stateDir: stateDir}
@@ -175,11 +186,7 @@ func Uninstall(purge bool, print func(string)) error {
 	if err != nil {
 		return err
 	}
-	paths := installed.removed
-	if purge {
-		paths = append(slices.Clone(paths), installed.purged...)
-	}
-	for _, path := range paths {
+	for _, path := range installed.uninstalled(purge) {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
