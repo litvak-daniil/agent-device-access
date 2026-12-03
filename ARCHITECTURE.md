@@ -39,9 +39,9 @@ vectors.
 
 ## From a command to its code
 
-[`cli.Main`](cli/cli.go) maps an error to exit 1 and a usage error to exit 2; `exec` returns the device's code as
-`exitCode`. [`cli.dispatch`](cli/cli.go) runs a device's command (the table `deviceCommands`) without opening anything;
-every other command first opens the store and the hub link ([`cli.openEnv`](cli/session.go),
+[`cli.Main`](cli/cli.go) maps an error to exit 1 (255 for `exec`) and a usage error to exit 2; `exec` returns the
+device's code as `exitCode`. [`cli.dispatch`](cli/cli.go) runs a device's command (the table `deviceCommands`) without
+opening anything; every other command first opens the store and the hub link ([`cli.openEnv`](cli/session.go),
 [`cli.openStore`](cli/store.go)), so that a bad configuration is the error. A command that calls the hub gets a session
 from [`env.connect`](cli/session.go): the kept one, refreshed by [`env.fresh`](cli/session.go) when less than 5 minutes
 are left, else a login with `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD`, kept by [`env.keep`](cli/session.go).

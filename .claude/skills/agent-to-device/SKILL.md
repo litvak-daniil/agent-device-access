@@ -62,8 +62,8 @@ With them set, every command logs in by itself and keeps the session. You need n
    Never read the device's `login.json` or `node-key.txt` (Linux `/var/lib/device-access/`, macOS
    `/var/db/device-access/`, Windows `%ProgramData%\device-access\`). `add`, `remove`, `member`, `update` and `link`
    are the owner's commands: run one only when the owner asks you to.
-4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
-   command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
+4. Output is capped at the last 30 KiB (30720 bytes), with a first line `[device-access: output cut ...]` when cut:
+   narrow the command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
 5. One order runs at a time on a device, and a long command holds everything else sent to it. On Linux, something
    longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with `journalctl -u <name>`; on
    macOS and Windows, split it into commands under 600 s, or tell the owner.
@@ -83,21 +83,21 @@ Every message of `device-access` itself starts with `device-access:` on stderr. 
    5. `wrong host`, `bad order` or `bad order signature`: something between you and the device is wrong. Stop and
       tell the owner.
 3. 255 and `<device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
-   `node restarted while running`: the device restarted during the command, which never ran to its end and is never
-   repeated by itself.
-4. 1 and `expired: <device> did not take the order in time`: the device did not pick the order up within 5 minutes
+   `node stopped while running` or `node restarted while running`: the device's node stopped or restarted during the
+   command, which never ran to its end and is never repeated by itself.
+4. 255 and `expired: <device> did not take the order in time`: the device did not pick the order up within 5 minutes
    (it is off, offline, or its node is down); before that, stderr said `<device> has not taken the order yet`. Nothing
    ran, so the order can be sent again later. Tell the owner when it stays so.
-5. 1 and `taken, no answer: ...`, or `the hub's realtime closed twice ...; order <id> may still run on <device>`: the
-   device took the order and no answer came. The command may have run or may still run: do not repeat a changing
-   command; look at its effect with a read-only one first.
-6. 1 and `the hub refused: <reason>`: your rule (`your rule does not name the device ...`, `your rule does not allow
+5. 255 and `taken, no answer: ...`, or `the hub could not be reached to read order <id> by its deadline: ...`: the
+   device took the order, or may have, and no answer came. The command may have run or may still run: do not repeat a
+   changing command; look at its effect with a read-only one first.
+6. 255 and `the hub refused: <reason>`: your rule (`your rule does not name the device ...`, `your rule does not allow
    exec`, `the device ... does not allow exec`, `you are not a member of this hub`). Nothing was sent. Tell the owner;
    do not look for another way in.
-7. 1 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
-8. 1 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
+7. 255 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
+8. 255 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
    DEVICE_ACCESS_PASSWORD go together`, or `no hub link`: the environment is wrong or your login was removed. Ask the
    owner.
-9. 1 and `is not signed by <device>'s node key` or `does not name <device> and the node key`: the answer cannot be
+9. 255 and `is not signed by <device>'s node key` or `does not name <device> and the node key`: the answer cannot be
    relied on. Stop and tell the owner; do not repeat a changing command.
 10. 2: a usage error; the list of commands is on stderr.

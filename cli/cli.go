@@ -1,6 +1,5 @@
 // Package cli is the command line of the owner, a member and the device (CONTRACT.md, "The CLI").
-// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 when the order was refused or
-// interrupted.
+// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 for any other failure, as ssh does.
 package cli
 
 import (
@@ -124,6 +123,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	out.say("device-access: %v", err)
+	if args[0] == "exec" {
+		return execFailed
+	}
 	return 1
 }
 

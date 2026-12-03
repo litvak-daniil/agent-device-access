@@ -1,6 +1,6 @@
 """The numbers and sentences of CONTRACT.md the flow tests check."""
 
-EXEC_FAILED = 255  # "The CLI" 3: exec's exit when the order was refused or interrupted
+EXEC_FAILED = 255  # "The CLI" 3: exec's exit for every failure but a usage error and the command's own code
 ORDER_LIFE_S = 300  # "Payloads" 1: exp is issued_at + 300
 RING_AFTER_S = 5.0  # "An order's life" 5: not taken 5 s after /order answered, the CLI rings and says so
 ANSWER_GRACE_S = 30.0  # "An order's life" 7: a taken order's answer may come until exp + timeout_s + 30

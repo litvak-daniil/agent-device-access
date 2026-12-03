@@ -334,7 +334,7 @@ func runLogout(e *env, args []string) error {
 	if len(args) != 0 {
 		return errUsage
 	}
-	kept, found, err := readJSON[keptSession](e.store, sessionAccount)
+	kept, found, err := readJSON[keptSession](e.store, sessionItem())
 	if err != nil {
 		return err
 	}
@@ -347,7 +347,7 @@ func runLogout(e *env, args []string) error {
 	} else if err := hub.New(e.link).Auth(context.Background(), kept.AccessToken, http.MethodPost, "/logout?scope=local", nil, nil); err != nil {
 		e.out.say("the hub did not end the session (%v); it stays valid there until it expires", err)
 	}
-	if err := e.store.Delete(sessionAccount); err != nil {
+	if err := e.store.Delete(sessionItem()); err != nil {
 		return err
 	}
 	e.out.say("deleted the session of %s from %s; device-access login logs in again", kept.Email, e.store.Where())

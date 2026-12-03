@@ -2,6 +2,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,17 @@ const (
 	linkAccount    = "hub-link" // the hub link login <hub link> kept, a JSON string
 	sessionAccount = "session"  // a keptSession
 )
+
+// sessionItem is the store item of the session: a login from DEVICE_ACCESS_EMAIL has one of its own, so that an agent
+// never replaces the session of a person on the same OS user.
+func sessionItem() string {
+	email := os.Getenv(emailEnv)
+	if email == "" {
+		return sessionAccount
+	}
+	sum := sha256.Sum256([]byte(strings.ToLower(email))) // an email has characters outside the store's safeText
+	return sessionAccount + "-" + hex.EncodeToString(sum[:])
+}
 
 // refreshBefore: a session with less left is refreshed before it is used, and again while an order waits.
 const refreshBefore = 5 * time.Minute
@@ -69,7 +82,7 @@ func (e *env) connect() (*hub.Client, hub.Session, error) {
 	if (email == "") != (password == "") {
 		return nil, hub.Session{}, fmt.Errorf("%s and %s go together: set both, or neither", emailEnv, passwordEnv)
 	}
-	kept, found, err := readJSON[keptSession](e.store, sessionAccount)
+	kept, found, err := readJSON[keptSession](e.store, sessionItem())
 	if err != nil {
 		return nil, hub.Session{}, err
 	}
@@ -111,7 +124,7 @@ func (e *env) fresh(c *hub.Client, s hub.Session) (hub.Session, error) {
 }
 
 func (e *env) keep(s hub.Session) error {
-	return writeJSON(e.store, sessionAccount, keptSession{Hub: e.link.URL, Session: s})
+	return writeJSON(e.store, sessionItem(), keptSession{Hub: e.link.URL, Session: s})
 }
 
 // function calls a route of the hub's function with the session.

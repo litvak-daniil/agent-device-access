@@ -25,7 +25,7 @@ enable_manual_linking = false
 enabled = true
 
 [auth.external.google]
-# On: `device-access login` opens Google, its one provider (design §3.11). The owner's Google OAuth client (a "Web
+# On: `device-access login` opens Google by default (design §3.11). The owner's Google OAuth client (a "Web
 # application" client, supabase/README.md step 4) gives both values; they are read from the shell at `supabase config
 # push` (`supabase config validate` lists them as a check waiting on the env).
 enabled = true
@@ -33,7 +33,7 @@ client_id = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)"
 
 [auth.external.github]
-# Off: Google is the one provider `device-access login` opens.
+# Off: turned on here, it serves `device-access login --provider github`.
 enabled = false
 client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"

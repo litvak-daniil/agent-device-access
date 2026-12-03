@@ -117,7 +117,8 @@ def test_the_hub_refuses_what_a_rule_or_a_device_does_not_allow_and_no_order_rea
 
     for refusal in refusals(world):
         done = users[refusal.who].run(*refusal.args)
-        assert (done.returncode, done.stdout) == (1, ""), refusal
+        exit_code = EXEC_FAILED if refusal.args[0] == "exec" else 1
+        assert (done.returncode, done.stdout) == (exit_code, ""), refusal
         assert refusal.says in done.stderr, refusal
 
     assert {device.name: len(device.journal()) for device in devices} == journals_before

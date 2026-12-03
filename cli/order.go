@@ -267,6 +267,10 @@ func (w *orderWait) ring(say bool) error {
 	if err != nil && retryable(err) {
 		return nil
 	}
+	var refusal *hub.Error
+	if errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest {
+		return w.read() // "not your order": the order is gone, and the read of its row says so
+	}
 	if err != nil {
 		return refused(err)
 	}
