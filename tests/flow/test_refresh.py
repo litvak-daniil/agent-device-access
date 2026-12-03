@@ -2,16 +2,18 @@
 tokens they got, by refreshing and handing the new token to their channels (CONTRACT.md "Realtime", "Node behaviour"
 3).
 
-It needs a hub whose access tokens live 6 minutes, so that the first tokens expire within the test. The local stack,
-from the repository root (the variables of config.toml as in conftest.py, and the services the stack runs without):
+It needs a hub whose access tokens live 6 minutes, so that the first tokens expire within the test; the CLI and the
+node refresh with 5 minutes left (cli/session.go, node/session.go), so they refresh every minute. The local stack, from
+the repository root (config.toml reads the Google sign-in's two variables; any value does locally):
 
     supabase stop
+    export SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID=local SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET=local
     SUPABASE_AUTH_JWT_EXPIRY=360 supabase start \\
       -x storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor
     supabase functions serve --env-file <state dir>/functions.env    # in the background
     uv run pytest -m refresh tests/flow
 
-and the same without SUPABASE_AUTH_JWT_EXPIRY afterwards. The CLI refuses sessions of 300 s or less.
+and the same without SUPABASE_AUTH_JWT_EXPIRY afterwards. The CLI refuses sessions of 5 minutes or less.
 """
 
 import time
