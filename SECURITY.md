@@ -35,10 +35,16 @@ Pre-1.0: only the newest release and `main` get security fixes. A fix that chang
 
 The hub signs orders with the owner key, so whoever controls the hub controls every device that joined it: the
 Supabase account, whoever can deploy its function or read its secrets, whoever holds its secret key or can write its
-tables (a row in `hub_members` makes a member), and Supabase as the operator. Such a party can run any command of a
-kind a device allows on every device, read every command and output (signed, not encrypted, kept 7 days), and show a
-member a made-up answer, since the hub names the node key the CLI checks. It cannot run a kind a device did not allow
-at join, make a device trust another owner key, or learn a node key [CONTRACT "Parties and keys", "Node checks"].
+tables (a row in `hub_members` makes a member), and Supabase as the operator. Such a party:
+
+1. can run any command of a kind a device allows, on every device: `exec` is root;
+2. reads every command and every output: orders and answers are signed, not encrypted;
+3. names the node key a member's CLI checks answers against, so it can show a member a made-up answer;
+4. can refuse, delay or drop any order.
+
+It cannot run a kind a device did not allow at join (the kinds live in the device's own `node.json`), make a device
+trust another owner key, learn a node key, or erase the device's own record of what it ran (`journal.jsonl`)
+[CONTRACT "Parties and keys", "Node checks"].
 
 Protect the hub: a second factor on the Supabase account, few people with access to the project, `OWNER_SEED`
 generated in a pipe and never stored ([`docs/hub.md`](docs/hub.md)), and `device-access mfa enroll` for the owner.

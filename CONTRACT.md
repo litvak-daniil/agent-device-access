@@ -1,7 +1,7 @@
 # agent-device-access contract v4: one Supabase project, the hub
 
-Status: v4, being built on the branch `hub-v4`; v3 (a pass checked on the device, a DHT board and Nostr relays) is in
-git history. Everything here is bytes on the wire, rows in the hub and files on disk.
+Status: v4, being built on the branch `hub-v4`; v3 is in git history. Everything here is bytes on the wire, rows in
+the hub and files on disk.
 
 The **hub** is one Supabase project. Auth logs in the owner, the members (people and agents) and the devices.
 Postgres holds the rules, the devices and the orders with their answers. One Edge Function, `hub`, checks a member's

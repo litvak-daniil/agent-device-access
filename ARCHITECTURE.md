@@ -1,8 +1,7 @@
 # How agent-device-access is built
 
-For someone who will read or change the code. This file names the modules, how they meet, and the code of every step
-from a command to its effect; [`CONTRACT.md`](CONTRACT.md) says what goes over the wire and onto disk, and the code
-follows it. A code reference is a link whose text is `package.Function` or `Type.Method` and whose target is the file
+For someone who will read or change the code: the modules, how they meet, and the code of every step from a command
+to its effect. What goes over the wire and onto disk is in [`CONTRACT.md`](CONTRACT.md). A code reference is a link whose text is `package.Function` or `Type.Method` and whose target is the file
 that declares it, as [`Node.process`](node/node.go); in the hub's TypeScript, `module.function`, as
 [`handlers.orderRoute`](supabase/functions/hub/handlers.ts). `go test ./internal/archdoc` fails when such a link names
 a file or a declaration that is not there.
@@ -20,10 +19,10 @@ a file or a declaration that is not there.
 5. `wire`: signed blobs and the payloads (order, answer, invite), names, kinds and the hub URL's checks. Imports no
    package of this module.
 6. `internal/atomicfile` (a file replaced whole and fsynced), `internal/filelock` (one upgrade at a time).
-7. [`supabase/migrations/20261203000000_hub.sql`](supabase/migrations/20261203000000_hub.sql): the `hub_*` tables and
-   their row level security, the RPCs `node_take`, `node_answer` and `order_ring`, the function's SQL helpers
-   (`hub_order_add`, `hub_invite_add`, `hub_join`, `hub_member_add`), the Realtime publication of `hub_orders`, and
-   the retention job.
+7. [`supabase/migrations`](supabase/migrations): a new project applies every file, in order. The `*_hub*` files make
+   the `hub_*` tables and their row level security, the RPCs `node_take`, `node_answer` and `order_ring`, the
+   function's SQL helpers (`hub_order_add`, `hub_invite_add`, `hub_join`, `hub_member_add`), the Realtime publication
+   of `hub_orders`, and the retention job; the `*_issuer*` files are v3's.
 8. [`supabase/functions/hub`](supabase/functions/hub): the Edge Function. `index.ts` is the only Deno code;
    [handlers.ts](supabase/functions/hub/handlers.ts) the routes; [deps.ts](supabase/functions/hub/deps.ts) Auth
    and PostgREST over `fetch`; [lib.ts](supabase/functions/hub/lib.ts) the payloads, signing and configuration,
@@ -32,10 +31,9 @@ a file or a declaration that is not there.
 How they meet: the CLI and the node never talk to each other. Each talks only to the hub, through the `hub` package,
 with its own login; the function talks to Postgres and Auth with the project's secret key. Only `cli` imports `node`
 (for the device's commands and the paths `update` reads), and `wire` imports nothing of this module
-(`go list -f '{{.Imports}}' ./...`); no test enforces it. The function's payloads are Go's:
-[`lib.goJSON`](supabase/functions/hub/lib.ts) writes JSON as `encoding/json` does, and `testdata/vectors.json` holds an
-order and an invite signed with a test seed, which `lib.test.ts` makes again byte for byte. No Go test reads the
-vectors.
+(`go list -f '{{.Imports}}' ./...`). The function's payloads are Go's: [`lib.goJSON`](supabase/functions/hub/lib.ts)
+writes JSON as `encoding/json` does, and `testdata/vectors.json` holds an order and an invite signed with a test seed,
+which `lib.test.ts` makes again byte for byte and [`wire/vectors_test.go`](wire/vectors_test.go) opens in Go.
 
 ## From a command to its code
 

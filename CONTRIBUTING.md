@@ -36,7 +36,8 @@ CI ([`ci.yml`](.github/workflows/ci.yml)) runs these on every pull request; the 
 
 The Go tests need no Supabase and no VM: the CLI and the node run against fake hubs in-process. On macOS one test
 writes and deletes items of a Keychain service of its own. `go test ./internal/archdoc` checks that every link and
-function `ARCHITECTURE.md` names exists.
+function `ARCHITECTURE.md` names exists. `supabase/functions/hub/testdata/vectors.json` ties the hub's signer to the
+Go reader: `lib.test.ts` makes its blobs again byte for byte, and `go test ./wire` opens them.
 
 ### The hub on a local Supabase
 
@@ -65,5 +66,4 @@ members and devices against a real hub, and each writes a masked transcript, hea
     uv run pytest -m refresh tests/flow    # a stack started with short sessions, see test_refresh.py
     uv run pytest -m vm tests/flow         # the Lima VM device-access-test installs the service, see test_vm.py
 
-`supabase/functions/hub/testdata/vectors.json` is made by `lib.test.ts`, and `go test ./wire` opens it in Go. Say in
-the pull request which of these you ran.
+Say in the pull request which of these you ran.

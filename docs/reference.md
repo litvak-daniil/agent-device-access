@@ -77,11 +77,9 @@ Runs the command on the device and prints its output.
 5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's
    journal records. It uses your rule; an agent name gets no rule of its own.
 
-While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
-`<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
-then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time: it was away or busy with another order` (exit 255, `info` 1): nothing ran. A taken order with no answer by its
-expiry plus the timeout plus 30 s ends with `taken, no answer: ...` (exit 255, `info` 1): the command may have run.
+While the order waits, the CLI rings the device and says so on stderr; an order nobody takes ends `expired` and one
+taken but not answered ends `taken, no answer`, both exit 255 (`info` 1). The deadlines:
+[how it works, "Waiting"](how-it-works.md#waiting).
 
 ### `version`
 
