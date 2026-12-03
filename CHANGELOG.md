@@ -2,6 +2,26 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## 0.13.1 (2026-12-03)
+
+Wire contract v4 still: a 0.13.0 binary works with this hub, except a 0.13.0 node's long late answer (item 1).
+
+1. Hub: each login, the owner's too, gets a share of the last 24 hours: at most 500 orders and 12 MiB of signed
+   orders with their answers, an order whose answer is still due (new before its exp, or taken in the last 930 s:
+   300 s of order life, 600 s of the longest `timeout_s`, 30 s of the CLI's grace) counting 256 KiB; past either,
+   `POST /order` answers 429 naming the share and when it frees. After its due time `node_answer` takes an answer of
+   at most 1024 bytes and refuses a longer one with 400, which a 0.13.0 node takes as final and drops; its late
+   answers (`interrupted` after a restart, a sleep's `slept <n>s`) are under 600 bytes. At most 250 refusal rows a day
+   per login besides the 60 a minute; a ring writes no audit row; a refusal's reason repeats at most 100 characters of
+   what the caller sent. Orders and their answers are kept 2 days (was 7); the audit stays 90. Deploy the function
+   `hub` before running the migration `20261203180000_hub_day_budget.sql`: `supabase functions deploy hub`, then
+   `supabase db push --remote`.
+2. `status` and `devices` print `last order taken <time>` or `no order taken yet` instead of `last seen`, and the wait
+   on stderr says `(last order taken <time>)`: the time is the device's last take of orders (an order's arrival or its
+   connection to the hub opening again), never a heartbeat. The JSON field `last_seen` is unchanged.
+3. A release no longer carries a build provenance attestation: no `.intoto.jsonl` file and no `gh attestation verify`
+   in its notes; check a file with `sha256sum -c <file>.sha256`.
+
 ## 0.13.0 (2026-12-03)
 
 Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project do not work together.
