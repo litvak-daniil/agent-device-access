@@ -1,13 +1,15 @@
 // deps.ts against a fake fetch: the requests it sends to Auth and PostgREST, how it reads their answers, and that every
-// SQL function it calls takes exactly the arguments it sends in supabase/migrations/20261203000000_hub.sql.
-// Run: node --test supabase/functions/hub/*.test.ts
+// SQL function it calls takes exactly the arguments it sends, as the last of the hub's migrations that creates it
+// declares it. Run: node --test supabase/functions/hub/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { realDeps } from "./deps.ts";
 
-const MIGRATION = readFileSync(new URL("../../migrations/20261203000000_hub.sql", import.meta.url), "utf8");
+const HUB_MIGRATIONS = ["20261203000000_hub.sql", "20261203120000_hub_review_fixes.sql"].map((name) =>
+  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8")
+);
 const ENV = {
   SUPABASE_URL: "https://hub.example.invalid",
   SUPABASE_SECRET_KEYS: '{"default":"sb_secret_test"}',
@@ -28,7 +30,7 @@ function fake(answers: Array<[number, unknown]>) {
       body: init.body === undefined ? undefined : JSON.parse(init.body as string),
     });
     const [status, body] = answers.shift()!;
-    return new Response(body === undefined ? "" : JSON.stringify(body), { status });
+    return new Response(body === undefined ? null : JSON.stringify(body), { status });
   };
   return { sent, deps: realDeps(ENV, fetchFn, () => {}) };
 }
@@ -89,17 +91,63 @@ test("PostgREST: rows read by GET, times in Unix seconds", async () => {
   ]);
 });
 
+test("PostgREST: the members with their logins' emails, and the member of an email, through SQL functions", async () => {
+  const { sent, deps } = fake([
+    [200, [{
+      user_id: "u1",
+      email: "a@example.invalid",
+      login_email: "b@example.invalid",
+      name: "a",
+      devices: ["*"],
+      kinds: ["info"],
+      added_at: "2026-12-03T00:00:00+00:00",
+    }]],
+    [200, "u1"],
+    [204, undefined],
+  ]);
+  assert.deepEqual(await deps.db.members(), [{
+    userId: "u1",
+    email: "a@example.invalid",
+    loginEmail: "b@example.invalid",
+    name: "a",
+    devices: ["*"],
+    kinds: ["info"],
+    addedAt: 1796256000,
+  }]);
+  assert.equal(await deps.db.memberIdByEmail("b@example.invalid"), "u1");
+  await deps.db.voidInvites("nas");
+  assert.deepEqual(sent.map((request) => `${request.method} ${request.url} ${JSON.stringify(request.body)}`), [
+    "POST https://hub.example.invalid/rest/v1/rpc/hub_members_list {}",
+    'POST https://hub.example.invalid/rest/v1/rpc/hub_member_of_email {"p_email":"b@example.invalid"}',
+    'POST https://hub.example.invalid/rest/v1/rpc/hub_invites_void {"p_name":"nas"}',
+  ]);
+});
+
 test("every SQL function deps.ts calls takes exactly the arguments it sends", async () => {
-  const { sent, deps } = fake([[200, null], [200, "granted"], [200, "added"], [200, "joined"], [200, "updated"]]);
+  const { sent, deps } = fake([
+    [200, null],
+    [200, "granted"],
+    [200, "added"],
+    [200, "joined"],
+    [200, "updated"],
+    [200, []],
+    [200, null],
+    [204, undefined],
+  ]);
   await deps.db.userIdByEmail("a@example.invalid");
   await deps.db.addOrder({ by: "u", member: null, orderId: "o", device: "d", nodeKey: "k", sub: "owner", kind: "info", signed: "s", exp: 1 });
   await deps.db.addInvite("u", "h", "d", ["info"], 1);
   await deps.db.join("h", "u", "k");
   await deps.db.addMember("u", { userId: "u", email: "e", name: "n", devices: ["*"], kinds: ["info"] });
+  await deps.db.members();
+  await deps.db.memberIdByEmail("a@example.invalid");
+  await deps.db.voidInvites("d");
+  assert.equal(sent.length, 8);
   for (const request of sent) {
     const name = /\/rest\/v1\/rpc\/(\w+)$/.exec(request.url)![1];
-    const declaration = new RegExp(`create function public\\.${name}\\(([^)]*)\\)`).exec(MIGRATION);
-    assert.ok(declaration !== null, `the migration creates ${name}`);
+    const pattern = new RegExp(`create (?:or replace )?function public\\.${name}\\(([^)]*)\\)`, "g");
+    const declaration = HUB_MIGRATIONS.flatMap((migration) => [...migration.matchAll(pattern)]).at(-1);
+    assert.ok(declaration !== undefined, `a hub migration creates ${name}`);
     const params = [...declaration[1].matchAll(/\b(p_\w+)/g)].map((match) => match[1]);
     assert.deepEqual(Object.keys(request.body).sort(), params.sort(), name);
   }

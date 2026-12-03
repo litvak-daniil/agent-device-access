@@ -31,7 +31,10 @@ import type { Config, Env } from "./lib.ts";
 
 /** verifiedFactor: the user has a verified TOTP factor, so an owner's calls need a session that used it (aal2). */
 export type User = { id: string; email: string | null; verifiedFactor: boolean };
+/** email: the email the member was added with; his login's email may have changed since. */
 export type Member = { userId: string; email: string; name: string; devices: string[]; kinds: string[]; addedAt: number };
+/** A member as GET /members lists him: loginEmail is the email his Auth user has now, null when it has none. */
+export type ListedMember = Member & { loginEmail: string | null };
 export type Device = {
   name: string;
   userId: string;
@@ -59,14 +62,19 @@ export type AuditAction = "refuse" | "device_remove" | "member_remove";
 /** The database: reads, and every write of more than one row through one SQL function of the migration. */
 export type Db = {
   member(userId: string): Promise<Member | null>;
-  members(): Promise<Member[]>;
+  members(): Promise<ListedMember[]>;
+  /** The member whose login has that email now, else the member added with it; null when none. */
+  memberIdByEmail(email: string): Promise<string | null>;
   device(name: string): Promise<Device | null>;
   devices(): Promise<Device[]>;
   invite(tokenSha256: string): Promise<Invite | null>;
   userIdByEmail(email: string): Promise<string | null>;
   /** "changed": the member, his rule or the device changed since the handler read them; nothing stored. */
   addOrder(order: NewOrder): Promise<"granted" | "changed">;
+  /** "added" deletes the earlier unused invites of that name. */
   addInvite(by: string, tokenSha256: string, name: string, kinds: string[], exp: number): Promise<"added" | "taken">;
+  /** Deletes the unused invites of that name. */
+  voidInvites(name: string): Promise<void>;
   /** "unknown": no such invite, or used, or expired; "taken": a device of that name exists. */
   join(tokenSha256: string, userId: string, nodeKey: string): Promise<"joined" | "unknown" | "taken">;
   addMember(by: string, member: NewMember): Promise<"added" | "updated" | "name_taken">;
@@ -266,12 +274,13 @@ async function orderRoute(call: Call, deps: Deps) {
   if (!call.caller.owner && member === null) {
     throw new Refusal(403, "you are not a member of this hub: ask the owner to add you");
   }
-  const device = await deps.db.device(deviceName);
-  if (device === null) throw new Refusal(404, `no device ${deviceName}`);
+  // The rule before the device, so a member does not learn which devices outside his rule exist.
   if (member !== null && !covers(member.devices, deviceName)) {
     throw new Refusal(403, `your rule does not name the device ${deviceName}`);
   }
   if (member !== null && !member.kinds.includes(kind)) throw new Refusal(403, `your rule does not allow ${kind}`);
+  const device = await deps.db.device(deviceName);
+  if (device === null) throw new Refusal(404, `no device ${deviceName}`);
   if (!device.kinds.includes(kind)) throw new Refusal(403, `the device ${deviceName} does not allow ${kind}`);
 
   const name = member === null ? OWNER_SUB : member.name;
@@ -348,11 +357,15 @@ async function deviceAddRoute(call: Call, deps: Deps) {
   return { invite, exp };
 }
 
-/** Deleting the device's Auth user deletes its row and its orders and ends its sessions. */
+/**
+ * The unused invites of the name go first, so none joins under it later; deleting the device's Auth user deletes its
+ * row and its orders and ends its sessions.
+ */
 async function deviceRemoveRoute(call: Call, deps: Deps) {
   const name = nameField(call.body, "name");
   const device = await deps.db.device(name);
   if (device === null) throw new Refusal(404, `no device ${name}`);
+  await deps.db.voidInvites(name);
   await deps.auth.deleteUser(device.userId);
   await deps.db.audit(call.caller.id, "device_remove", { name, user_id: device.userId });
   call.note.push(`device=${name}`);
@@ -397,8 +410,16 @@ async function memberAddRoute(call: Call, deps: Deps) {
     throw new Refusal(400, "password is not 8 to 72 bytes");
   }
 
-  // The password is used only when the email has no Auth user yet; a random one is returned once.
-  let userId = await deps.db.userIdByEmail(email);
+  // A member found by his row gets the new rule; else the email's Auth user, made with password (or a random one,
+  // returned once) when missing, becomes a member.
+  const memberId = await deps.db.memberIdByEmail(email);
+  const member = memberId === null ? null : await deps.db.member(memberId);
+  const loginId = await deps.db.userIdByEmail(email);
+  if (member !== null && loginId !== null && loginId !== member.userId) {
+    const next = `use the email member list shows for ${member.name}`;
+    throw new Refusal(409, `the member ${member.name} was added with that email, which another login has now: ${next}`);
+  }
+  let userId = member === null ? loginId : member.userId;
   const created = userId === null;
   const generated = created && password === undefined ? b64(deps.randomBytes(32)) : null;
   if (userId === null) userId = (await deps.auth.createUser(email, (password as string | undefined) ?? generated!)).id;
@@ -414,7 +435,7 @@ async function memberAddRoute(call: Call, deps: Deps) {
 /** Deleting the member's Auth user deletes his row and his orders. */
 async function memberRemoveRoute(call: Call, deps: Deps) {
   const email = emailField(call.body);
-  const userId = await deps.db.userIdByEmail(email);
+  const userId = await deps.db.memberIdByEmail(email);
   const member = userId === null ? null : await deps.db.member(userId);
   if (userId === null || member === null) throw new Refusal(404, "no member has that email");
   if (call.config.owners.has(userId)) throw new Refusal(403, "that is an owner's user: take it out of HUB_OWNERS first");
@@ -424,12 +445,17 @@ async function memberRemoveRoute(call: Call, deps: Deps) {
   return { removed: email };
 }
 
+/** email is the one the member's login has now; added_email, the one he was added with, only when it differs. */
 async function membersRoute(_call: Call, deps: Deps) {
-  return (await deps.db.members()).map((member) => ({
-    email: member.email,
-    name: member.name,
-    devices: member.devices,
-    kinds: member.kinds,
-    added_at: member.addedAt,
-  }));
+  return (await deps.db.members()).map((member) => {
+    const email = member.loginEmail ?? member.email;
+    return {
+      email,
+      name: member.name,
+      devices: member.devices,
+      kinds: member.kinds,
+      added_at: member.addedAt,
+      ...(email.toLowerCase() === member.email.toLowerCase() ? {} : { added_email: member.email }),
+    };
+  });
 }
