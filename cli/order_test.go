@@ -372,8 +372,8 @@ func TestARefusalOfTheHubSaysItsReason(t *testing.T) {
 		body, say string
 	}{
 		{403, `{"error":"your rule does not name the device jetson-1"}`, "device-access: the hub refused: your rule does not name the device jetson-1\n"},
-		{403, `{"error":"the owner's calls need a session that used the second factor: log in again with your TOTP code"}`,
-			"device-access: the hub refused: the owner's calls need a session that used the second factor: log in again with your TOTP code\n"},
+		{403, `{"error":"your login has a second factor, so the hub takes only a session that used it: log in again with your TOTP code"}`,
+			"device-access: the hub refused: your login has a second factor, so the hub takes only a session that used it: log in again with your TOTP code\n"},
 		{401, `{"error":"the access token is not valid or has expired: log in again"}`,
 			"device-access: the hub refused the session (the access token is not valid or has expired: log in again): run device-access login\n"},
 		{404, `{"error":"no device jetson-1"}`, "device-access: the hub answered 404: no device jetson-1\n"},
