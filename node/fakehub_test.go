@@ -29,8 +29,11 @@ const (
 type fakeHub struct {
 	t     *testing.T
 	url   string
-	close func() // closes the server, waiting for the handlers that run
+	close func() // closes the server, waiting for the handlers that run, socket handlers too
 	dir   string // the node's state directory, set by checkTokensAgainst
+
+	// sockets counts the socket handlers: the server stops waiting for a connection once the handler hijacks it.
+	sockets sync.WaitGroup
 
 	mu        sync.Mutex
 	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
@@ -71,7 +74,11 @@ func newFakeHub(t *testing.T) *fakeHub {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(srv.Close)
-	h.url, h.close = srv.URL, srv.Close
+	h.url = srv.URL
+	h.close = func() {
+		srv.Close()
+		h.sockets.Wait()
+	}
 	return h
 }
 
@@ -169,6 +176,8 @@ type phoenixFrame struct {
 }
 
 func (h *fakeHub) serveSocket(w http.ResponseWriter, r *http.Request) {
+	h.sockets.Add(1) // before the hijack in Accept, so srv.Close returns after it
+	defer h.sockets.Done()
 	if r.URL.Query().Get("apikey") != testHubKey {
 		h.t.Errorf("the socket without the publishable key: %s", r.URL.RawQuery)
 	}
