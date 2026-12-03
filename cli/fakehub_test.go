@@ -101,6 +101,19 @@ func (f *fakeHub) called() []string {
 	return slices.Clone(f.calls)
 }
 
+const rowReads = "GET /rest/v1/hub_orders?"
+
+func (f *fakeHub) waitCount(prefix string, n int) {
+	deadline := time.Now().Add(5 * time.Second)
+	for f.count(prefix) < n {
+		if time.Now().After(deadline) {
+			f.t.Errorf("fewer than %d calls %q within 5 s", n, prefix)
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func (f *fakeHub) count(prefix string) int {
 	n := 0
 	for _, call := range f.called() {

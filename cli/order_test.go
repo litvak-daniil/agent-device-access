@@ -229,10 +229,12 @@ func TestTheWaitReconnectsAfterEveryCloseAndReadsTheRowEachTime(t *testing.T) {
 	f.with(func() { f.subscribe = false }) // no read follows a subscription: only the reconnects and the frames read
 	f.device(func(f *fakeHub, id string) {
 		f.setStatus(id, "taken")
-		for range 3 {
+		for i := range 3 { // each close after the read before it: the doorbell holds one ring, and two would make one read
+			f.waitCount(rowReads, 1+i)
 			f.closeSockets()
 			f.waitJoined()
 		}
+		f.waitCount(rowReads, 4)
 		f.answer(id, f.node, accepted("after three closes\n", 0))
 		f.change(id)
 	})
@@ -240,7 +242,7 @@ func TestTheWaitReconnectsAfterEveryCloseAndReadsTheRowEachTime(t *testing.T) {
 	if code != 0 || stdout != "after three closes\n" {
 		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	if joins, reads := f.count("JOIN "), f.count("GET /rest/v1/hub_orders?"); joins != 4 || reads < 5 {
+	if joins, reads := f.count("JOIN "), f.count(rowReads); joins != 4 || reads < 5 {
 		t.Errorf("%d joins and %d reads of the row; want 4 joins, and a read after /order, after each reconnect and on the change", joins, reads)
 	}
 }
