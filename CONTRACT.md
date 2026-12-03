@@ -82,9 +82,9 @@ it did not get from the function is refused by the device.
 
 All in the schema `public`, prefixed `hub_` so that they live next to v3's tables until those are dropped. Row level
 security is on for every table and `anon` has no right on any of them. A Realtime channel joined without a session still
-gets a frame for each insert and update of `hub_orders`, with an empty record and the error `Error 401: Unauthorized`:
-it learns when orders move, nothing of them. Realtime checks no policy on a delete, so anyone logged in to the project
-may get the `order_id`, not the content, of a deleted `hub_orders` row.
+gets a frame with an empty record for each insert, update and delete of `hub_orders`: it learns when orders move,
+nothing of them. Realtime checks no policy on a delete, so anyone logged in to the project may get the `order_id`, not
+the content, of a deleted `hub_orders` row.
 
 1. `hub_members`: `user_id` (uuid, primary key, references `auth.users` on delete cascade), `email` (the one the
    member was added with), `name` (unique), `devices` (text[], device names, or `{*}` for every device), `kinds`
