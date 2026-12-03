@@ -46,7 +46,7 @@ def test_the_owner_sees_the_hub_its_devices_and_its_members(flow: HubFlow, world
         health = device.health()
         assert f"node {TEST_VERSION}  kinds {','.join(device.config()['kinds'])}" in shown[device.name]
         assert shown[device.name].endswith(f"node key {health['node_key']}")
-        assert "last seen never" not in shown[device.name]
+        assert shown[device.name].startswith(f"{device.name}  last order taken 20")
     listed = {line.split("  ")[0]: line for line in members.stdout.splitlines()}
     assert listed[world.person.label].startswith(
         f"{world.person.label}  {world.person.label}@example.invalid  devices {world.every_kind.name},"
@@ -306,7 +306,11 @@ def test_orders_in_parallel_from_several_members_reach_the_right_devices(flow: H
 
 
 def shown_devices(status: str) -> set[str]:
-    return {line.split("  ")[0] for line in status.splitlines() if "  last seen " in line}
+    return {
+        line.split("  ")[0]
+        for line in status.splitlines()
+        if "  last order taken " in line or "  no order taken yet  " in line
+    }
 
 
 def last_order(device: Device) -> dict[str, str]:

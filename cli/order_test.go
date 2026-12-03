@@ -142,7 +142,7 @@ func TestAnOrderNobodyTakesIsRungThenExpiresOnTheLocalClock(t *testing.T) {
 				!strings.Contains(stderr, "waiting until "+until.Add(time.Second).Format("15:04:05 UTC")) {
 				t.Errorf("the ring does not say the local end %s:\n%s", until.Format("15:04:05.000"), stderr)
 			}
-			if said := "jetson-1 has not taken the order yet (last seen 2025-12-03 10:00:00 UTC ("; strings.Count(stderr, said) != 1 {
+			if said := "jetson-1 has not taken the order yet (last order taken 2025-12-03 10:00:00 UTC ("; strings.Count(stderr, said) != 1 {
 				t.Errorf("stderr says %q not once:\n%s", said, stderr)
 			}
 			if rings := f.count("POST /rest/v1/rpc/order_ring"); rings < 3 {

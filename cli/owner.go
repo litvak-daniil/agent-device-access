@@ -74,7 +74,7 @@ func runAdd(e *env, args []string) error {
 	}
 	e.out.say("on %s, %s:", device, pasteWhere(target.name))
 	e.out.print(oneLine(target.name, downloads, reply.Invite))
-	e.out.say("the line works once, until %s; then device-access devices shows %s with its last seen",
+	e.out.say("the line works once, until %s; then device-access devices shows %s and when it last took an order",
 		time.Unix(int64(invite.Exp), 0).UTC().Format("2006-01-02 15:04 UTC"), device)
 	return nil
 }
