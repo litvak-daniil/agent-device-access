@@ -124,8 +124,14 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
    `{"now": <hub clock_timestamp() as Unix seconds>, "orders": [{"order_id", "signed"}]}`, a list of 0 or 1. Two
    concurrent takes never return the same order.
 2. `node_answer(p_order_id text, p_signed text) returns void`: only for an order of the caller's device in status
-   `taken` (else it raises `not a taken order of this device`), `p_signed` at most 256 KiB: inserts the answer and sets
-   `answered`, `answered_at`.
+   `taken` (else it raises `not a taken order of this device`), `p_signed` at most 256 KiB (else
+   `the answer is empty or over 256 KiB`), and at most 1024 bytes once the answer is no longer due, 930 s after
+   `taken_at` (else `the answer came after its due time and is over 1024 bytes`): inserts the answer and sets
+   `answered`, `answered_at`. An answer is due for 930 s after the take: the device takes an order before its `exp`,
+   at most 300 s after the order was made, and the CLI waits for a taken order's answer until `exp` + `timeout_s`
+   (at most 600) + 30 s. The node's answers that can come later, `interrupted` after a restart and a `sleep`'s
+   `slept <n>s`, take under 600 bytes with the longest names; `<n>` is the number as sent, and one of up to 349
+   characters fits. PostgREST answers each of these raises with 400.
 3. `order_ring(p_order_id text) returns text`: only for an order the caller asked (else it raises `not your order`):
    when it is `new`, unexpired and not rung in the last 5 s, it sets `rung_at = now()`, which rings the device's
    doorbell again; otherwise it changes nothing. It writes no audit row. Returns the order's status.
@@ -148,9 +154,9 @@ of at most 65536 bytes is refused with 400 before its body is read.
    caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 500 orders, and at most 12 MiB
    (12582912 bytes) of signed orders with their answers, this order's blob included. An order without an answer counts
    262144 bytes, `node_answer`'s largest, in place of it while its answer is due: `new` before its `exp`, or `taken`
-   less than 630 s ago (exec's longest `timeout_s`, 600, and the CLI's 30 s of grace); this order counts it too. An
-   answer that comes later is taken all the same and counts by its size. A caller past either gets 429 whose message
-   names that share; else one who has 60 orders created in the last minute gets 429. Nothing is stored for any of them.
+   less than 930 s ago (`node_answer`); this order counts it too. A later answer, at most 1024 bytes, counts by its
+   size. A caller past either gets 429 whose message names that share; else one who has 60 orders created in the last
+   minute gets 429. Nothing is stored for any of them.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own

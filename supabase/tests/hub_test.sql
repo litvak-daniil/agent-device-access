@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(164);
+select plan(166);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -559,7 +559,7 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('o
 
 -- ---- 15. at most 12 MiB (12582912 bytes) of signed orders with their answers per caller in the last 24 hours, the
 -- owner too; an order whose answer is still due counts 256 KiB (262144 bytes) for it: new before its exp, or taken
--- less than 630 s ago. pg_temp.order_add signs 37 bytes ('blob-' and 32 hex), so a new order counts 37 + 262144.
+-- less than 930 s ago. pg_temp.order_add signs 37 bytes ('blob-' and 32 hex), so a new order counts 37 + 262144.
 -- hank's day holds hank-1, new and open.
 
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status,
@@ -588,32 +588,38 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', 
           'granted', 'an order older than 24 hours is not counted, nor its answer');
 
 -- A device that took 47 of ivy's orders and died: 47 × (4 + 262144) bytes, and her next order's 37 + 262144 would
--- pass 12 MiB by 225 bytes while their answers are due.
+-- pass 12 MiB by 225 bytes while their answers are due. Each was taken 71 s after it was made, before its exp.
 insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000a5', 'sql-ivy@example.invalid');
 insert into public.hub_members (user_id, email, name, devices, kinds) values
   ('00000000-0000-4000-8000-0000000000a5', 'sql-ivy@example.invalid', 'sql-ivy', '{*}', '{echo}');
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status,
                                taken_at)
 select md5('ivy-taken-' || i), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson',
-       '00000000-0000-4000-8000-0000000000a5', 'sql-ivy', 'echo', 'blob', now() - interval '340 seconds',
-       now() - interval '640 seconds', 'taken', now() - interval '629 seconds'
+       '00000000-0000-4000-8000-0000000000a5', 'sql-ivy', 'echo', 'blob', now() - interval '700 seconds',
+       now() - interval '1000 seconds', 'taken', now() - interval '929 seconds'
 from generate_series(1, 47) as i;
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-1'), 'sql-jetson', 'echo'),
-          'day_bytes_full', '47 orders taken 629 s ago without an answer still reserve 256 KiB each');
-update public.hub_orders set taken_at = now() - interval '631 seconds' where asked_by = '00000000-0000-4000-8000-0000000000a5';
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-1'), 'sql-jetson', 'echo'),
-          'granted', 'past 630 s after their take they reserve nothing: a device that died does not block the login');
+          'day_bytes_full', '47 orders taken 929 s ago without an answer still reserve 256 KiB each');
 select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
 set local role authenticated;
 select lives_ok(format($$select public.node_answer(%L, repeat('a', 262144))$$, md5('ivy-taken-1')),
-                'node_answer still takes an answer past its due time');
+                'node_answer takes a full answer 929 s after the take');
 reset role;
-update public.hub_orders set status = 'answered', answered_at = now()
-where order_id in (select md5('ivy-taken-' || i) from generate_series(2, 46) as i);
-insert into public.hub_answers (order_id, signed) select md5('ivy-taken-' || i), repeat('a', 262144)
-from generate_series(2, 46) as i;
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-2'), 'sql-jetson', 'echo'),
-          'day_bytes_full', 'and an answer that comes late counts by its size');
+update public.hub_orders set taken_at = now() - interval '930 seconds'
+where asked_by = '00000000-0000-4000-8000-0000000000a5' and status = 'taken';
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-1'), 'sql-jetson', 'echo'),
+          'granted', '930 s after their take they reserve nothing: a device that died does not block the login');
+update public.hub_orders set taken_at = now() - interval '931 seconds'
+where asked_by = '00000000-0000-4000-8000-0000000000a5' and status = 'taken';
+set local role authenticated;
+select lives_ok(format($$select public.node_answer(%L, repeat('a', 1024))$$, md5('ivy-taken-2')),
+                '931 s after the take node_answer takes an answer of 1024 bytes');
+select throws_ok(format($$select public.node_answer(%L, repeat('a', 1025))$$, md5('ivy-taken-3')), 'P0001',
+                 'the answer came after its due time and is over 1024 bytes', 'and refuses one of 1025');
+reset role;
+select ok((select status = 'taken' and answered_at is null from public.hub_orders where order_id = md5('ivy-taken-3'))
+          and not exists (select from public.hub_answers where order_id = md5('ivy-taken-3')),
+          'the order of a refused late answer stays taken, without an answer');
 
 update public.hub_orders set created_at = now() - interval '25 hours'
 where asked_by = '00000000-0000-4000-8000-00000000000a';

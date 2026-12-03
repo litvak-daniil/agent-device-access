@@ -94,9 +94,13 @@ Every message of `device-access` itself starts with `device-access:` on stderr. 
 6. 255 and `the hub refused: <reason>`: your rule (`your rule does not name the device ...`, `your rule does not allow
    exec`, `the device ... does not allow exec`, `you are not a member of this hub`). Nothing was sent. Tell the owner;
    do not look for another way in.
-7. 255 and `the hub answered 429: ...`: a limit the hub keeps for your login; nothing was sent. `... in the last
-   minute ...`: wait a minute, then send it again. `... in the last 24 hours ...`: your login's daily share is used
-   up; stop and tell the owner, and never send it again in a loop.
+7. 255 and `the hub answered 429: ...`: a limit the hub keeps for your login; nothing was sent. Never send it again
+   in a loop.
+   1. `you placed 60 orders in the last minute ...`: wait a minute, then send it again.
+   2. `you placed 500 orders in the last 24 hours ...`: your login's daily share is used up. Stop and tell the owner.
+   3. `with this order, your orders of the last 24 hours and their answers would pass 12 MiB ...`: while orders you
+      sent still wait for their answers, wait for those answers, then go on. If it comes again with none of your
+      orders waiting, stop and tell the owner.
 8. 255 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
 9. 255 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
    DEVICE_ACCESS_PASSWORD go together`, or `no hub link`: the environment is wrong or your login was removed. Ask the

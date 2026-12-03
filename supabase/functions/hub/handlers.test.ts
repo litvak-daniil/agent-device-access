@@ -308,8 +308,9 @@ test("an order past the caller's share of the last 24 hours is refused with 429 
     day_orders_full: "you placed 500 orders in the last 24 hours, the most the hub takes from one login; the share frees " +
       "as those orders pass 24 hours: try again later",
     day_bytes_full: "with this order, your orders of the last 24 hours and their answers would pass 12 MiB, the most the " +
-      "hub keeps for one login; an order still waiting for its answer counts 256 KiB until it is answered, so waiting " +
-      "for those answers frees room, and the share frees as the orders pass 24 hours: try again later",
+      "hub keeps for one login; an order still waiting for its answer counts 256 KiB until it is answered or its " +
+      "answer is no longer due, so waiting for those answers frees room, and the share frees as the orders pass 24 " +
+      "hours: try again later",
   };
   for (const [outcome, error] of Object.entries(errors)) {
     for (const [user, body] of [

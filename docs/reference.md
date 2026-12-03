@@ -277,7 +277,9 @@ The state directory (0700) holds:
 4. The hub takes from one login, the owner's too, at most 60 orders a minute, and in any 24 hours at most 500 orders
    and 12 MiB of orders with their answers, an answer still due counted as 256 KiB, so at most 47 orders wait for
    their answers at once (then 429, which names the limit); at most 16384 bytes of arguments as JSON per order, an
-   `exec` command of about 16 KB (then 400). The hub keeps orders and answers 2 days.
+   `exec` command of about 16 KB (then 400). The hub keeps orders and answers 2 days. When a login's day is full, the
+   owner can wait until its orders pass 24 hours, or `member remove` a member, which deletes the login with its
+   orders; nothing else raises or resets the share, and the owner's own login can only wait.
 5. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
    (`join --no-service`, then `run`).
 6. Pre-1.0, wire contract v4, no outside security audit.

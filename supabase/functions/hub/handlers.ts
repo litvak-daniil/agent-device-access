@@ -119,7 +119,7 @@ const ORDERS_PER_MINUTE = 60; // hub_order_add's limit, supabase/migrations/2026
 // hub_order_add's limits per caller in the last 24 hours, supabase/migrations/20261203180000_hub_day_budget.sql
 const ORDERS_PER_DAY = 500;
 const ORDER_BYTES_PER_DAY = 12 * 1024 * 1024; // signed orders with their answers
-const ANSWER_RESERVE_BYTES = 256 * 1024; // what an order counts while its answer is due
+const ANSWER_RESERVE_BYTES = 256 * 1024; // what an order counts while its answer is due (hub_answer_due, 930 s)
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
@@ -341,8 +341,8 @@ async function orderRoute(call: Call, deps: Deps) {
   if (outcome === "day_bytes_full") {
     const text = "with this order, your orders of the last 24 hours and their answers would pass " +
       `${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login; an order still waiting for ` +
-      `its answer counts ${ANSWER_RESERVE_BYTES / 1024} KiB until it is answered, so waiting for those answers frees ` +
-      "room, and the share frees as the orders pass 24 hours: try again later";
+      `its answer counts ${ANSWER_RESERVE_BYTES / 1024} KiB until it is answered or its answer is no longer due, so ` +
+      "waiting for those answers frees room, and the share frees as the orders pass 24 hours: try again later";
     throw new Refusal(429, text);
   }
   call.note.push(`order=${orderId} device=${device.name} kind=${kind}`);

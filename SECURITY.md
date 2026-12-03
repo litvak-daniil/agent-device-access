@@ -60,8 +60,9 @@ generated in a pipe and never stored ([`docs/hub.md`](docs/hub.md)), and `device
    owner out of his commands. The owner's login never reads `OWNER_SEED`.
 3. **A device's login** (`login.json`): it can take that device's orders before the node does, read their commands and
    keep them from running; the member then sees `taken, no answer`. An answer it makes is refused by the CLI: it has no
-   node key. It sees no other device's orders and cannot ask for an order: a device is no member. The owner removes
-   the device and adds it again.
+   node key. It sees no other device's orders and cannot ask for an order: a device is no member. It can make the hub
+   keep at most what its orders' answers may hold: 256 KiB each while the answer is due, 1 KiB after
+   [CONTRACT "The RPCs" 2]. The owner removes the device and adds it again.
 4. **A bad device** (root on it, so the node key too): it reads the commands sent to it and answers what it likes,
    signed: what it says it ran is what the member sees. It sees no other device's orders or answers and gets no order
    signed.
@@ -94,32 +95,29 @@ runs.
    ([Supabase](https://supabase.com/docs/guides/platform/database-size), "Free Plan behavior"), and a new project
    already takes 40–60 MB of it. Each login, the owner's too, gets in any 24 hours at most 500 orders, 12 MiB of
    signed orders with their answers, and 250 refusal rows [CONTRACT "The function `hub`" 1, "The hub's tables" 6]. An
-   order whose answer is due (new before its exp, or taken less than 630 s ago) counts 256 KiB for it, so answers that
-   come in time never pass the 12 MiB; a later answer is taken all the same and passes the share by its own size. An
-   order makes at most three audit rows (the order, its take, its answer); a ring makes none. Orders stay up to 3
-   days and audit rows up to 91, since the job that deletes them runs once a day [CONTRACT "The hub's tables" 7].
+   order whose answer is due (new before its exp, or taken less than 930 s ago) counts 256 KiB for it, so answers that
+   come in time never pass the 12 MiB; a later answer is at most 1 KiB and passes the share by its own size, at most
+   500 KiB a day [CONTRACT "The RPCs" 2]. An order makes at most three audit rows (the order, its take, its answer); a
+   ring makes none. Orders stay up to 3 days and audit rows up to 91, since the job that deletes them runs once a day
+   [CONTRACT "The hub's tables" 7].
    1. Measured on the local stack (Postgres 17.12, 8 KiB pages, pglz): rows inserted into a temporary copy of the
       table with its indexes, the growth of `pg_total_relation_size` divided by the rows, rolled back; 10000 rows of
       each kind. An audit row with its indexes takes: an order 216 bytes (406 at names of 64 characters), a take 183,
       an answer 160, a refusal at most 678 (its reason repeats at most 100 characters of what the caller sent: 417
       bytes at 4 bytes a character). An order with its answer takes 580 bytes more than its counted blobs when they
       are small, 10% more when they are large (TOAST).
-   2. Per login that orders (the owner, a member): orders 3 × (1.1 × 12 MiB + 500 × 580 B) ≈ 42 MB, and audit
-      91 × (500 × (406 + 183 + 160) + 250 × 678) B ≈ 49 MB, the take and answer rows being the devices' for that
-      login's orders: about 92 MB. A device's login cannot order; its refusal rows take at most
-      91 × 250 × 678 B ≈ 15 MB.
-   3. For n logins that order and d devices: n × 92 MB + d × 15 MB, plus the project's 40–60 MB. 4 logins take
-      368 MB, 408–428 MB with the project's own, which leaves room for 4 devices' worst case (62 MB); 5 logins take
-      460 MB, 500–520 MB with it, and do not fit.
-   4. Late answers: the node sends an answer as soon as its command ends, so an answer comes after its 630 s only
-      from a device cut off from the hub, from a `sleep` longer than that (one short line), or from a device that
-      misbehaves. Each passes the share by its own size, at most 256 KiB: up to 500 × 256 KiB ≈ 131 MB for a day's
-      orders, 393 MB over the 3 days orders stay, for a login whose devices all held their answers back.
-   5. Supabase Auth's own tables (`auth.sessions`, `auth.refresh_tokens`, `auth.audit_log_entries`) grow with every
+   2. Per login that orders (the owner, a member): orders 3 × (1.1 × 12 MiB + 500 × (580 B + 1 KiB)) ≈ 44 MB, the
+      1 KiB being a late answer's most, and audit 91 × (500 × (406 + 183 + 160) + 250 × 678) B ≈ 49.5 MB, the take
+      and answer rows being the devices' for that login's orders: about 93.5 MB. A device's login cannot order; its
+      refusal rows take at most 91 × 250 × 678 B ≈ 15 MB.
+   3. For n logins that order and d devices: n × 93.5 MB + d × 15 MB, plus the project's 40–60 MB. 4 logins take
+      374 MB, 414–434 MB with the project's own, which leaves room for 4 devices' worst case (62 MB); 5 logins take
+      467 MB, 507–527 MB with it, and do not fit.
+   4. Supabase Auth's own tables (`auth.sessions`, `auth.refresh_tokens`, `auth.audit_log_entries`) grow with every
       login and every token refresh. Supabase Auth's rate limits bound them, the hub does not. On a local stack an
       `auth.audit_log_entries` row took 274 bytes on average for a login, 257 for a token refresh and 345 for a user
       change.
-   6. Not bounded by a day's share: the owner's own writes (invites, members added or removed, each with an audit
+   5. Not bounded by a day's share: the owner's own writes (invites, members added or removed, each with an audit
       row).
 
    The owner's answer is `member remove`, which deletes the member's orders; the audit rows stay their 91 days.

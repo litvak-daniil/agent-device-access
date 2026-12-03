@@ -3,12 +3,14 @@
 -- "What the hub keeps" 5). Every statement can run again.
 -- 1. hub_order_add: 'day_orders_full' when the caller's orders of the last 24 hours number 500; 'day_bytes_full' when
 --    their signed orders with their answers, and this order, would come to over 12 MiB, an order whose answer is
---    still due counting 256 KiB for it. Nothing is stored for either.
--- 2. hub_audit keeps at most 250 refusal rows per actor in the last 24 hours, besides the 60 a minute.
--- 3. order_ring writes no audit row. node_take writes one only for a take that took or expired an order, so an order
+--    still due counting 256 KiB for it. Nothing is stored for either. hub_answer_due says how long a taken order's
+--    answer is due: 930 s.
+-- 2. node_answer takes a signed answer of at most 1024 bytes after its due time, instead of 256 KiB.
+-- 3. hub_audit keeps at most 250 refusal rows per actor in the last 24 hours, besides the 60 a minute.
+-- 4. order_ring writes no audit row. node_take writes one only for a take that took or expired an order, so an order
 --    makes at most three rows: order, take, answer.
--- 4. hub_retention keeps the orders, and so their answers, 2 days; the audit rows stay 90 days.
--- 5. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
+-- 5. hub_retention keeps the orders, and so their answers, 2 days; the audit rows stay 90 days.
+-- 6. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
 --    hub_orders_asked_by: the other reads by asked_by (the delete cascading from auth.users, the policy
 --    hub_orders_of_caller, hub_member_add's delete) use its first column.
 --
@@ -17,18 +19,29 @@
 --    outcomes there.
 -- 2. The old function on this migration takes 'day_orders_full' and 'day_bytes_full' for unknown outcomes and answers
 --    500 instead of 429 to a caller past his day; nothing is stored either way. The bound on refusal rows and the
---    index work with either function, and so do order_ring (the CLI calls it) and hub_retention (pg_cron calls it):
---    the function calls neither.
--- Undo: hub_order_add of 20261203140000_hub_limits.sql, hub_audit_refusal_bound of 20261203160000, order_ring and
--- hub_retention of 20261203120000_hub_review_fixes.sql run again; the index may stay. The orders the shorter
--- retention deleted stay deleted.
+--    index work with either function, and so do order_ring (the CLI calls it), node_answer (the node calls it) and
+--    hub_retention (pg_cron calls it): the function calls none of them.
+-- 3. A node of 0.13.0 that sends a long answer after its due time, after a restart say, gets 400 and drops it: a
+--    reply other than 401, 429 or 5xx is final to it. By then the CLI that placed the order has stopped waiting.
+-- Undo: hub_order_add of 20261203140000_hub_limits.sql, node_answer of 20261203000000_hub.sql,
+-- hub_audit_refusal_bound of 20261203160000, order_ring and hub_retention of 20261203120000_hub_review_fixes.sql run
+-- again; the index and hub_answer_due may stay. The orders the shorter retention deleted stay deleted.
 
--- ---- 5. one index for the caller's counts
+-- ---- 6. one index for the caller's counts
 
 create index if not exists hub_orders_asked_by_created_at on public.hub_orders (asked_by, created_at);
 drop index if exists public.hub_orders_asked_by;
 
--- ---- 1. POST /order: as before, and the day's budget (the lock: one count per caller at a time)
+-- ---- 1. how long a taken order's answer is due, and POST /order: as before, and the day's budget (the lock: one
+-- count per caller at a time)
+
+-- The device takes an order before its exp, at most ORDER_LIFE_S (300 s, the function's lib.ts) after the order was
+-- made, and the CLI waits for a taken order's answer until exp + timeout_s + answerGrace (cli/order.go): timeout_s is
+-- at most execMaxTimeoutS (600 s, node/exec.go), answerGrace is 30 s. 300 + 600 + 30.
+create or replace function public.hub_answer_due() returns interval
+language sql immutable set search_path = '' as $$ select interval '930 seconds' $$;
+revoke execute on function public.hub_answer_due() from public, anon, authenticated;
+grant execute on function public.hub_answer_due() to service_role;
 
 create or replace function public.hub_order_add(
   p_by uuid, p_member text, p_order_id text, p_device text, p_node_key text, p_sub text, p_kind text, p_signed text,
@@ -39,10 +52,6 @@ declare
   c_day_orders constant integer := 500;
   c_day_bytes constant bigint := 12582912; -- 12 MiB
   c_answer_reserve constant bigint := 262144; -- the largest answer node_answer takes, 256 KiB
-  -- How long after its take a taken order's answer is due: exec's largest timeout_s (600, node/exec.go
-  -- execMaxTimeoutS) and the CLI's answer grace (30 s, cli/order.go answerGrace). Only sleep runs longer (up to
-  -- 3600 s), and its answer is one short line.
-  c_answer_due constant interval := interval '630 seconds';
   v_day_orders bigint;
   v_day_bytes bigint;
   v_device public.hub_devices;
@@ -50,13 +59,13 @@ declare
 begin
   perform pg_advisory_xact_lock(hashtextextended('hub_order_add:' || p_by, 0));
   -- An order without its answer reserves c_answer_reserve while its answer is due: new before its exp (node_take
-  -- expires a new order past its exp before it takes one), or taken less than c_answer_due ago. node_answer takes a
-  -- later answer too, and then it counts by its size. octet_length of a stored text reads its size from the TOAST
-  -- header, without decompressing.
+  -- expires a new order past its exp before it takes one), or taken less than hub_answer_due() ago. node_answer takes
+  -- a later answer of at most 1024 bytes too, and then it counts by its size. octet_length of a stored text reads its
+  -- size from the TOAST header, without decompressing.
   select count(*), coalesce(sum(octet_length(o.signed) + case
            when a.order_id is not null then octet_length(a.signed)
            when o.status = 'new' and o.exp > now() then c_answer_reserve
-           when o.status = 'taken' and o.taken_at > now() - c_answer_due then c_answer_reserve
+           when o.status = 'taken' and o.taken_at > now() - public.hub_answer_due() then c_answer_reserve
            else 0
          end), 0)
   into v_day_orders, v_day_bytes
@@ -92,7 +101,36 @@ begin
 end
 $$;
 
--- ---- 2. at most 250 refusal rows per actor in the last 24 hours, and 60 in the last minute
+-- ---- 2. node_answer: a full answer while it is due, at most 1024 bytes after. The node's answers that come late
+-- are short: `interrupted` after a restart, and a sleep's `slept <n>s` (up to 3600 s), under 600 bytes with the
+-- longest names.
+
+create or replace function public.node_answer(p_order_id text, p_signed text) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  c_late_answer_bytes constant integer := 1024;
+  v_device uuid := auth.uid();
+  v_taken_at timestamptz;
+begin
+  update public.hub_orders set status = 'answered', answered_at = clock_timestamp()
+  where order_id = p_order_id and device = v_device and status = 'taken'
+  returning taken_at into v_taken_at;
+  if not found then
+    raise exception 'not a taken order of this device';
+  end if;
+  if p_signed is null or octet_length(p_signed) > 262144 then
+    raise exception 'the answer is empty or over 256 KiB';
+  end if;
+  if v_taken_at <= now() - public.hub_answer_due() and octet_length(p_signed) > c_late_answer_bytes then
+    raise exception 'the answer came after its due time and is over 1024 bytes';
+  end if;
+  insert into public.hub_answers (order_id, signed) values (p_order_id, p_signed);
+  insert into public.hub_audit (actor, action, detail)
+  values (v_device, 'answer', jsonb_build_object('order_id', p_order_id));
+end
+$$;
+
+-- ---- 3. at most 250 refusal rows per actor in the last 24 hours, and 60 in the last minute
 
 -- A refusal row past either bound is not written (null skips the insert); the caller is refused all the same. The
 -- lock: one count per actor at a time.
@@ -117,7 +155,7 @@ end
 $$;
 revoke execute on function public.hub_audit_refusal_bound() from public, anon, authenticated, service_role;
 
--- ---- 3. a ring is a doorbell: it writes no audit row. A ring within 5 s of the last changes nothing (the CLI rings
+-- ---- 4. a ring is a doorbell: it writes no audit row. A ring within 5 s of the last changes nothing (the CLI rings
 -- at 5 s, then every 30 s).
 
 create or replace function public.order_ring(p_order_id text) returns text
@@ -142,7 +180,7 @@ begin
 end
 $$;
 
--- ---- 4. retention, once a day: orders (and so their answers) older than 2 days, audit rows older than 90 days
+-- ---- 5. retention, once a day: orders (and so their answers) older than 2 days, audit rows older than 90 days
 
 create or replace function public.hub_retention() returns void
 language sql set search_path = '' as $$

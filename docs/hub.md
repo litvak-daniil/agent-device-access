@@ -100,7 +100,7 @@ Supabase's [pricing page](https://supabase.com/pricing), read on 2026-12-03, quo
 4. Realtime messages: "2 Million included". An order makes a few: new, taken and answered, to the device and to the
    member.
 5. "500 MB database size". An answer holds up to 30 KiB of output, kept 2 days. At their full daily shares 4 logins
-   that order fit, 408–428 MB in the worst case; 5 do not
+   that order fit, 414–434 MB in the worst case; 5 do not
    ([SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-the-hub-keeps), 5).
 6. "50,000 monthly active users". Every device is a user.
 
