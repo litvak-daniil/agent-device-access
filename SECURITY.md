@@ -59,6 +59,7 @@ generated in a pipe and never stored ([`docs/hub.md`](docs/hub.md)), and `device
    With a verified TOTP factor, the owner's or a member's, the hub takes the login's calls and shows its orders and
    answers (through the function, PostgREST and Realtime) only to a session that used the factor
    [CONTRACT "Parties and keys" 5], so a stolen password is not enough; a stolen session that used the factor is.
+   A session without the factor learns at most the status of an order whose id it already holds (`order_ring`).
    Without a factor, a thief can also enroll one and lock the owner out of his commands. The owner's login never reads
    `OWNER_SEED`.
 3. **A device's login** (`login.json`): it can take that device's orders before the node does, read their commands and

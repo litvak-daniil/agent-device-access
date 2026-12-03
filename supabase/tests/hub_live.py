@@ -235,12 +235,13 @@ def owner_and_function(run: Run, state: Path) -> tuple[dict[str, str], Ed25519Pr
 class Doorbell:
     """A Realtime channel with one postgres_changes binding on hub_orders, as CONTRACT.md "Realtime" joins it."""
 
-    def __init__(self, socket: ClientConnection, token: str, event: str, filter_text: str) -> None:
+    def __init__(self, run: Run, socket: ClientConnection, token: str, event: str, filter_text: str) -> None:
         self.socket = socket
         binding = {"event": event, "schema": "public", "table": "hub_orders", "filter": filter_text}
         join = {"config": {"postgres_changes": [binding]}, "access_token": token}
         self.socket.send(json.dumps({"topic": "realtime:hub", "event": "phx_join", "payload": join, "ref": "1"}))
-        self.wait(lambda frame: frame["event"] == "system" and frame["payload"].get("status") == "ok")
+        subscribed = self.wait(lambda frame: frame["event"] == "system" and frame["payload"].get("status") == "ok")
+        run.check(subscribed is not None, f"a channel subscribes to {event} of hub_orders where {filter_text}")
 
     def wait(self, wanted: Any) -> dict[str, Any] | None:
         """The first frame wanted takes, or None after REALTIME_WAIT_S."""
@@ -346,8 +347,8 @@ def order_ring_and_take(run: Run, owner_token: str, member: Member, device: Devi
     id, oldest first, with the signed order the device took."""
     order_body = {"device": device.name, "kind": "echo", "args": {"text": "hi & bye"}, "agent": "claude"}
     with realtime(run) as device_socket, realtime(run) as member_socket:
-        device_bell = Doorbell(device_socket, device.token, "*", f"device=eq.{device.user_id}")
-        member_bell = Doorbell(member_socket, member.token, "UPDATE", f"asked_by=eq.{member.user_id}")
+        device_bell = Doorbell(run, device_socket, device.token, "*", f"device=eq.{device.user_id}")
+        member_bell = Doorbell(run, member_socket, member.token, "UPDATE", f"asked_by=eq.{member.user_id}")
         status, order = run.hub("POST", "/order", member.token, order_body)
         run.check(
             status == 200 and order["host_key"] == public_key_b64(device.node_key), "/order signs an order", order
@@ -487,8 +488,8 @@ def take_seen_only_by_aal2(
     """The device takes the member's two orders while his aal1 and his aal2 session each watch them on a channel: only
     the aal2 channel gets the take. The signed order of each id."""
     with realtime(run) as aal1_socket, realtime(run) as aal2_socket:
-        aal1_bell = Doorbell(aal1_socket, aal1, "UPDATE", f"asked_by=eq.{user_id}")
-        aal2_bell = Doorbell(aal2_socket, aal2, "UPDATE", f"asked_by=eq.{user_id}")
+        aal1_bell = Doorbell(run, aal1_socket, aal1, "UPDATE", f"asked_by=eq.{user_id}")
+        aal2_bell = Doorbell(run, aal2_socket, aal2, "UPDATE", f"asked_by=eq.{user_id}")
         signed: dict[str, str] = {}
         for _ in range(2):
             status, take = run.rpc("node_take", device.token, {"p_version": "live-test"})

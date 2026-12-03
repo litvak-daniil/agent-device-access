@@ -26,8 +26,9 @@ it did not get from the function is refused by the device.
 4. A device trusts exactly one owner key, the one its invite carried.
 5. **The second factor**: a login with a verified TOTP factor, the owner's or a member's, needs a session that used it
    (`aal2`, a claim of the access token). The function refuses any other session of that login with 403 on every
-   route, and the policies of `hub_orders` and `hub_answers` show it no row. A login without a verified factor needs
-   no `aal2`; a device's login has no factor.
+   route, and the policies of `hub_orders` and `hub_answers` show it no row; `order_ring` still answers it the status
+   of an order of that login whose id it gives. A login without a verified factor needs no `aal2`; a device's login
+   has no factor.
 
 ## Encoding
 
