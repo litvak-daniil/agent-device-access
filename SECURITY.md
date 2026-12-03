@@ -76,7 +76,7 @@ runs.
    own `add` printed is the proof [CONTRACT "Payloads" 3].
 3. The binary: the one line checks a sha256 before anything runs, the owner's (`add --sha256`) or the one the release
    serves beside the file, read over https. It catches another download, not a release that is not the project's
-   build; `gh attestation verify` checks the release workflow built it ([`docs/release.md`](docs/release.md)).
+   build ([`docs/release.md`](docs/release.md)).
 
 ## What the hub keeps
 

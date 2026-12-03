@@ -39,6 +39,8 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    3. Every device: `update` cannot carry it to v4. On the device, `sudo device-access uninstall --purge` with the v3
       binary, then the line of a new `device-access add <device>`.
    4. Every member: `member add <email> --devices ...` again; a login that exists keeps its password or Google sign-in.
+      While v3 devices still run, `member remove` of someone with a v3 rule deletes their v3 login and rule too, and
+      their v3 pass keeps working until it expires: revoke it with the v3 binary first.
    5. Once every device has joined again, delete the v3 owner key from the owner's store: on macOS
       `security delete-generic-password -s device-access -a owner-key`, elsewhere the file `owner-key` in
       `~/.config/device-access/secrets/`.

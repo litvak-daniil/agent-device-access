@@ -3,8 +3,8 @@
 A release is a tag `v<version>` of this repository. Pushing the tag runs
 [release.yml](https://github.com/litvak-daniil/agent-device-access/blob/main/.github/workflows/release.yml): it
 refuses a tag other than `ReleaseTag` in `cli/release.go` (the release `add` and `update` name by default), builds the
-eight binaries below with Go 1.27.4, writes each one's `.sha256` in the format of `sha256sum`, attests their build
-provenance, and publishes them with the third-party notices.
+eight binaries below with Go 1.27.4, writes each one's `.sha256` in the format of `sha256sum`, and publishes them with
+the third-party notices.
 
 ## Which file
 
@@ -38,8 +38,7 @@ Fetch the file and its `.sha256` under the release's name, and check before you 
 
 On Linux the last line is `sha256sum -c $f.sha256`; on Windows, `(Get-FileHash <file>).Hash` is the same sha256 in
 capitals. `OK` means the file is the one the release serves: it catches a broken or swapped download, not a release
-that is not the project's build. `gh attestation verify $f -R litvak-daniil/agent-device-access` checks that GitHub's
-release workflow built it.
+that is not the project's build.
 
 ## Without a binary from the release
 
