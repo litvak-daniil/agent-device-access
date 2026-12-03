@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26" # supabase/README.md: the tests run on Node 26
+          node-version: "26" # CONTRIBUTING.md: the tests run on Node 26
       - name: node --test
         run: node --test supabase/functions/hub/*.test.ts
 
