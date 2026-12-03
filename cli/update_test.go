@@ -256,7 +256,7 @@ func TestUpdatesFlags(t *testing.T) {
 		{[]string{"update", "jetson-1", "--download-url", "https://dl.example/d'x", "--sha256", sum}, 1, "is not http(s)://"},
 		{[]string{"update", "jetson-1", "--download-url", "https://dl.example/d", "--sha256", "AB"}, 1, "is not 64 lowercase hex characters"},
 		{[]string{"update", "jetson-1", "--version", "v0.8.0"}, 1, "device-access: not logged in to "},
-		{[]string{"update", "jetson-1", "--sender", "claude"}, 2, usageStart},
+		{[]string{"update", "jetson-1", "--nope"}, 2, usageStart},
 		{[]string{"update", "--rollback"}, 2, usageStart},
 		{[]string{"update", "jetson-1", "--rollback", "--wait", "-1s"}, 2, usageStart},
 		{[]string{"update", "jetson-1", "--rollback", "--version", "v0.8.0"}, 1, "--rollback returns to the install before the last upgrade: give it no --version, --download-url or --sha256"},

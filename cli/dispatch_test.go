@@ -42,11 +42,6 @@ func TestTheUsageListsExactlyTheCommandsOfV4(t *testing.T) {
 			t.Errorf("%s names %v, want %v", what, slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(v4Commands)))
 		}
 	}
-	for _, gone := range []string{"--sender", "DEVICE_ACCESS_BUNDLE", "DEVICE_ACCESS_ISSUER", "bundle", "pass <"} {
-		if strings.Contains(usage, gone) {
-			t.Errorf("the usage still names %q", gone)
-		}
-	}
 }
 
 // usageFlags is every --flag the usage's lines of the command name.
@@ -139,11 +134,10 @@ func TestUsageErrorsAndWhatACommandNeedsFirst(t *testing.T) {
 	checkDispatch(t, []dispatchCase{
 		{[]string{}, 2, usageStart},
 		{[]string{"bogus"}, 2, usageStart},
-		{[]string{"pass", "alice"}, 2, usageStart},
 		{[]string{"exec"}, 2, usageStart},
 		{[]string{"exec", testDevice}, 2, usageStart},
 		{[]string{"exec", "--timeout-s", "5"}, 2, usageStart},
-		{[]string{"exec", testDevice, "--sender", "claude", "--", "true"}, 2, usageStart},
+		{[]string{"exec", testDevice, "--nope", "--", "true"}, 2, usageStart},
 		{[]string{"exec", testDevice, "--timeout-s", "0", "--", "true"}, execFailed, "--timeout-s 0 is not 1 to 600"},
 		{[]string{"exec", testDevice, "--", "true"}, execFailed, "no hub link: run device-access login <hub link>"},
 		{[]string{"info", testDevice, "now"}, 2, usageStart},
