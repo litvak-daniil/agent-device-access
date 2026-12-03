@@ -24,7 +24,7 @@ SIGNED = "eyJ2Ijo0LCJ0eXAiOiJvcmRlciJ9." + "A" * 86
         ("https://abcdefghijklmnopqrst.supabase.co/functions/v1/hub", "https://<project>.supabase.co/functions/v1/hub"),
         ("http://127.0.0.1:54321#sb_publishable_ACJ-1_x", "http://127.0.0.1:54321#sb_publishable_<key>"),
         ("apikey sb_secret_N7x-1", "apikey <secret key>"),
-        ("owner anna@gmail.com", "owner <email>"),
+        ("owner anna@example.com", "owner <email>"),
         ("member e2e-1-person@example.invalid", "member e2e-1-person@example.invalid"),
         (f"{tempfile.gettempdir()}/flow0 {Path.home()}/x", "<tmp>/flow0 ~/x"),
         (f'{{"hostname":"{socket.gethostname()}"}}', '{"hostname":"<hostname>"}'),
