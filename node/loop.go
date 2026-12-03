@@ -152,7 +152,14 @@ func (n *Node) take(ctx context.Context) ([]takenOrder, error) {
 	if err != nil {
 		return nil, err
 	}
-	n.clock.observe(sent, time.Now(), reply.Now)
+	if n.clock.observe(sent, time.Now(), reply.Now) {
+		if err := n.store.saveHubTime(reply.Now); err != nil {
+			log.Fatalf("%s: cannot write the state: %v", hubTimeFile, err)
+		}
+	}
+	if err := n.pruneAnswers(); err != nil {
+		log.Fatalf("%s: cannot write the state: %v", answersFile, err)
+	}
 	return reply.Orders, nil
 }
 

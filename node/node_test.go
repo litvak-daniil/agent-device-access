@@ -274,9 +274,12 @@ func TestAnOrderACrashCutIsAnsweredInterruptedAtTheStart(t *testing.T) {
 	}
 }
 
-func TestOldAnswersAreDroppedAtTheStart(t *testing.T) {
+func TestAnswersAnHourPastTheLatestHubTimeAreDroppedAtTheStart(t *testing.T) {
 	r := newRig(t)
-	now := unixSeconds(time.Now())
+	now := unixSeconds(time.Now()) + 7200 // the hub's latest time, 2 h ahead of the local one
+	if err := r.node.store.saveHubTime(now); err != nil {
+		t.Fatal(err)
+	}
 	lines := []answerRecord{{OrderID: testID("old"), Answer: "a", Exp: now - 3601}, {OrderID: testID("kept"), Answer: "b", Exp: now - 3500}}
 	for _, line := range lines {
 		if err := r.node.store.appendLine(answersFile, line); err != nil {

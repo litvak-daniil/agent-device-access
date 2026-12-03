@@ -21,6 +21,7 @@ const (
 	answersFile = "answers.jsonl"
 	journalFile = "journal.jsonl"
 	runningFile = "running.json" // the order taken last, until its answer is delivered
+	hubTimeFile = "hub-time.json"
 
 	// answerKeptFor is how long past its order's exp an answer stays in answers.jsonl.
 	answerKeptFor = 3600
@@ -141,33 +142,50 @@ func (s *Store) cutTornLine(file *os.File, name string, complete int64, torn int
 	return nil
 }
 
-// loadAnswers drops the answers whose exp is more than answerKeptFor before now, from answers.jsonl too.
-func (s *Store) loadAnswers(now float64) (map[string]answerRecord, error) {
+func (s *Store) loadAnswers() (map[string]answerRecord, error) {
 	answers := map[string]answerRecord{}
-	lines := 0
 	err := s.readLines(answersFile, func(line []byte) error {
 		var record answerRecord
 		if err := json.Unmarshal(line, &record); err != nil {
 			return err
 		}
-		lines++
-		if record.Exp >= now-answerKeptFor {
-			answers[record.OrderID] = record
-		}
+		answers[record.OrderID] = record
 		return nil
 	})
-	if err != nil || len(answers) == lines {
-		return answers, err
-	}
+	return answers, err
+}
+
+func (s *Store) writeAnswers(answers map[string]answerRecord) error {
 	var kept bytes.Buffer
 	for _, record := range answers {
 		raw, err := json.Marshal(record)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		kept.Write(append(raw, '\n'))
 	}
-	return answers, atomicfile.Write(s.path(answersFile), kept.Bytes(), 0o600)
+	return atomicfile.Write(s.path(answersFile), kept.Bytes(), 0o600)
+}
+
+// hubTime is hub-time.json: the latest time node_take reported, as Unix seconds; 0 before the first take.
+type hubTime struct {
+	Now float64 `json:"now"`
+}
+
+func (s *Store) loadHubTime() (float64, error) {
+	var t hubTime
+	raw, err := os.ReadFile(s.path(hubTimeFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &t)
+	}
+	return t.Now, err
+}
+
+func (s *Store) saveHubTime(now float64) error {
+	return writeJSONFile(s.path(hubTimeFile), hubTime{Now: now})
 }
 
 // checkJournal only cuts a torn last line: nothing in the node reads the journal back.

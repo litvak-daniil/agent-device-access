@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -41,8 +42,9 @@ type Node struct {
 	ring chan struct{} // holds a token while a take is wanted
 
 	// Read and written by the worker only, once open has returned.
-	answers map[string]answerRecord
-	unsent  []delivery // the answer of running.json, made before the node was logged in
+	answers  map[string]answerRecord
+	prunedAt float64    // the hub's time of the last pruneAnswers
+	unsent   []delivery // the answer of running.json, made before the node was logged in
 
 	socketFailures, takeFailures, answerFailures, loginFailures, healthFailures outageLog
 }
@@ -71,9 +73,13 @@ func open(dir string) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	answers, err := store.loadAnswers(unixSeconds(time.Now()))
+	answers, err := store.loadAnswers()
 	if err != nil {
 		return nil, err
+	}
+	latest, err := store.loadHubTime()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", hubTimeFile, err)
 	}
 	if err := store.checkJournal(); err != nil {
 		return nil, err
@@ -87,10 +93,30 @@ func open(dir string) (*Node, error) {
 		answerFailures: outageLog{what: "node_answer"}, loginFailures: outageLog{what: "the login to the hub"},
 		healthFailures: outageLog{what: "the health address " + cfg.HealthAddr},
 	}
+	n.clock.latest = time.Unix(0, int64(latest*1e9))
+	if err := n.pruneAnswers(); err != nil {
+		return nil, err
+	}
 	if err := n.recoverRunning(); err != nil {
 		return nil, fmt.Errorf("%s: %w", runningFile, err)
 	}
 	return n, nil
+}
+
+// pruneAnswers drops the answers whose exp is more than answerKeptFor before the latest hub time, at most once per
+// answerKeptFor. The hub's, not the local clock: no order checked against a later time can repeat a dropped answer.
+func (n *Node) pruneAnswers() error {
+	latest := unixSeconds(n.clock.latestTime())
+	if latest < n.prunedAt+answerKeptFor {
+		return nil
+	}
+	n.prunedAt = latest
+	before := len(n.answers)
+	maps.DeleteFunc(n.answers, func(_ string, record answerRecord) bool { return record.Exp < latest-answerKeptFor })
+	if len(n.answers) == before {
+		return nil
+	}
+	return n.store.writeAnswers(n.answers)
 }
 
 // A leftover running.json is an order whose answer was not delivered: its stored answer goes out again, else a restart

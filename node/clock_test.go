@@ -36,3 +36,18 @@ func TestTheNewestTakeCountsWhenNoneIsFromTheLastHour(t *testing.T) {
 		t.Fatalf("the offset is %.3f s; want 30 s", offset)
 	}
 }
+
+func TestTheClockNeverReadsBeforeTheLatestTimeATakeReported(t *testing.T) {
+	var c hubClock
+	now := time.Now()
+	if !c.observe(now, now.Add(time.Second), unixSeconds(now)+3600) {
+		t.Fatal("the first take's time is not the latest")
+	}
+	// A later take with a shorter round trip says the hub is an hour behind what it said before.
+	if c.observe(now.Add(time.Second), now.Add(time.Second+time.Millisecond), unixSeconds(now)) {
+		t.Fatal("an earlier time counts as the latest")
+	}
+	if got := c.now(); got.Before(now.Add(time.Hour - time.Millisecond)) { // the float of Unix seconds drops nanoseconds
+		t.Fatalf("the clock reads %v, before the latest time a take reported", got)
+	}
+}

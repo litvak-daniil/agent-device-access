@@ -10,6 +10,7 @@ import (
 type hubClock struct {
 	mu      sync.Mutex
 	samples []clockSample
+	latest  time.Time // the latest time a take reported, kept across restarts: now never reads earlier
 }
 
 // mid carries Go's monotonic reading, so a step of the local wall clock does not move the corrected time.
@@ -21,7 +22,8 @@ type clockSample struct {
 
 const clockSamplesFor = time.Hour
 
-func (c *hubClock) observe(sent, received time.Time, hubNow float64) {
+// observe returns whether the take's time is the latest yet.
+func (c *hubClock) observe(sent, received time.Time, hubNow float64) bool {
 	rtt := received.Sub(sent)
 	sample := clockSample{mid: sent.Add(rtt / 2), rtt: rtt, hub: time.Unix(0, int64(hubNow*1e9))}
 	c.mu.Lock()
@@ -33,22 +35,37 @@ func (c *hubClock) observe(sent, received time.Time, hubNow float64) {
 		}
 	}
 	c.samples = kept
+	if !sample.hub.After(c.latest) {
+		return false
+	}
+	c.latest = sample.hub
+	return true
+}
+
+func (c *hubClock) latestTime() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.latest
 }
 
 // now is the corrected time. Before the first take it is the local clock's; every order is checked after a take.
 func (c *hubClock) now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.samples) == 0 {
-		return time.Now()
-	}
-	best := c.samples[0] // the newest, kept even when it is older than an hour
-	for _, s := range c.samples[1:] {
-		if s.rtt < best.rtt && time.Since(s.mid) <= clockSamplesFor {
-			best = s
+	now := time.Now()
+	if len(c.samples) > 0 {
+		best := c.samples[0] // the newest, kept even when it is older than an hour
+		for _, s := range c.samples[1:] {
+			if s.rtt < best.rtt && time.Since(s.mid) <= clockSamplesFor {
+				best = s
+			}
 		}
+		now = best.hub.Add(time.Since(best.mid))
 	}
-	return best.hub.Add(time.Since(best.mid))
+	if now.Before(c.latest) {
+		return c.latest
+	}
+	return now
 }
 
 func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
