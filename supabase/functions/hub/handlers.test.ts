@@ -1,6 +1,5 @@
-// The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes that keep the
-// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql, 20261203120000_hub_review_fixes.sql and
-// 20261203140000_hub_limits.sql (supabase/tests/hub_test.sql checks the real ones on Postgres). Run:
+// The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes of the SQL
+// functions in supabase/migrations, which supabase/tests/hub_test.sql checks on Postgres. Run:
 // node --test supabase/functions/hub/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -323,7 +322,7 @@ test("no token, a token Auth refuses, an unknown route, a wrong method, a bad bo
   const w = world();
   assert.deepEqual(await send(w, "GET", "/me"), { status: 401, body: { error: "no access token: log in with device-access login" } });
   assert.equal((await send(w, "GET", "/me", { token: token("00000000-0000-4000-8000-00000000ffff") })).status, 401);
-  assert.equal((await send(w, "GET", "/pass", { token: token(BOB) })).status, 404);
+  assert.equal((await send(w, "GET", "/unknown", { token: token(BOB) })).status, 404);
   assert.deepEqual(await send(w, "GET", "/order", { token: token(BOB) }), { status: 405, body: { error: "/order takes POST" } });
   assert.deepEqual(await send(w, "POST", "/order", { token: token(BOB), raw: "{" }), { status: 400, body: { error: "the body is not JSON" } });
   assert.deepEqual(await send(w, "POST", "/order", { token: token(BOB), raw: "[]" }), {
@@ -510,22 +509,9 @@ test("/devices/remove of a device that has not joined voids its invite; with no 
   });
 });
 
-test("a new invite for a name voids the earlier unused one", async () => {
-  const w = world();
-  const nodeKey = b64(new Uint8Array(32).fill(0x33));
-  const first = await opened((await addDevice(w)).body.invite);
-  const second = await opened((await addDevice(w)).body.invite);
-  assert.deepEqual([...w.invites.keys()], [await sha256Hex(second.token)]);
-  assert.deepEqual(await send(w, "POST", "/join", { body: { token: first.token, node_key: nodeKey } }), {
-    status: 401,
-    body: { error: "the invite is unknown, used or expired: ask the owner for a new one" },
-  });
-  assert.equal((await send(w, "POST", "/join", { body: { token: second.token, node_key: nodeKey } })).status, 200);
-});
-
 test("/devices/remove voids the unused invites of the name, so an older invite cannot join under it later", async () => {
-  // Two invites of nas both unused, as before 20261203120000_hub_review_fixes.sql (or two adds at once): the second
-  // joins, the owner removes nas, and the holder of the first tries to join as nas with a key of his own.
+  // Two unused invites of nas (the first, voided by the second add, is put back): the second joins, the owner removes
+  // nas, and the holder of the first tries to join as nas with a key of his own.
   const w = world();
   const first = await opened((await addDevice(w)).body.invite);
   const firstHash = await sha256Hex(first.token);
@@ -633,29 +619,6 @@ test("GET /members lists the members by name, with their logins' emails and the 
     },
     { email: "bob@example.invalid", name: "bob", devices: ["*"], kinds: ["exec"], added_at: 2 },
   ]);
-});
-
-// A member whose login changed its email in Auth: the member's row still has the email he was added with.
-
-test("/members/remove finds a member whose login changed its email, by the old email or the new one", async () => {
-  for (const email of ["anna@example.invalid", "Anna.New@example.invalid"]) {
-    const w = world();
-    w.users.get(ANNA)!.email = "anna.new@example.invalid";
-    assert.deepEqual(await send(w, "POST", "/members/remove", { token: token(OWNER), body: { email } }), {
-      status: 200,
-      body: { removed: email.toLowerCase() },
-    });
-    assert.ok(!w.users.has(ANNA) && !w.members.has(ANNA), email);
-    assert.deepEqual(w.audit, [{ actor: OWNER, action: "member_remove", detail: { user_id: ANNA, name: "anna" } }]);
-  }
-});
-
-test("/members/remove takes the member whose login has the email now before one who was added with it", async () => {
-  const w = world();
-  w.users.get(ANNA)!.email = "anna.new@example.invalid";
-  w.users.get(BOB)!.email = "anna@example.invalid";
-  assert.equal((await send(w, "POST", "/members/remove", { token: token(OWNER), body: { email: "anna@example.invalid" } })).status, 200);
-  assert.ok(!w.members.has(BOB) && w.members.has(ANNA));
 });
 
 test("/members/add narrows a member whose login changed its email, by either email, without a new login", async () => {

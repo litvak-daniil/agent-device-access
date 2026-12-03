@@ -1,9 +1,6 @@
 # The hub: setting it up and running it
 
-The hub is one Supabase project of the owner's. Its Auth logs in the owner, the members and the devices; its Postgres
-keeps the rules, the devices, the orders, their answers and an audit; its Edge Function `hub` checks each order
-against the rule and signs it with the owner key; its Realtime rings the devices. There is no other server. Why the
-hub is trusted and what that means: [how-it-works.md](how-it-works.md#what-the-hub-can-and-cannot-do).
+The hub is one Supabase project of the owner's, with no other server: [what it is](how-it-works.md#who-is-who).
 
 ## Set it up, once
 
@@ -14,10 +11,7 @@ changes and asks first.
    whoever controls the project can run any command on every device. Under Project Settings, API Keys, check that a
    publishable key and a secret key named `default` exist; the function uses `default`.
 2. `supabase login`, then `supabase link --project-ref <ref>` (the ref is in `https://<ref>.supabase.co`).
-3. `supabase db push --remote` applies `supabase/migrations/20261203000000_hub.sql`,
-   `20261203120000_hub_review_fixes.sql` and `20261203140000_hub_limits.sql`: the tables, the RPCs `node_take`,
-   `node_answer` and `order_ring`, the Realtime publication, the daily retention job and the limit of 60 orders a
-   minute per login.
+3. `supabase db push --remote` applies the migrations in `supabase/migrations`.
 4. Google login: create an OAuth client in the Google Cloud console (APIs & Services, Credentials, type Web
    application) with the redirect URI `https://<ref>.supabase.co/auth/v1/callback`, then export the two variables
    `config.toml` reads, the secret from a prompt:
@@ -35,10 +29,11 @@ changes and asks first.
 
        { printf 'OWNER_SEED=%s\n' "$(python3 -c 'import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode())')"; printf 'HUB_OWNERS=%s\n' '<owner user id>'; } | supabase secrets set --env-file /dev/stdin --yes
 
-   1. `OWNER_SEED`: the owner key, an Ed25519 seed of 32 bytes, base64url without padding. It is never logged or
-      returned, and exists nowhere else; whoever reads it can sign orders every device runs. Losing it means every
-      device must join again. On a project that still runs v3's function `issuer`, keep it: the issuer reads the
-      same secret. Replace it only after `supabase functions delete issuer`, then join every device again.
+   1. `OWNER_SEED`: the owner key, never logged or returned. Losing it means every device must join again. On a
+      project that still runs v3's function `issuer`, keep it: the issuer reads the same secret. Replace it only
+      after `supabase functions delete issuer`, then join every device again. What it is and who can read it:
+      [CONTRACT.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md#parties-and-keys),
+      [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#who-holds-what).
    2. `HUB_OWNERS`: the owners' user ids, comma-separated.
    3. The platform adds `SUPABASE_URL` and `SUPABASE_SECRET_KEYS`. `supabase secrets list` shows names and digests
       only. A missing or malformed secret answers every call with 500 `hub misconfigured: <what>`.
@@ -53,9 +48,9 @@ changes and asks first.
 
 `device-access mfa enroll` adds a TOTP factor to your login. Once it is verified, the hub answers every call of an
 owner from a session that did not use it with 403 `the owner's calls need a session that used the second factor: log
-in again with your TOTP code`, and `login` asks for the code. It protects against a stolen password, not against a
-stolen session that used the factor: that sits in your CLI's store. Keep the secret `mfa enroll` prints where you keep
-passwords. Members may enroll a factor too; the hub demands it only of owners.
+in again with your TOTP code`, and `login` asks for the code. Keep the secret `mfa enroll` prints where you keep
+passwords. Members may enroll a factor too; the hub demands it only of owners. What it protects against:
+[SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-a-stolen-login-or-a-bad-device-can-do).
 
 ## Members
 
@@ -85,13 +80,13 @@ read-only facts.
 
 ## Audit and retention
 
-1. Every order granted or refused, take, answer, ring, device added, joined or removed, and member added or removed is
-   a row of `hub_audit`. It never holds a secret, a command's text or an output. In the SQL editor:
-   `select at, actor, action, detail from public.hub_audit order by at desc limit 50;`
-2. The job `hub-orders-retention` (`pg_cron`, `17 3 * * *`) deletes the orders created more than 7 days ago, and with
-   them their answers, which hold the commands' output, and the audit rows older than 90 days.
-3. The function logs one line per call (route, caller's id, `aal`, status, time) without tokens, passwords, blobs or
-   emails: in the dashboard, Edge Functions, `hub`, Logs.
+What the hub keeps, and for how long:
+[SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-the-hub-keeps).
+
+1. `hub_audit`, in the SQL editor: `select at, actor, action, detail from public.hub_audit order by at desc limit 50;`
+2. The job `hub-orders-retention` (`pg_cron`, `17 3 * * *`) deletes the orders, with their answers, after 7 days and
+   the audit rows after 90.
+3. The function's log, one line per call: in the dashboard, Edge Functions, `hub`, Logs.
 
 ## On the Free plan
 
