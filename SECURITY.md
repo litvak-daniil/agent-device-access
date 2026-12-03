@@ -81,7 +81,7 @@ runs.
 ## What the hub keeps
 
 1. Each order with its command's text, and each answer with its output, for 7 days [CONTRACT "The hub's tables" 7].
-2. `hub_audit`: who did what and when, never a secret, a command or an output; kept until the owner deletes it.
+2. `hub_audit`: who did what and when, never a secret, a command or an output; kept 90 days.
 3. Auth: the members' emails and, after a Google login, what Google returns about them.
 4. The function's log: route, caller's id, `aal` and status per call; no tokens, passwords, blobs or emails.
 
