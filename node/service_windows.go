@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -259,13 +260,13 @@ func stopAndWait(s *mgr.Service) error {
 }
 
 // As a service, the log and stderr, where a panic goes, are appended to <dir>\node.log: a service has no console.
-func runService(dir string, node func()) {
+func runService(ctx context.Context, dir string, node func(context.Context)) {
 	isService, err := svc.IsWindowsService()
 	if err != nil {
 		log.Fatalf("cannot tell whether the service manager started this process: %v", err)
 	}
 	if !isService {
-		node()
+		node(ctx)
 		return
 	}
 	file, err := os.OpenFile(filepath.Join(dir, logName), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
@@ -278,24 +279,39 @@ func runService(dir string, node func()) {
 	if err := windows.SetStdHandle(windows.STD_ERROR_HANDLE, windows.Handle(file.Fd())); err != nil {
 		log.Printf("stderr stays the service's own: %v", err)
 	}
-	if err := svc.Run(serviceName, nodeService{node: node}); err != nil {
+	if err := svc.Run(serviceName, nodeService{ctx: ctx, node: node}); err != nil {
 		log.Fatalf("the service control protocol: %v", err)
 	}
 }
 
-// The node never returns; it fails with log.Fatal, which the service manager takes as a crash and restarts.
-type nodeService struct{ node func() }
+// The node returns only once its context ends; a failure is log.Fatal, which the service manager takes as a crash and
+// restarts. A stop ends the context, so the running command is killed and answered interrupted, as on a SIGTERM.
+type nodeService struct {
+	ctx  context.Context
+	node func(context.Context)
+}
 
 func (n nodeService) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
-	go n.node()
+	ctx, cancel := context.WithCancel(n.ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		n.node(ctx)
+		close(stopped)
+	}()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	for request := range requests {
 		switch request.Cmd {
 		case svc.Interrogate:
 			status <- request.CurrentStatus
 		case svc.Stop, svc.Shutdown:
-			status <- svc.Status{State: svc.StopPending}
+			status <- svc.Status{State: svc.StopPending, WaitHint: uint32(serviceStopWait.Milliseconds())}
+			cancel()
+			select {
+			case <-stopped:
+			case <-time.After(serviceStopWait):
+			}
 			return false, 0
 		}
 	}

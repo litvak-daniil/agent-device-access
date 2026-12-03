@@ -66,11 +66,13 @@ it did not get from the function is refused by the device.
    1. `/bin/sh -c <cmd>` as the node's user, in `/`, in its own process group, stdin `/dev/null`. On a Windows device
       `cmd.exe /S /C "<cmd>"`, in the system drive's root, in a job object of its own, stdin `NUL`. **The installed
       node runs as root: a rule that grants `exec` on a device is root on that device.**
-   2. Output is stdout and stderr combined; longer than 65536 bytes keeps the last 65536 under a first line
-      `[device-access: output cut to its last 65536 of <N> bytes]`; non-UTF-8 bytes become U+FFFD.
+   2. Output is stdout and stderr combined; longer than 30720 bytes keeps the last 30720 under a first line
+      `[device-access: output cut to its last 30720 of <N> bytes]`, so the signed answer fits `node_answer`'s 256 KiB;
+      non-UTF-8 bytes become U+FFFD.
    3. `accepted` with `exit_code` = the shell's status, or 128 + the signal number.
    4. At `timeout_s` the whole group is killed (on Windows the job): `interrupted`, reason `timed out`, the output so
-      far, `exit_code` null.
+      far, `exit_code` null. A stop of the node (SIGTERM, Ctrl-C, a Windows service stop) does the same with reason
+      `node stopped while running`.
    5. A background process loses its output pipe 1 s after the shell exits unless its output is redirected.
    6. `/bin/sh` cannot start: `refused`, reason `cannot start /bin/sh` (`cannot start cmd.exe` on Windows), the error
       as output.
@@ -177,12 +179,13 @@ backoff 1, 2, 5, 10, 30 s.
    the update.
 4. The CLI reads its order row when `POST /order` answered (its signed order gives the deadlines, 5), once after
    `Subscribed to PostgreSQL`, so that a change before its subscription is not lost, after each attempt to reconnect
-   its socket, and on every frame about its order.
+   its socket, and on every frame about its order. A read or a ring that does not reach the hub (network, 5xx, 429)
+   is tried again until the order's deadline.
 5. Not `taken` 5 s after `POST /order` answered: the CLI calls `order_ring` and says on stderr that the device has not
    taken the order yet, with the device's `last_seen`; it rings again every 30 s until `exp`. Still `new` at `exp`:
-   `expired: <device> did not take the order in time`, exit 1. The CLI counts `exp` on its own clock, as the moment
-   `POST /order` answered plus `exp - issued_at` of the signed order (both of the hub's clock), so a local clock that is
-   off moves none of its deadlines.
+   `expired: <device> did not take the order in time: it was away or busy with another order`, exit 1. The CLI counts
+   `exp` on its own clock, as the moment `POST /order` answered plus `exp - issued_at` of the signed order (both of the
+   hub's clock), so a local clock that is off moves none of its deadlines.
 6. The device checks the order (Node checks), runs it, signs the answer and calls `node_answer`: status `answered`.
 7. On `answered` the CLI reads the answer from `hub_answers` and takes it only when the order's `host_key` signed it
    and its `order_id` and `host` are the order's; it prints the output and exits with the command's exit code (255 for
@@ -207,18 +210,20 @@ Every answer, a refusal too, goes back through `node_answer`. The node logs one 
 
 `node_take` returns the hub's time. The node keeps the offset `now_hub - (sent + received) / 2` of the take with the
 shortest round trip in the last hour, so its error is at most half that round trip, and checks orders against the
-corrected time. A device has no order to check before its first take answers.
+corrected time. A device has no order to check before its first take answers. The latest hub time is kept in
+`hub-time.json` and the corrected time never goes below it, so a restart cannot check an order against an earlier time.
+When the wall and monotonic clocks drift apart by more than 10 s (a sleep), the samples are dropped.
 
 ## Node behaviour
 
 1. Configuration: `<dir>/node.json` `{"name","owner_key","hub","hub_key","kinds","health_addr"}`, written by `join`.
    `<dir>` is `/var/lib/device-access` on Linux unless `--dir` names another; `run` reads nothing else.
-2. On start: load the node key, the answers and the journal; answer an order cut by a restart (`running.json`) as
-   `interrupted`, reason `node restarted while running`; log in (the stored session, refreshed; else the password);
-   open Realtime and take as in "An order's life" 3.
+2. On start: load the node key, the answers and the journal; for a leftover `running.json`, send its stored answer
+   again, else answer it `interrupted`, reason `node restarted while running`; log in (the stored session, refreshed;
+   else the password); open Realtime and take as in "An order's life" 3.
 3. The session: refreshed 5 minutes before its access token expires; the new session is written to `login.json`
-   before it is used; a refresh that fails falls back to the password; a password the hub refuses is logged as
-   `the hub refused this device's login (removed?)` and tried again every 10 minutes.
+   before it is used; a refresh that fails, or a 401 from `node_take`, falls back to the password; a password the hub
+   refuses is logged as `the hub refused this device's login (removed?)` and tried again every 10 minutes.
 4. `GET http://<health_addr>/health` (default `127.0.0.1:7701`) → `{"name","node_key","hub_up","version"}`, `hub_up`
    while the channel is joined. Nothing else listens.
 5. Failures that go on (the socket, a take, an answer) are logged when they start, at most once a minute while they
@@ -234,10 +239,12 @@ order.
    `--no-service`, it needs root (Administrator on Windows) and systemd; with `--no-service` it writes only into `<dir>`
    and needs only the right to write there. In this order: checks the invite; loads or makes
    the node key in `<dir>`; calls `POST /join`; writes `node.json` and `login.json` (0600) in `<dir>` (0700); then,
-   unless `--no-service`, copies its executable to `/usr/local/bin/device-access`, writes the unit
+   unless `--no-service`, copies its executable to `/usr/local/bin/device-access` (on macOS
+   `/Library/PrivilegedHelperTools/device-access`, which with each parent must be root's alone), writes the unit
    `device-access-node.service` (`ExecStart=/usr/local/bin/device-access run --dir <dir>`, `Restart=always`,
-   `RestartSec=1`, `StartLimitIntervalSec=0`, `WantedBy=multi-user.target`), enables and restarts it, and waits up to
-   20 s for `/health` with its name, its node key and `hub_up`. A failed `POST /join` writes nothing.
+   `RestartSec=1`, `StartLimitIntervalSec=0`, `KillMode=mixed`, `WantedBy=multi-user.target`), enables and restarts
+   it, and waits up to 20 s for `/health` with its name, its node key and `hub_up`. A failed `POST /join` writes
+   nothing.
 2. `device-access run [--dir D]`; `device-access check [--dir D]` (one `PASS` or `FAIL` line each for the service, the
    node key, `/health` and `hub_up`; exit 1 when one failed); `device-access uninstall [--purge]`;
    `device-access version`.
@@ -253,9 +260,10 @@ Every replaced file is written as a temp file, fsynced, renamed, and the directo
 2. `node.json`: the configuration (Node behaviour 1).
 3. `login.json`, 0600: `{"email","password","access_token","refresh_token","expires_at","user_id"}`.
 4. `answers.jsonl`: one line `{"order_id","answer","exp"}` per answered order, written before `node_answer`; lines
-   whose `exp` is more than an hour past are dropped at start.
+   whose `exp` is more than an hour before the latest hub time are dropped, at start and at most once an hour.
 5. `journal.jsonl`: `{"at","order_id","sender","kind","decision","reason"}` per order.
-6. `running.json`: `{"order_id","signed"}` of the order being run.
+6. `running.json`: `{"order_id","signed"}` of the order taken last, until the hub took or refused its answer.
+7. `hub-time.json`: `{"now"}`, the latest time `node_take` returned (Clock).
 
 ## The CLI
 

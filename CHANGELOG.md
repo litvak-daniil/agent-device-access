@@ -21,7 +21,13 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    `--no-service` and `--health-addr`; the node answers `GET /health` only.
 4. Orders and answers are signed, not encrypted: the hub reads every command and output and keeps them 7 days. What
    that means: [`SECURITY.md`](SECURITY.md).
-5. From v3, in this order:
+5. On a device: one order runs at a time, and an order not taken in time says the device "was away or busy with another
+   order"; `exec` keeps the last 30720 bytes of output (was 65536), so the signed answer of any output fits the hub;
+   a service stop (SIGTERM) or Ctrl-C answers the running order `interrupted`, reason `node stopped while running`
+   (the systemd unit gets `KillMode=mixed`); an answer not delivered before a restart goes out after it; on macOS the
+   node binary is `/Library/PrivilegedHelperTools/device-access` and must be root's alone; `uninstall` without
+   `--purge` removes the login from the upgrade's snapshots too.
+6. From v3, in this order:
    1. The hub: a v3 issuer project can stay the hub. `supabase db push --remote` applies
       `20261203000000_hub.sql` and `20261203120000_hub_review_fixes.sql` (the v3 tables stay, unread);
       `supabase functions deploy hub`; set `HUB_OWNERS` to the owner's user id and keep `OWNER_SEED`, which the

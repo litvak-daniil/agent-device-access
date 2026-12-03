@@ -3,12 +3,13 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 )
 
-func runService(_ string, node func()) { node() }
+func runService(ctx context.Context, _ string, node func(context.Context)) { node(ctx) }
 
 // Atomic, and the running process goes on from its own inode until the restart.
 func replaceBinary(staged, target string) error { return os.Rename(staged, target) }

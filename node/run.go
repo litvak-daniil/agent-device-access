@@ -15,7 +15,9 @@ import (
 // Run is the node itself, what the service starts. A SIGTERM or Ctrl-C kills the running command, answers it
 // interrupted and returns.
 func Run(dir string) {
-	runService(dir, func() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	runService(ctx, dir, func(ctx context.Context) {
 		n, err := open(dir)
 		if err != nil {
 			log.Fatalf("node: %v", err)
@@ -23,8 +25,6 @@ func Run(dir string) {
 		log.Printf("node %s %s, node key %s, hub %s, kinds %v, health on %s", n.cfg.Name, Version, n.nodeKey, n.cfg.Hub,
 			n.cfg.Kinds, n.cfg.HealthAddr)
 		go n.serveHealth()
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-		defer stop()
 		n.serve(ctx)
 		log.Print("node stopped")
 	})

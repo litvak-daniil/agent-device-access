@@ -67,8 +67,8 @@ Runs the command on the device and prints its output.
    Windows `cmd.exe /S /C "<command>"` in the system drive's root), with no stdin. **The node runs as root (SYSTEM on
    Windows): `exec` is root on the device.**
 2. `--timeout-s` is 1 to 600 (default 60). At the timeout the device kills the command and everything it started;
-   the answer is `interrupted`, reason `timed out`, with the output so far. When the node gets SIGTERM (a service
-   stop on Linux and macOS) or Ctrl-C, it kills the command the same way, reason `node stopped while running`.
+   the answer is `interrupted`, reason `timed out`, with the output so far. When the node stops (a service stop,
+   SIGTERM or Ctrl-C), it kills the command the same way, reason `node stopped while running`.
 3. stdout and stderr come back combined, on stdout. Output over 30720 bytes keeps its last 30720 under a first line
    `[device-access: output cut to its last 30720 of <N> bytes]`.
 4. The exit code is the command's. A refusal or an interruption exits 255 with
