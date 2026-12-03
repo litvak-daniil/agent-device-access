@@ -62,6 +62,9 @@ func Join(stdin io.Reader, print func(string), opts JoinOptions) error {
 		if err := requireServiceManager(); err != nil {
 			return err
 		}
+		if err := requireRootOnly(installed.binary); err != nil {
+			return err
+		}
 	}
 	text, err := inviteText(stdin)
 	if err != nil {

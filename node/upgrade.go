@@ -89,15 +89,15 @@ type DeviceFiles struct {
 }
 
 func DeviceFilesOf(goos string) (DeviceFiles, error) {
-	unixFiles := func(stateDir string) DeviceFiles {
+	unixFiles := func(binary, stateDir string) DeviceFiles {
 		dir := stateDir + ".upgrade/"
-		return DeviceFiles{Binary: "/usr/local/bin/device-access", Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}
+		return DeviceFiles{Binary: binary, Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}
 	}
 	switch goos {
 	case "linux":
-		return unixFiles("/var/lib/device-access"), nil
+		return unixFiles("/usr/local/bin/device-access", "/var/lib/device-access"), nil
 	case "darwin":
-		return unixFiles("/var/db/device-access"), nil
+		return unixFiles("/Library/PrivilegedHelperTools/device-access", "/var/db/device-access"), nil
 	case "windows":
 		dir := `%ProgramData%\device-access.upgrade\`
 		return DeviceFiles{Binary: `%ProgramFiles%\device-access\device-access.exe`, Status: dir + upgradeStatusFile, Log: dir + upgradeLogFile}, nil
@@ -546,7 +546,7 @@ func findInstall() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("no installed node is here (missing: %s); install one with join", strings.Join(missing, ", "))
 	}
-	return nil
+	return requireRootOnly(installed.binary)
 }
 
 func exists(path string) bool {

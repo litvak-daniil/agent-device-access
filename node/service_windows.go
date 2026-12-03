@@ -53,6 +53,9 @@ func requireAdmin() error {
 	return nil
 }
 
+// Not checked: %ProgramFiles% is the Administrators' alone by default.
+func requireRootOnly(string) error { return nil }
+
 func requireServiceManager() error {
 	if !filepath.IsAbs(installed.binary) || !filepath.IsAbs(installed.stateDir) {
 		return fmt.Errorf("%%ProgramData%% and %%ProgramFiles%% must name directories, but the install would go to %s and %s", installed.stateDir, installed.binary)

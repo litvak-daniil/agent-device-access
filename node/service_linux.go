@@ -40,6 +40,9 @@ func requireAdmin() error {
 	return nil
 }
 
+// Not checked: Debian's /usr/local/bin may be root:staff 2775, and Debian counts staff as root.
+func requireRootOnly(string) error { return nil }
+
 func requireServiceManager() error {
 	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
 		return errors.New("the service needs Linux with systemd; systemd is not running here (/run/systemd/system is missing); " +

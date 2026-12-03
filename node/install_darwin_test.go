@@ -36,11 +36,11 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 	if err := json.Unmarshal(out, &job); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"/usr/local/bin/device-access", "run", "--dir", "/var/db/device-access"}
+	args := []string{"/Library/PrivilegedHelperTools/device-access", "run", "--dir", "/var/db/device-access"}
 	if job.Label != "device-access-node" || !slices.Equal(job.ProgramArguments, args) || !job.RunAtLoad || !job.KeepAlive || job.UserName != nil {
 		t.Fatalf("the job %+v", job)
 	}
-	if job.StandardOutPath != logFile || job.StandardErrorPath != logFile || !strings.HasPrefix(job.EnvironmentVariables["PATH"], "/usr/local/bin:") {
+	if job.StandardOutPath != logFile || job.StandardErrorPath != logFile || job.EnvironmentVariables["PATH"] != "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin" {
 		t.Fatalf("the job's log and PATH %+v", job)
 	}
 	if plistFile != "/Library/LaunchDaemons/device-access-node.plist" {
@@ -49,16 +49,30 @@ func TestTheLaunchdJobRunsTheInstalledNode(t *testing.T) {
 }
 
 func TestTheMacOSPaths(t *testing.T) {
-	if installed.binary != "/usr/local/bin/device-access" || installed.stateDir != "/var/db/device-access" {
+	if installed.binary != "/Library/PrivilegedHelperTools/device-access" || installed.stateDir != "/var/db/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
 	purged := []string{"/var/db/device-access", "/var/log/device-access.log", "/var/db/device-access.prev", "/var/db/device-access.swap", "/var/db/device-access.upgrade"}
 	if !slices.Equal(installed.purged, purged) {
 		t.Fatalf("--purge removes %v", installed.purged)
 	}
-	owned := []string{"/usr/local/bin/device-access", "/Library/LaunchDaemons/device-access-node.plist", "/var/db/device-access"}
+	owned := []string{"/Library/PrivilegedHelperTools/device-access", "/Library/LaunchDaemons/device-access-node.plist", "/var/db/device-access"}
 	if !slices.Equal(installed.owned, owned) {
 		t.Fatalf("an upgrade snapshots %v", installed.owned)
+	}
+}
+
+// launchd runs the binary as root: a user who may write it or a directory above it would be root.
+func TestTheBinaryMustBeRootsAlone(t *testing.T) {
+	if err := requireRootOnly("/usr/bin/true"); err != nil {
+		t.Fatalf("/usr/bin/true: %v", err)
+	}
+	if err := requireRootOnly("/Library/PrivilegedHelperTools/none/device-access"); err != nil {
+		t.Fatalf("a binary and a directory join makes: %v", err)
+	}
+	mine := filepath.Join(t.TempDir(), "device-access") // $TMPDIR is the user's, under the symlink /var
+	if err := requireRootOnly(mine); err == nil || !strings.Contains(err.Error(), "must be root's") {
+		t.Fatalf("%s: %v", mine, err)
 	}
 }
 

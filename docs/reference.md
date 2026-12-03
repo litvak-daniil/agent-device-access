@@ -228,9 +228,10 @@ other hub). In the Keychain they are accounts of the service `device-access`; in
 
 1. Linux (systemd): the binary `/usr/local/bin/device-access`, the unit `device-access-node.service`, the state in
    `/var/lib/device-access`, the log in `journalctl -u device-access-node`.
-2. macOS: `/usr/local/bin/device-access`, the launchd daemon `/Library/LaunchDaemons/device-access-node.plist`, the
-   state in `/var/db/device-access`, the log `/var/log/device-access.log`. A root daemon has no Full Disk Access unless
-   System Settings gives it.
+2. macOS: `/Library/PrivilegedHelperTools/device-access` (root's alone, not on the PATH: run it as
+   `sudo /Library/PrivilegedHelperTools/device-access check`), the launchd daemon
+   `/Library/LaunchDaemons/device-access-node.plist`, the state in `/var/db/device-access`, the log
+   `/var/log/device-access.log`. A root daemon has no Full Disk Access unless System Settings gives it.
 3. Windows: `%ProgramFiles%\device-access\device-access.exe`, the service `device-access-node` (LocalSystem), the state
    and the log `node.log` in `%ProgramData%\device-access`, open to SYSTEM and the Administrators only.
 
