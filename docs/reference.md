@@ -67,7 +67,8 @@ Runs the command on the device and prints its output.
    Windows `cmd.exe /S /C "<command>"` in the system drive's root), with no stdin. **The node runs as root (SYSTEM on
    Windows): `exec` is root on the device.**
 2. `--timeout-s` is 1 to 600 (default 60). At the timeout the device kills the command and everything it started;
-   the answer is `interrupted`, reason `timed out`, with the output so far.
+   the answer is `interrupted`, reason `timed out`, with the output so far. When the node gets SIGTERM (a service
+   stop on Linux and macOS) or Ctrl-C, it kills the command the same way, reason `node stopped while running`.
 3. stdout and stderr come back combined, on stdout. Output over 30720 bytes keeps its last 30720 under a first line
    `[device-access: output cut to its last 30720 of <N> bytes]`.
 4. The exit code is the command's. A refusal or an interruption exits 255 with
@@ -78,8 +79,8 @@ Runs the command on the device and prints its output.
 While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
 `<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
 then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time: it was away or busy with another order` (exit 1): nothing ran. A taken order with no answer by its expiry plus the timeout plus 30 s ends with
-`taken, no answer: ...` (exit 1): the command may have run.
+time: it was away or busy with another order` (exit 1): nothing ran. A taken order with no answer by its expiry plus
+the timeout plus 30 s ends with `taken, no answer: ...` (exit 1): the command may have run.
 
 ### `version`
 

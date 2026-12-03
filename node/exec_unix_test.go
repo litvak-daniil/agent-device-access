@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -52,6 +53,20 @@ func TestExecTimeoutKillsTheProcessGroup(t *testing.T) {
 	}
 }
 
+func TestAStopKillsTheProcessGroupOfTheRunningCommand(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "survived")
+	ctx, stop := context.WithCancel(context.Background())
+	time.AfterFunc(500*time.Millisecond, stop)
+	result := runExec(ctx, execArgs{cmd: "(sleep 2; touch " + marker + ") & echo started; sleep 30", timeoutS: 60})
+	if result.decision != "interrupted" || result.reason != stoppedWhileRunning || result.output != "started\n" {
+		t.Fatalf("outcome %+v, want interrupted / %s with the output so far", result, stoppedWhileRunning)
+	}
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a child of the stopped command kept running: %v", err)
+	}
+}
+
 func TestExecKeepsTheTailOfLongOutput(t *testing.T) {
 	r := newRig(t)
 	answer := r.exec("x4", map[string]any{"cmd": "head -c 70000 /dev/zero | tr '\\000' a; echo END"})
@@ -71,7 +86,7 @@ func TestTheSignedAnswerOfTheWorstOutputFitsNodeAnswer(t *testing.T) {
 		o.Sub = strings.Repeat("m", 64) + "/" + strings.Repeat("a", 64)
 		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"head -c 70000 /dev/zero"`)}
 	}))
-	blob, err := r.node.process(row)
+	blob, err := r.node.process(context.Background(), row)
 	if err != nil {
 		t.Fatal(err)
 	}

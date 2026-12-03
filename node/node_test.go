@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -117,7 +118,7 @@ func openAnswer(t *testing.T, blob string) wire.Answer {
 
 func (r *rig) answer(row takenOrder) wire.Answer {
 	r.t.Helper()
-	blob, err := r.node.process(row)
+	blob, err := r.node.process(context.Background(), row)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -224,19 +225,19 @@ func TestARepeatIsAnsweredFromTheStoreAndNotRunAgain(t *testing.T) {
 	row := signed(t, ownerPriv, order("once", func(o *wire.Order) {
 		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"echo ran >> ` + strings.ReplaceAll(ran, `\`, `\\`) + `"`)}
 	}))
-	first, err := r.node.process(row)
+	first, err := r.node.process(context.Background(), row)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if answer := openAnswer(t, first); answer.Decision != "accepted" || answer.ExitCode == nil || *answer.ExitCode != 0 {
 		t.Fatalf("the first run: %+v", answer)
 	}
-	again, err := r.node.process(row)
+	again, err := r.node.process(context.Background(), row)
 	if err != nil || again != first {
 		t.Fatalf("the repeat got %q (%v), not the first answer", again, err)
 	}
 	r.open() // a restart reads answers.jsonl
-	afterRestart, err := r.node.process(row)
+	afterRestart, err := r.node.process(context.Background(), row)
 	if err != nil || afterRestart != first {
 		t.Fatalf("the repeat after a restart got %q (%v), not the first answer", afterRestart, err)
 	}

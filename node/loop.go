@@ -121,6 +121,9 @@ func (n *Node) work(ctx context.Context) {
 			return
 		case <-n.ring:
 		}
+		if ctx.Err() != nil { // the select picks at random when both are ready
+			return
+		}
 		for _, d := range n.unsent {
 			n.deliver(ctx, d)
 		}
@@ -136,7 +139,7 @@ func (n *Node) work(ctx context.Context) {
 		}
 		n.takeFailures.succeeded(time.Now())
 		for _, row := range orders {
-			answer, err := n.process(row)
+			answer, err := n.process(ctx, row)
 			if err != nil {
 				// Going on would let the next order overwrite running.json; a restart answers this one "interrupted".
 				log.Fatalf("order %q: cannot write the state: %v", row.OrderID, err)
@@ -170,12 +173,12 @@ func (n *Node) take(ctx context.Context) ([]takenOrder, error) {
 	return reply.Orders, nil
 }
 
-// deliver calls node_answer until the hub takes the answer or refuses it, then removes running.json; an answer the
-// node could not deliver before it stopped goes out after the restart.
+// deliver calls node_answer until the hub takes the answer or refuses it, then removes running.json. After a stop it
+// tries once; an answer the node could not deliver before it stopped goes out after the restart.
 func (n *Node) deliver(ctx context.Context, d delivery) {
-	for failures := 0; ctx.Err() == nil; failures++ {
+	for failures := 0; ; failures++ {
 		args := map[string]string{"p_order_id": d.orderID, "p_signed": d.answer}
-		err := n.hub.RPC(ctx, n.currentLogin().AccessToken, "node_answer", args, nil)
+		err := n.hub.RPC(context.WithoutCancel(ctx), n.currentLogin().AccessToken, "node_answer", args, nil)
 		if err == nil || refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
 			if err != nil {
 				log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
@@ -187,6 +190,8 @@ func (n *Node) deliver(ctx context.Context, d delivery) {
 			return
 		}
 		n.answerFailures.failed(err, time.Now())
-		sleep(ctx, backoff(failures))
+		if !sleep(ctx, backoff(failures)) {
+			return
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
@@ -148,7 +149,7 @@ func (n *Node) recoverRunning() error {
 
 // process makes the Node checks in their order, runs the order when they pass, and returns the signed answer. An
 // error is a write to the state that failed.
-func (n *Node) process(row takenOrder) (string, error) {
+func (n *Node) process(ctx context.Context, row takenOrder) (string, error) {
 	if err := n.store.saveRunning(row); err != nil {
 		return "", err
 	}
@@ -172,7 +173,7 @@ func (n *Node) process(row takenOrder) (string, error) {
 		_ = wire.Peek(stored.Answer, &first) // the node signed it
 		return stored.Answer, n.record(first, kind, "a repeat, the first answer is sent again")
 	}
-	result := n.execute(order)
+	result := n.execute(ctx, order)
 	answer.Decision, answer.Reason, answer.Output, answer.ExitCode = result.decision, result.reason, result.output, result.exitCode
 	return n.finish(answer, kind, &order)
 }
@@ -241,8 +242,11 @@ func accepted(output string) outcome { return outcome{decision: "accepted", outp
 
 var badArgs = outcome{decision: "refused", reason: "bad args"}
 
-// execute runs an order that passed checks 0-5; check 6 is each kind's own.
-func (n *Node) execute(order wire.Order) outcome {
+// The reason of an order a stop of the node (SIGTERM, Ctrl-C) cut.
+const stoppedWhileRunning = "node stopped while running"
+
+// execute runs an order that passed checks 0-5, until ctx ends; check 6 is each kind's own.
+func (n *Node) execute(ctx context.Context, order wire.Order) outcome {
 	switch order.Kind {
 	case "echo":
 		var text *string
@@ -257,7 +261,9 @@ func (n *Node) execute(order wire.Order) outcome {
 		if err != nil || math.IsNaN(seconds) || seconds < 0 || seconds > maxSleepS {
 			return badArgs
 		}
-		time.Sleep(time.Duration(seconds * float64(time.Second)))
+		if !sleep(ctx, time.Duration(seconds*float64(time.Second))) {
+			return outcome{decision: "interrupted", reason: stoppedWhileRunning}
+		}
 		return accepted(fmt.Sprintf("slept %ss", literal))
 	case "info":
 		return accepted(systemInfoText())
@@ -266,7 +272,7 @@ func (n *Node) execute(order wire.Order) outcome {
 		if !ok {
 			return badArgs
 		}
-		return runExec(args)
+		return runExec(ctx, args)
 	}
 	return outcome{decision: "refused", reason: "kind not allowed on this host"}
 }

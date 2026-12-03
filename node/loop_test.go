@@ -417,3 +417,25 @@ func TestASessionThatCannotBeWrittenIsNotUsed(t *testing.T) {
 		t.Fatalf("the node holds the session it could not write: %+v", got)
 	}
 }
+
+func TestAStopAnswersTheRunningOrderInterruptedAndReturns(t *testing.T) {
+	h := newFakeHub(t)
+	long := signed(t, ownerPriv, order("long", func(o *wire.Order) {
+		o.Kind, o.Args = "sleep", map[string]json.RawMessage{"seconds": json.RawMessage("30")}
+	}))
+	h.add(long)
+	r := prepareNode(t, h, joinedLogin)
+	stop := r.serve()
+	until(t, func() bool { return r.read(runningFile) != "" }, "the node writes running.json")
+
+	stopped := time.Now()
+	stop()
+
+	if elapsed := time.Since(stopped); elapsed > 5*time.Second {
+		t.Fatalf("the stop took %v", elapsed)
+	}
+	answer := expectAnswer(t, h, long, "interrupted", "")
+	if answer.Reason != stoppedWhileRunning || r.read(runningFile) != "" {
+		t.Fatalf("answer %+v and running.json %q; want %q and no running.json", answer, r.read(runningFile), stoppedWhileRunning)
+	}
+}

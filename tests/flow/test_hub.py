@@ -2,10 +2,12 @@
 joined with the line `add` prints and run as `device-access run` processes. conftest.py says how to run it."""
 
 import json
+import os
 import secrets
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 
@@ -239,6 +241,32 @@ def test_a_node_killed_during_an_exec_answers_it_interrupted_when_it_restarts(fl
     assert (entry["decision"], entry["reason"]) == ("interrupted", "node restarted while running")
     assert not (device.directory / "running.json").exists()
     assert (after.returncode, after.stdout) == (0, "back\n")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_node_stopped_during_an_exec_kills_the_command_and_answers_it_interrupted(
+    flow: HubFlow, tmp_path: Path
+) -> None:
+    device = flow.add_device("stopped", ["exec"])
+    child = tmp_path / "child.pid"
+    running = flow.owner.start("exec", device.name, "--", f"sleep 30 & echo $! > {child}; wait")
+    until(lambda: child.exists() and child.read_text().strip() != "", "the command starts its child", RESTART_ANSWER_S)
+    pid = int(child.read_text())
+
+    device.stop()
+    done = running.finish()
+
+    assert (done.returncode, done.stdout) == (EXEC_FAILED, "")
+    assert f"device-access: {device.name} interrupted the order: node stopped while running" in done.stderr
+    assert not (device.directory / "running.json").exists()
+    until(lambda: not alive(pid), f"the command's child {pid} ends with the node", 5.0)
 
 
 def test_orders_in_parallel_from_several_members_reach_the_right_devices(flow: HubFlow, world: World) -> None:
