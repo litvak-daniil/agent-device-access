@@ -3,7 +3,7 @@
 -- pgTAP scenarios that `supabase test db` runs in this one transaction and rolls back. A caller is played by
 -- `set local role` and the claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as
 -- the function hub's service role calls them.
--- Run: supabase start, supabase db reset, supabase test db (supabase/README.md).
+-- Run: supabase start, supabase db reset, supabase test db (CONTRIBUTING.md).
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
