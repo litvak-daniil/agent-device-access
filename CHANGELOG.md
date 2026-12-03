@@ -30,8 +30,8 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
 6. From v3, in this order:
    1. The hub: a v3 issuer project can stay the hub. `supabase db push --remote` applies
       `20261203000000_hub.sql`, `20261203120000_hub_review_fixes.sql` and `20261203140000_hub_limits.sql` (the v3
-      tables stay, unread); then `supabase functions deploy hub`; set `HUB_OWNERS` to the owner's user id and keep `OWNER_SEED`, which the
-      issuer reads too; then `supabase functions delete issuer` and
+      tables stay, unread); then `supabase functions deploy hub`; set `HUB_OWNERS` to the owner's user id and keep
+      `OWNER_SEED`, which the issuer reads too; then `supabase functions delete issuer` and
       `supabase secrets unset ISSUER_ADMINS PKARR_GATEWAYS`. Replace `OWNER_SEED` only after that, then join every
       device again. Without an issuer, set up a hub as `docs/hub.md` says.
    2. Every machine with the CLI: the v0.13.0 binary, then `device-access login <hub link>`. v4 reads none of the v3
