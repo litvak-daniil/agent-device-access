@@ -20,13 +20,15 @@ import {
   Misconfigured,
   NAME_PATTERN,
   ORDER_LIFE_S,
+  OWNER_RULE,
   OWNER_SUB,
   readConfig,
+  ruleNamesDevice,
   sha256Hex,
   signBlob,
   utf8,
 } from "./lib.ts";
-import type { Config, Env } from "./lib.ts";
+import type { Config, Env, Rule } from "./lib.ts";
 
 // ---- what the handlers need from the world; times are Unix seconds
 
@@ -60,6 +62,37 @@ export type NewOrder = {
 export type NewMember = { userId: string; email: string; name: string; devices: string[]; kinds: string[] };
 export type AuditAction = "refuse" | "device_remove" | "member_remove";
 
+// The answers of the SQL functions behind Db, one list per function: Db's types and deps.ts's allow lists are made
+// of them.
+
+/** What hub_order_add answers; nothing is stored for any but granted. */
+export const ORDER_OUTCOMES = [
+  "granted",
+  "changed", // the member, his rule or the device changed since the handler read them
+  "too_many", // the caller stored ORDERS_PER_MINUTE orders in the last minute
+  "day_orders_full", // ORDERS_PER_DAY in the last 24 hours
+  // his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY, an order whose
+  // answer is due counting ANSWER_RESERVE_BYTES for it
+  "day_bytes_full",
+] as const;
+/** What hub_invite_add answers. */
+export const INVITE_OUTCOMES = [
+  "added", // the earlier unused invites of that name are deleted
+  "taken",
+] as const;
+/** What hub_join answers. */
+export const JOIN_OUTCOMES = [
+  "joined",
+  "unknown", // no such invite, or used, or expired
+  "taken", // a device of that name exists
+] as const;
+/** What hub_member_add answers. */
+export const MEMBER_OUTCOMES = ["added", "updated", "name_taken"] as const;
+export type OrderOutcome = (typeof ORDER_OUTCOMES)[number];
+export type InviteOutcome = (typeof INVITE_OUTCOMES)[number];
+export type JoinOutcome = (typeof JOIN_OUTCOMES)[number];
+export type MemberOutcome = (typeof MEMBER_OUTCOMES)[number];
+
 /** The database: reads, and every write of more than one row through one SQL function of the migration. */
 export type Db = {
   member(userId: string): Promise<Member | null>;
@@ -70,21 +103,12 @@ export type Db = {
   devices(): Promise<Device[]>;
   invite(tokenSha256: string): Promise<Invite | null>;
   userIdByEmail(email: string): Promise<string | null>;
-  /**
-   * "changed": the member, his rule or the device changed since the handler read them; "too_many": the caller stored
-   * ORDERS_PER_MINUTE orders in the last minute; "day_orders_full": ORDERS_PER_DAY in the last 24 hours;
-   * "day_bytes_full": his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY,
-   * an order whose answer is due counting ANSWER_RESERVE_BYTES for it.
-   * Nothing stored for any of them.
-   */
-  addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many" | "day_orders_full" | "day_bytes_full">;
-  /** "added" deletes the earlier unused invites of that name. */
-  addInvite(by: string, tokenSha256: string, name: string, kinds: string[], exp: number): Promise<"added" | "taken">;
+  addOrder(order: NewOrder): Promise<OrderOutcome>;
+  addInvite(by: string, tokenSha256: string, name: string, kinds: string[], exp: number): Promise<InviteOutcome>;
   /** Deletes the unused invites of that name; how many it deleted. */
   voidInvites(name: string): Promise<number>;
-  /** "unknown": no such invite, or used, or expired; "taken": a device of that name exists. */
-  join(tokenSha256: string, userId: string, nodeKey: string): Promise<"joined" | "unknown" | "taken">;
-  addMember(by: string, member: NewMember): Promise<"added" | "updated" | "name_taken">;
+  join(tokenSha256: string, userId: string, nodeKey: string): Promise<JoinOutcome>;
+  addMember(by: string, member: NewMember): Promise<MemberOutcome>;
   audit(actor: string, action: AuditAction, detail: Record<string, unknown>): Promise<void>;
 };
 
@@ -276,9 +300,18 @@ function emailField(body: Record<string, unknown>): string {
   return email.toLowerCase();
 }
 
-/** The member's devices name the device, or every device ("*"). */
-function covers(devices: string[], device: string): boolean {
-  return devices.includes("*") || devices.includes(device);
+/** Who orders: the sender his orders carry, his member name (null for the owner) and his rule. */
+type Orderer = { sender: string; memberName: string | null; rule: Rule };
+
+/**
+ * null for a login that is neither the owner nor a member. The owner flag goes first, so an owner who also has a
+ * member row orders as the owner.
+ */
+async function ordererOf(caller: Caller, db: Db): Promise<Orderer | null> {
+  if (caller.owner) return { sender: OWNER_SUB, memberName: null, rule: OWNER_RULE };
+  const member = await db.member(caller.id);
+  if (member === null) return null;
+  return { sender: member.name, memberName: member.name, rule: { devices: member.devices, kinds: member.kinds } };
 }
 
 const nowS = (deps: Deps) => Math.floor(deps.nowMs() / 1000);
@@ -296,21 +329,18 @@ async function orderRoute(call: Call, deps: Deps) {
   }
   const agent = call.body.agent === undefined || call.body.agent === null ? null : nameField(call.body, "agent");
 
-  const member = call.caller.owner ? null : await deps.db.member(call.caller.id);
-  if (!call.caller.owner && member === null) {
-    throw new Refusal(403, "you are not a member of this hub: ask the owner to add you");
-  }
+  const orderer = await ordererOf(call.caller, deps.db);
+  if (orderer === null) throw new Refusal(403, "you are not a member of this hub: ask the owner to add you");
   // The rule before the device, so a member does not learn which devices outside his rule exist.
-  if (member !== null && !covers(member.devices, deviceName)) {
+  if (!ruleNamesDevice(orderer.rule, deviceName)) {
     throw new Refusal(403, `your rule does not name the device ${deviceName}`);
   }
-  if (member !== null && !member.kinds.includes(kind)) throw new Refusal(403, `your rule does not allow ${kind}`);
+  if (!orderer.rule.kinds.includes(kind)) throw new Refusal(403, `your rule does not allow ${kind}`);
   const device = await deps.db.device(deviceName);
   if (device === null) throw new Refusal(404, `no device ${deviceName}`);
   if (!device.kinds.includes(kind)) throw new Refusal(403, `the device ${deviceName} does not allow ${kind}`);
 
-  const name = member === null ? OWNER_SUB : member.name;
-  const sub = agent === null ? name : `${name}/${agent}`;
+  const sub = agent === null ? orderer.sender : `${orderer.sender}/${agent}`;
   const orderId = hex(deps.randomBytes(16));
   const issuedAt = nowS(deps);
   const exp = issuedAt + ORDER_LIFE_S;
@@ -321,7 +351,7 @@ async function orderRoute(call: Call, deps: Deps) {
   );
   const outcome = await deps.db.addOrder({
     by: call.caller.id,
-    member: member === null ? null : member.name,
+    member: orderer.memberName,
     orderId,
     device: device.name,
     nodeKey: device.nodeKey,
@@ -355,16 +385,16 @@ async function orderRoute(call: Call, deps: Deps) {
 
 async function meRoute(call: Call, deps: Deps) {
   const { caller } = call;
-  const member = caller.owner ? null : await deps.db.member(caller.id);
+  const orderer = await ordererOf(caller, deps.db);
   const all = await deps.db.devices();
-  const shown = caller.owner ? all : member === null ? [] : all.filter((device) => covers(member.devices, device.name));
+  const shown = orderer === null ? [] : all.filter((device) => ruleNamesDevice(orderer.rule, device.name));
   return {
     user_id: caller.id,
     email: caller.email,
-    name: caller.owner ? OWNER_SUB : member === null ? null : member.name,
+    name: orderer?.sender ?? null,
     owner: caller.owner,
     aal: caller.aal,
-    kinds: caller.owner ? KINDS : member === null ? [] : member.kinds,
+    kinds: orderer?.rule.kinds ?? [],
     devices: shown.map((device) => ({
       name: device.name,
       node_key: device.nodeKey,

@@ -1,6 +1,7 @@
-// Pure code of the function hub: the signed blobs (CONTRACT.md "Encoding" and "Payloads"), the checks of names, kinds
-// and the hub URL, and the function's configuration. No I/O, no clock, no randomness: callers pass time and random
-// bytes in. testdata/vectors.json holds blobs made here; lib.test.ts makes them again, so the file cannot drift.
+// Pure code of the function hub: the signed blobs (CONTRACT.md "Encoding" and "Payloads"), the rule a caller orders
+// under, the checks of names, kinds and the hub URL, and the function's configuration. No I/O, no clock, no
+// randomness: callers pass time and random bytes in. testdata/vectors.json holds blobs made here; lib.test.ts makes
+// them again, so the file cannot drift.
 
 export const VERSION = 4; // the field `v` of every signed payload
 export const KINDS = ["echo", "sleep", "info", "exec"];
@@ -148,6 +149,18 @@ export function makeInvite(invite: InviteFields) {
     kinds: [...invite.kinds],
     exp: invite.exp,
   };
+}
+
+// ---- the rule: the devices and kinds a caller may order (CONTRACT.md "The function hub", POST /order)
+
+/** devices: device names, or [ALL_DEVICES] for every device. */
+export type Rule = { devices: string[]; kinds: string[] };
+
+/** The owner may order every kind on every device. KINDS by reference, so a kind added there is the owner's too. */
+export const OWNER_RULE: Rule = { devices: [ALL_DEVICES], kinds: KINDS };
+
+export function ruleNamesDevice(rule: Rule, device: string): boolean {
+  return rule.devices.includes(ALL_DEVICES) || rule.devices.includes(device);
 }
 
 // ---- checks; each returns why a value is refused, or null

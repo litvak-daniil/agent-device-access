@@ -108,8 +108,9 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    [`orderWait.listen`](cli/order.go).
 2. **The function signs**: the rule and the device, then the order, then one transaction that reads both again and
    inserts the row with its audit. [`handlers.orderRoute`](supabase/functions/hub/handlers.ts),
-   [`handlers.covers`](supabase/functions/hub/handlers.ts), [`lib.makeOrder`](supabase/functions/hub/lib.ts),
-   [`lib.signBlob`](supabase/functions/hub/lib.ts); SQL `hub_order_add`.
+   [`handlers.ordererOf`](supabase/functions/hub/handlers.ts), [`lib.ruleNamesDevice`](supabase/functions/hub/lib.ts),
+   [`lib.makeOrder`](supabase/functions/hub/lib.ts), [`lib.signBlob`](supabase/functions/hub/lib.ts); SQL
+   `hub_order_add`.
 3. **The device takes** one order, the oldest new one, with the hub's time, and takes again after each answer.
    [`Node.work`](node/loop.go), [`Node.take`](node/loop.go), [`hubClock.observe`](node/clock.go); SQL `node_take`.
 4. **The checks**, in the contract's order; the first failure refuses. [`Node.process`](node/node.go),

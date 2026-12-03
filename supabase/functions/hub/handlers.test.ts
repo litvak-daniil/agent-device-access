@@ -254,6 +254,20 @@ test("the owner orders on any device as sub owner; agent null is no agent", asyn
   assert.equal((await opened(w.orders[0].signed)).sub, "owner");
 });
 
+test("an owner who also has a member row orders as the owner", async () => {
+  const w = world();
+  // The row's rule would refuse pi and info.
+  w.members.set(OWNER, { userId: OWNER, email: "owner@example.invalid", name: "me", devices: ["jetson"], kinds: ["echo"], addedAt: 1 });
+  const body = { device: "pi", kind: "info", args: {}, agent: "claude" };
+  const answer = await send(w, "POST", "/order", { token: token(OWNER), body });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual([w.orders[0].sub, w.orders[0].member], ["owner/claude", null]);
+  assert.equal((await opened(w.orders[0].signed)).sub, "owner/claude");
+  const me = (await send(w, "GET", "/me", { token: token(OWNER) })).body;
+  const shown = me.devices.map((device: { name: string }) => device.name);
+  assert.deepEqual([me.name, me.kinds, shown], ["owner", ["echo", "sleep", "info", "exec"], ["jetson", "pi"]]);
+});
+
 test("an order outside the rule, the device's kinds or the hub is refused and audited", async () => {
   const cases: Array<[string, unknown, number, string]> = [
     [ANNA, { device: "pi", kind: "info", args: {} }, 403, "your rule does not name the device pi"],

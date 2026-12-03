@@ -4,6 +4,7 @@
 // this file in Node with a fake fetch.
 import { readConfig } from "./lib.ts";
 import type { Env } from "./lib.ts";
+import { INVITE_OUTCOMES, JOIN_OUTCOMES, MEMBER_OUTCOMES, ORDER_OUTCOMES } from "./handlers.ts";
 import type { Auth, Db, Deps, Device, ListedMember, Member } from "./handlers.ts";
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -95,7 +96,11 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
     if (answer.status < 200 || answer.status > 299) throw failed(method, `/rest/v1/${path}`, answer);
     return answer.text === "" ? null : JSON.parse(answer.text);
   }
-  async function rpc<const Outcome extends string>(name: string, args: Record<string, unknown>, outcomes: Outcome[]) {
+  async function rpc<Outcome extends string>(
+    name: string,
+    args: Record<string, unknown>,
+    outcomes: readonly Outcome[],
+  ) {
     const answer = await rest("POST", `rpc/${name}`, args);
     const outcome = outcomes.find((known) => known === answer);
     if (outcome === undefined) throw new Error(`${name} answered ${JSON.stringify(answer)}`);
@@ -144,7 +149,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_kind: order.kind,
         p_signed: order.signed,
         p_exp: order.exp,
-      }, ["granted", "changed", "too_many", "day_orders_full", "day_bytes_full"]);
+      }, ORDER_OUTCOMES);
     },
     async addInvite(by, tokenSha256, name, kinds, exp) {
       return await rpc("hub_invite_add", {
@@ -153,7 +158,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_name: name,
         p_kinds: kinds,
         p_exp: exp,
-      }, ["added", "taken"]);
+      }, INVITE_OUTCOMES);
     },
     async voidInvites(name) {
       const voided = await rest("POST", "rpc/hub_invites_void", { p_name: name });
@@ -161,11 +166,11 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       return voided;
     },
     async join(tokenSha256, userId, nodeKey) {
-      return await rpc("hub_join", { p_token_sha256: tokenSha256, p_user_id: userId, p_node_key: nodeKey }, [
-        "joined",
-        "unknown",
-        "taken",
-      ]);
+      return await rpc("hub_join", {
+        p_token_sha256: tokenSha256,
+        p_user_id: userId,
+        p_node_key: nodeKey,
+      }, JOIN_OUTCOMES);
     },
     async addMember(by, member) {
       return await rpc("hub_member_add", {
@@ -175,7 +180,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_name: member.name,
         p_devices: member.devices,
         p_kinds: member.kinds,
-      }, ["added", "updated", "name_taken"]);
+      }, MEMBER_OUTCOMES);
     },
     async audit(actor, action, detail) {
       await rest("POST", "hub_audit", { actor, action, detail });
