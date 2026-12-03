@@ -102,7 +102,7 @@ def refusals(world: World) -> list[Refusal]:
             ["exec", world.info_only.name, "--", "id"],
             f"the device {world.info_only.name} does not allow exec",
         ),
-        Refusal("person", ["info", unknown], f"the hub answered 404: no device {unknown}"),
+        Refusal("person", ["info", unknown], f"your rule does not name the device {unknown}"),
     ]
 
 
