@@ -124,11 +124,13 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    then does `running.json` go, so a restart sends an undelivered answer again.
    [`Node.finish`](node/node.go), [`wire.Sign`](wire/blob.go), [`Node.record`](node/node.go),
    [`Node.deliver`](node/loop.go), [`Client.RPC`](hub/client.go); SQL `node_answer`.
-7. **The CLI waits**: it reads the row after the subscription and on every event, rings at 5 s and every 30 s, refreshes
-   its session, reconnects, tries again a read or a ring that did not reach the hub, and gives up at the expiry.
-   [`orderWait.wait`](cli/order.go), [`orderWait.next`](cli/order.go), [`orderWait.ring`](cli/order.go),
-   [`orderWait.refresh`](cli/order.go), [`orderWait.reconnect`](cli/order.go), [`orderWait.read`](cli/order.go),
-   [`Client.Select`](hub/client.go); SQL `order_ring`.
+7. **The CLI waits**: its channel, reopened with backoff on its own goroutine, rings a doorbell after the
+   subscription, on every event about the order and after each reopening; the wait reads the row on the doorbell, rings
+   the device at 5 s and every 30 s, refreshes its session, tries again a read or a ring that did not reach the hub, and
+   reads once more at the deadline. [`orderWait.wait`](cli/order.go), [`orderWait.listen`](cli/order.go),
+   [`orderWait.follow`](cli/order.go), [`orderWait.ring`](cli/order.go), [`orderWait.refresh`](cli/order.go),
+   [`orderWait.read`](cli/order.go), [`orderWait.lastRead`](cli/order.go), [`Client.Select`](hub/client.go); SQL
+   `order_ring`.
 8. **The CLI checks the answer** against the node key `/order` named, the order id and the device.
    [`orderWait.answer`](cli/order.go), [`wire.OpenAnswer`](wire/payloads.go), [`wire.Open`](wire/blob.go).
 
