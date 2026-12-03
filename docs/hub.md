@@ -44,12 +44,14 @@ changes and asks first.
     `<your email>: the owner (aal1)`. Next:
     [the Quick start](https://github.com/litvak-daniil/agent-device-access#quick-start-the-owner).
 
-## The owner's second factor
+## The second factor
 
-`device-access mfa enroll` adds a TOTP factor to your login. Once it is verified, the hub answers every call of an
-owner from a session that did not use it with 403 `the owner's calls need a session that used the second factor: log
-in again with your TOTP code`, and `login` asks for the code. Keep the secret `mfa enroll` prints where you keep
-passwords. Members may enroll a factor too; the hub demands it only of owners. What it protects against:
+`device-access mfa enroll` adds a TOTP factor to your login. Once it is verified, the hub answers every call from a
+session that did not use it with 403 `your login has a second factor, so the hub takes only a session that used it:
+log in again with your TOTP code`, shows such a session none of your orders and answers, and `login` asks for the
+code. Keep the secret `mfa enroll` prints where you keep passwords. A member who enrolls a factor gets the same rule.
+An agent logs in with `DEVICE_ACCESS_PASSWORD` and gives no code, so its login must have no factor. What it protects
+against:
 [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-a-stolen-login-or-a-bad-device-can-do).
 
 ## Members

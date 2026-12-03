@@ -1,5 +1,7 @@
 """The hub on a local Supabase stack, live: the function's routes, the RPCs and the Realtime doorbell, each through the
-real HTTP or WebSocket API, as the owner, a member and a device.
+real HTTP or WebSocket API, as the owner, a member and a device. A second member enrolls a TOTP factor through Auth:
+from then on his aal1 session gets 403 from the function and none of his orders, answers or Realtime changes, while his
+aal2 session, and the one its refresh gives, gets them all.
 
 Run, from the repository root, with the stack started (supabase start) and the database reset (supabase db reset):
 
@@ -13,6 +15,8 @@ Exit 0 when every check passed; the first failed check stops the run with exit 1
 """
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -47,7 +51,17 @@ SECRET_FIELDS = {
     "authorization",
     "signed",
     "p_signed",
+    "secret",  # a TOTP factor's secret, and the same in its otpauth URI and QR code
+    "uri",
+    "qr_code",
+    "code",  # a TOTP code; PostgREST's error codes are masked with it
 }
+TOTP_STEP_S = 30
+SECOND_FACTOR_REFUSAL = {
+    "error": "your login has a second factor, so the hub takes only a session that used it: "
+    "log in again with your TOTP code"
+}
+OWNER_MEMBER_REFUSAL = {"error": "that is an owner's user: an owner may use every device and takes no rule"}
 
 
 def b64(data: bytes) -> str:
@@ -73,6 +87,21 @@ def open_blob(blob: str, public_key: str) -> dict[str, Any]:
     Ed25519PublicKey.from_public_bytes(unb64(public_key)).verify(unb64(signature), p.encode())
     payload: dict[str, Any] = json.loads(unb64(p))
     return payload
+
+
+def totp_code(secret: str, at: float) -> str:
+    """RFC 6238 with SHA-1, 30 s steps and 6 digits: the code Supabase Auth checks for a TOTP factor. A copy of
+    tests/flow/hub_flow.py's, which this script cannot import: it runs without the repository root on sys.path."""
+    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, int(at // TOTP_STEP_S).to_bytes(8), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(int.from_bytes(digest[offset : offset + 4]) & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def token_aal(token: str) -> str:
+    """The claim aal of an access token: aal1, or aal2 after a second factor."""
+    aal: str = json.loads(unb64(token.split(".")[1]))["aal"]
+    return aal
 
 
 def masked(value: Any) -> Any:
@@ -145,6 +174,11 @@ class Run:
         self.check(status == 200, "PostgREST reads hub_orders", rows)
         return list(rows)
 
+    def answer_row(self, token: str, order_id: str) -> list[dict[str, Any]]:
+        status, rows = self.http("GET", f"/rest/v1/hub_answers?order_id=eq.{order_id}", token=token)
+        self.check(status == 200, "PostgREST reads hub_answers", rows)
+        return list(rows)
+
 
 def cli(*args: str, stdout: Any = subprocess.PIPE) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -201,12 +235,13 @@ def owner_and_function(run: Run, state: Path) -> tuple[dict[str, str], Ed25519Pr
 class Doorbell:
     """A Realtime channel with one postgres_changes binding on hub_orders, as CONTRACT.md "Realtime" joins it."""
 
-    def __init__(self, socket: ClientConnection, token: str, event: str, filter_text: str) -> None:
+    def __init__(self, run: Run, socket: ClientConnection, token: str, event: str, filter_text: str) -> None:
         self.socket = socket
         binding = {"event": event, "schema": "public", "table": "hub_orders", "filter": filter_text}
         join = {"config": {"postgres_changes": [binding]}, "access_token": token}
         self.socket.send(json.dumps({"topic": "realtime:hub", "event": "phx_join", "payload": join, "ref": "1"}))
-        self.wait(lambda frame: frame["event"] == "system" and frame["payload"].get("status") == "ok")
+        subscribed = self.wait(lambda frame: frame["event"] == "system" and frame["payload"].get("status") == "ok")
+        run.check(subscribed is not None, f"a channel subscribes to {event} of hub_orders where {filter_text}")
 
     def wait(self, wanted: Any) -> dict[str, Any] | None:
         """The first frame wanted takes, or None after REALTIME_WAIT_S."""
@@ -254,10 +289,12 @@ def realtime(run: Run) -> ClientConnection:
     return connect(url, open_timeout=HTTP_TIMEOUT_S)
 
 
-def add_member(run: Run, owner_token: str, tag: str, device_name: str) -> Member:
-    """A member whose rule names the device, made with a random password returned once."""
+def add_member(run: Run, owner_token: str, owner_email: str, tag: str, device_name: str) -> Member:
+    """A member whose rule names the device, made with a random password returned once; the owner's email is refused."""
     name, email = f"live-member-{tag}", f"member-{tag}@example.invalid"
     body = {"email": email, "name": name, "devices": [device_name], "kinds": ["echo", "exec"]}
+    status, refused = run.hub("POST", "/members/add", owner_token, {**body, "email": owner_email})
+    run.check(status == 403 and refused == OWNER_MEMBER_REFUSAL, "/members/add refuses the owner's email", refused)
     status, added = run.hub("POST", "/members/add", owner_token, body)
     run.check(status == 200 and isinstance(added.get("password"), str), "/members/add returns a new password", added)
     status, again = run.hub("POST", "/members/add", owner_token, body)
@@ -310,8 +347,8 @@ def order_ring_and_take(run: Run, owner_token: str, member: Member, device: Devi
     id, oldest first, with the signed order the device took."""
     order_body = {"device": device.name, "kind": "echo", "args": {"text": "hi & bye"}, "agent": "claude"}
     with realtime(run) as device_socket, realtime(run) as member_socket:
-        device_bell = Doorbell(device_socket, device.token, "*", f"device=eq.{device.user_id}")
-        member_bell = Doorbell(member_socket, member.token, "UPDATE", f"asked_by=eq.{member.user_id}")
+        device_bell = Doorbell(run, device_socket, device.token, "*", f"device=eq.{device.user_id}")
+        member_bell = Doorbell(run, member_socket, member.token, "UPDATE", f"asked_by=eq.{member.user_id}")
         status, order = run.hub("POST", "/order", member.token, order_body)
         run.check(
             status == 200 and order["host_key"] == public_key_b64(device.node_key), "/order signs an order", order
@@ -432,6 +469,77 @@ def narrow_after_email_change(run: Run, owner_token: str, member: Member, device
     return login_email
 
 
+def enroll_totp(run: Run, token: str) -> dict[str, Any]:
+    """A TOTP factor enrolled and verified for the login of the token; the aal2 session the verification answers."""
+    status, factor = run.http("POST", "/auth/v1/factors", {"factor_type": "totp", "friendly_name": "live"}, token)
+    run.check(status == 200, "Auth enrolls a TOTP factor", factor)
+    status, challenge = run.http("POST", f"/auth/v1/factors/{factor['id']}/challenge", {}, token)
+    run.check(status == 200, "Auth makes a challenge of the factor", challenge)
+    verify = {"challenge_id": challenge["id"], "code": totp_code(factor["totp"]["secret"], time.time())}
+    status, answer = run.http("POST", f"/auth/v1/factors/{factor['id']}/verify", verify, token)
+    run.check(status == 200 and token_aal(answer["access_token"]) == "aal2", "the verified factor gives aal2", answer)
+    session: dict[str, Any] = answer
+    return session
+
+
+def take_seen_only_by_aal2(
+    run: Run, device: Device, aal1: str, aal2: str, user_id: str, order_id: str
+) -> dict[str, str]:
+    """The device takes the member's two orders while his aal1 and his aal2 session each watch them on a channel: only
+    the aal2 channel gets the take. The signed order of each id."""
+    with realtime(run) as aal1_socket, realtime(run) as aal2_socket:
+        aal1_bell = Doorbell(run, aal1_socket, aal1, "UPDATE", f"asked_by=eq.{user_id}")
+        aal2_bell = Doorbell(run, aal2_socket, aal2, "UPDATE", f"asked_by=eq.{user_id}")
+        signed: dict[str, str] = {}
+        for _ in range(2):
+            status, take = run.rpc("node_take", device.token, {"p_version": "live-test"})
+            run.check(status == 200 and len(take["orders"]) == 1, "the device takes his order", take)
+            signed[take["orders"][0]["order_id"]] = take["orders"][0]["signed"]
+        frame = aal2_bell.change("UPDATE", order_id, "taken")
+        run.check(frame is not None, "the take is an UPDATE on his aal2 channel", frame)
+        frame = aal1_bell.wait(lambda frame: frame["event"] == "postgres_changes")
+        run.check(frame is None, "and no change on his aal1 channel", frame)
+    return signed
+
+
+def second_factor(run: Run, owner_token: str, owner_pub: str, tag: str, device: Device) -> None:
+    """A member orders, then enrolls a TOTP factor: his aal1 session gets 403 from the function and none of his orders,
+    answers or Realtime changes; his aal2 session and its refresh get them. The device, a login without a factor, reads
+    and takes his orders as before."""
+    name, email = f"live-factor-{tag}", f"factor-{tag}@example.invalid"
+    body = {"email": email, "name": name, "devices": [device.name], "kinds": ["echo"]}
+    status, added = run.hub("POST", "/members/add", owner_token, body)
+    run.check(status == 200, "/members/add adds a member who will enroll a factor", added)
+    aal1, user_id = run.login(email, added["password"])
+    order_body = {"device": device.name, "kind": "echo", "args": {"text": "factor"}, "agent": "claude"}
+    status, first = run.hub("POST", "/order", aal1, order_body)
+    run.check(status == 200, "without a factor he orders from an aal1 session", first)
+    run.check(len(run.order_row(aal1, first["order_id"])) == 1, "and reads that order")
+
+    session = enroll_totp(run, aal1)
+    aal2 = session["access_token"]
+    run.check(run.order_row(aal1, first["order_id"]) == [], "with a verified factor his aal1 session reads no order")
+    run.check(len(run.order_row(aal2, first["order_id"])) == 1, "his aal2 session reads it")
+    for method, route in (("POST", "/order"), ("GET", "/me")):
+        status, refused = run.hub(method, route, aal1, order_body if method == "POST" else None)
+        run.check(status == 403 and refused == SECOND_FACTOR_REFUSAL, f"{route} refuses his aal1 session", refused)
+    status, second = run.hub("POST", "/order", aal2, order_body)
+    run.check(status == 200, "/order takes his aal2 session", second)
+    order_ids = [first["order_id"], second["order_id"]]
+    run.check(all(len(run.order_row(device.token, i)) == 1 for i in order_ids), "the device reads both of his orders")
+
+    signed = take_seen_only_by_aal2(run, device, aal1, aal2, user_id, first["order_id"])
+    member = Member(name, email, added["password"], aal2, user_id)
+    answer_order(run, owner_pub, member, device, first["order_id"], signed[first["order_id"]])
+    run.check(run.answer_row(aal1, first["order_id"]) == [], "his aal1 session reads no answer")
+    refresh = {"refresh_token": session["refresh_token"]}
+    status, refreshed = run.http("POST", "/auth/v1/token?grant_type=refresh_token", refresh)
+    run.check(status == 200 and token_aal(refreshed["access_token"]) == "aal2", "a refresh keeps aal2", refreshed)
+    run.check(len(run.answer_row(refreshed["access_token"], first["order_id"])) == 1, "the refreshed session reads it")
+    status, removed = run.hub("POST", "/members/remove", owner_token, {"email": email})
+    run.check(status == 200 and removed == {"removed": email}, "/members/remove removes him", removed)
+
+
 def remove_member_and_device(
     run: Run, owner_token: str, member: Member, login_email: str, device: Device, order_id: str
 ) -> None:
@@ -457,13 +565,14 @@ def scenario(run: Run, state: Path) -> None:
 
     tag = secrets.token_hex(3)
     device_name = f"live-dev-{tag}"
-    member = add_member(run, owner_token, tag, device_name)
+    member = add_member(run, owner_token, owner["email"], tag, device_name)
     device = join_device(run, owner_token, owner_pub, device_name)
     check_reads_refused(run, member, device)
     signed = order_ring_and_take(run, owner_token, member, device)
     first, second = list(signed)[:2]
     answer_order(run, owner_pub, member, device, first, signed[first])
     login_email = narrow_after_email_change(run, owner_token, member, device)
+    second_factor(run, owner_token, owner_pub, tag, device)
     remove_member_and_device(run, owner_token, member, login_email, device, second)
     run.record({"owner_id": owner_id})
 

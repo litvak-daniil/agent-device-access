@@ -39,8 +39,8 @@ client_id = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID)"
 secret = "env(SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET)"
 
 [auth.mfa.totp]
-# The second factor is optional: `device-access mfa enroll` adds a TOTP factor, and from then on the hub asks the
-# owner's calls for a session that used it (`login` asks for its code, so the session is aal2).
+# The second factor is optional: `device-access mfa enroll` adds a TOTP factor, and from then on the hub takes the
+# login's calls and reads only from a session that used it (`login` asks for its code, so the session is aal2).
 # Written out so `config push` keeps TOTP on.
 enroll_enabled = true
 verify_enabled = true

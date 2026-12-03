@@ -53,11 +53,15 @@ generated in a pipe and never stored ([`docs/hub.md`](docs/hub.md)), and `device
 
 1. **A member's login** (the password, or the session in the store): what the member's rule allows on its devices,
    until the owner runs `member remove`, which the hub applies to the next order. A rule with `exec` is root on each
-   device it names. It reads only the member's own orders and answers; it cannot add devices or members.
+   device it names. It reads only the member's own orders and answers; it cannot add devices or members. With a
+   verified TOTP factor the password alone is not enough, as for the owner (2).
 2. **The owner's login**: what the owner's commands do, which includes adding a member with `exec` on every device.
-   With a verified TOTP factor the hub takes the owner's calls only from a session that used it, so a stolen password
-   is not enough; a stolen session that used the factor is. Without a factor, a thief can also enroll one and lock the
-   owner out of his commands. The owner's login never reads `OWNER_SEED`.
+   With a verified TOTP factor, the owner's or a member's, the hub takes the login's calls and shows its orders and
+   answers (through the function, PostgREST and Realtime) only to a session that used the factor
+   [CONTRACT "Parties and keys" 5], so a stolen password is not enough; a stolen session that used the factor is.
+   A session without the factor learns at most the status of an order whose id it already holds (`order_ring`).
+   Without a factor, a thief can also enroll one and lock the owner out of his commands. The owner's login never reads
+   `OWNER_SEED`.
 3. **A device's login** (`login.json`): it can take that device's orders before the node does, read their commands and
    keep them from running; the member then sees `taken, no answer`. An answer it makes is refused by the CLI: it has no
    node key. It sees no other device's orders and cannot ask for an order: a device is no member. It can make the hub

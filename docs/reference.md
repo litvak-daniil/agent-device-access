@@ -32,8 +32,9 @@ manager. `--email` goes only with `--password`, and `--provider` never does.
 ### `mfa enroll`
 
 Adds a TOTP factor. It prints two lines on stdout, the factor's `otpauth://` URI and its secret (a secret like a
-password), and asks for the code your authenticator app shows. From then on `login` asks for a code. For the owner the
-hub then takes every call only from a session that used the factor ([hub.md](hub.md#the-owners-second-factor)).
+password), and asks for the code your authenticator app shows. From then on `login` asks for a code, and the hub takes
+every call and shows your orders and answers only to a session that used the factor
+([hub.md](hub.md#the-second-factor)).
 
 ### `logout`
 

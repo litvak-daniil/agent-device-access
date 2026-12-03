@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(166);
+select plan(177);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -31,10 +31,12 @@ insert into public.hub_members (user_id, email, name, devices, kinds) values
   ('00000000-0000-4000-8000-0000000000a1', 'sql-anna@example.invalid', 'sql-anna', '{sql-jetson}', '{echo}'),
   ('00000000-0000-4000-8000-0000000000b0', 'sql-bob@example.invalid', 'sql-bob', '{*}', '{echo,exec}');
 
--- The caller auth.uid() names; a role switch follows it.
-create function pg_temp.claims(p_id text) returns void language plpgsql as $$
+-- The caller auth.uid() names, with the claim aal as Auth sets it: aal1, or aal2 after a second factor; a role switch
+-- follows it.
+create function pg_temp.claims(p_id text, p_aal text default 'aal1') returns void language plpgsql as $$
 begin
-  perform set_config('request.jwt.claims', json_build_object('sub', p_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claims', json_build_object('sub', p_id, 'role', 'authenticated', 'aal', p_aal)::text,
+                     true);
 end
 $$;
 
@@ -672,6 +674,62 @@ insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-00
 select is((select count(*)::integer from public.hub_audit
            where actor = '00000000-0000-4000-8000-00000000000a' and action = 'refuse'), 250,
           'the owner''s 251st is not');
+
+-- ---- 17. a login with a verified factor reads his orders and answers only from a session that used it (aal2)
+
+insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000a6', 'sql-fay@example.invalid');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a6', 'sql-fay@example.invalid', 'sql-fay', '{sql-jetson}', '{echo}');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a6', 'sql-fay', md5('fay-1'), 'sql-jetson', 'echo'),
+          'granted', 'fay orders echo on sql-jetson');
+insert into public.hub_answers (order_id, signed) values (md5('fay-1'), 'answer-fay');
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a6', 'aal1');
+set local role authenticated;
+select is((select array_agg(order_id) from public.hub_orders), array[md5('fay-1')],
+          'fay without a factor reads her order from an aal1 session, and no other');
+select is((select array_agg(signed) from public.hub_answers), array['answer-fay'], 'and its answer');
+reset role;
+
+insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at)
+values ('00000000-0000-4000-8000-00000000fa01', '00000000-0000-4000-8000-0000000000a6', 'sql-unverified', 'totp',
+        'unverified', now(), now());
+set local role authenticated;
+select is((select array_agg(order_id) from public.hub_orders), array[md5('fay-1')],
+          'an unverified factor changes nothing: fay reads her order from an aal1 session');
+reset role;
+
+insert into auth.mfa_factors (id, user_id, friendly_name, factor_type, status, created_at, updated_at)
+values ('00000000-0000-4000-8000-00000000fa02', '00000000-0000-4000-8000-0000000000a6', 'sql-verified', 'totp',
+        'verified', now(), now());
+set local role authenticated;
+select is((select count(*)::integer from public.hub_orders), 0,
+          'with a verified factor fay reads none of her orders from an aal1 session');
+select is((select count(*)::integer from public.hub_answers), 0, 'nor their answers');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a6', null);
+set local role authenticated;
+select is((select count(*)::integer from public.hub_orders), 0, 'nor from a session without the claim aal');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a6', 'aal2');
+set local role authenticated;
+select is((select array_agg(order_id) from public.hub_orders), array[md5('fay-1')],
+          'fay reads her order from an aal2 session, and no other');
+select is((select array_agg(signed) from public.hub_answers), array['answer-fay'], 'and its answer');
+reset role;
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d1', 'aal1');
+set local role authenticated;
+select ok(exists (select from public.hub_orders where order_id = md5('fay-1'))
+          and exists (select from public.hub_answers where order_id = md5('fay-1')),
+          'sql-jetson, a login without a factor, reads fay''s order on it and its answer from an aal1 session');
+reset role;
+
+select ok(has_function_privilege('authenticated', 'public.session_meets_second_factor()', 'execute')
+          and not has_function_privilege('anon', 'public.session_meets_second_factor()', 'execute'),
+          'the policies'' rule is executable by authenticated, not by anon');
 
 select * from finish();
 rollback;

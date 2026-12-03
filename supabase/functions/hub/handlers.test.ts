@@ -353,6 +353,25 @@ test("an owner with a verified factor needs an aal2 session on every route; with
   assert.equal((await send(world(), "GET", "/members", { token: token(OWNER, "aal1") })).status, 200);
 });
 
+test("a member with a verified factor needs an aal2 session too; a member without one orders from aal1", async () => {
+  const w = world();
+  w.users.get(BOB)!.verifiedFactor = true;
+  const order = { device: "jetson", kind: "exec", args: { cmd: "id" } };
+  const refusal = {
+    status: 403,
+    body: { error: "your login has a second factor, so the hub takes only a session that used it: log in again with your TOTP code" },
+  };
+  assert.deepEqual(await send(w, "POST", "/order", { token: token(BOB, "aal1"), body: order }), refusal);
+  assert.deepEqual(await send(w, "GET", "/me", { token: token(BOB, "aal1") }), refusal);
+  assert.equal(w.orders.length, 0, "nothing is ordered from his aal1 session");
+  assert.deepEqual(w.audit.map((row) => [row.actor, row.action, row.detail.route]), [[BOB, "refuse", "/order"], [BOB, "refuse", "/me"]]);
+
+  assert.equal((await send(w, "POST", "/order", { token: token(BOB, "aal2"), body: order })).status, 200);
+  const anna = await send(w, "POST", "/order", { token: token(ANNA, "aal1"), body: { device: "jetson", kind: "echo", args: { text: "hi" } } });
+  assert.equal(anna.status, 200, JSON.stringify(anna.body));
+  assert.deepEqual(w.orders.map((stored) => stored.by), [BOB, ANNA]);
+});
+
 test("the owner's routes refuse a member", async () => {
   const w = world();
   for (const [method, route] of [["GET", "/members"], ["POST", "/devices/add"], ["POST", "/members/remove"]]) {
@@ -649,6 +668,20 @@ test("/members/add refuses a taken name (undoing the user it made) and bad field
   }
   assert.equal(w.users.size, users, "a refused add makes no login");
   assert.ok(![...w.members.values()].some((member) => member.name.toLowerCase() === "owner"), "no member is named owner");
+});
+
+test("/members/add refuses an owner's user, by his login's email or by a member row he has", async () => {
+  const w = world();
+  const body = { email: "Owner@example.invalid", name: "me", devices: ["*"], kinds: ["info"] };
+  const refusal = { status: 403, body: { error: "that is an owner's user: an owner may use every device and takes no rule" } };
+  assert.deepEqual(await send(w, "POST", "/members/add", { token: token(OWNER), body }), refusal);
+  assert.ok(!w.members.has(OWNER), "no member row for the owner");
+
+  w.users.get(OWNER)!.email = "owner.new@example.invalid";
+  w.members.set(OWNER, { userId: OWNER, email: "owner@example.invalid", name: "me", devices: ["*"], kinds: ["info"], addedAt: 1 });
+  assert.deepEqual(await send(w, "POST", "/members/add", { token: token(OWNER), body: { ...body, kinds: ["exec"] } }), refusal);
+  assert.deepEqual(w.members.get(OWNER)!.kinds, ["info"], "the row stays as it was");
+  assert.deepEqual(w.audit.map((row) => row.action), ["refuse", "refuse"]);
 });
 
 test("/members/remove deletes the member's Auth user; never an owner's", async () => {
