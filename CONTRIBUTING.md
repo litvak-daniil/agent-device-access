@@ -52,7 +52,8 @@ environment; any value serves a local stack.
 
 `hub_live.py` calls every route, RPC and the Realtime doorbell as the owner, a member and a device; its docstring
 says what it keeps in the state dir and how it starts `supabase functions serve`. Run both when a change touches
-`supabase/`; they are not in CI.
+`supabase/`. CI runs `supabase test db` too, on a local Postgres alone (the job `pgtap` in `ci.yml`); `hub_live.py` is
+not in CI.
 
 ### The flow tests
 

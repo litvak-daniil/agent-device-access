@@ -1,5 +1,6 @@
-# The checks every pull request must pass. The flow tests (tests/flow: -m hub, slow, refresh, vm) need a running hub
-# and run by hand; tests/flow/conftest.py says how.
+# The checks every pull request must pass. The hub's pgTAP tests (supabase/tests/hub_test.sql) run here on a local
+# Postgres (job pgtap). supabase/tests/hub_live.py and the flow tests (tests/flow: -m hub, slow, refresh, vm) need a
+# running hub and run by hand; CONTRIBUTING.md and tests/flow/conftest.py say how.
 name: ci
 
 on:
@@ -81,3 +82,31 @@ jobs:
         run: uv run --frozen mypy
       - name: pytest (the flow tests, which need a hub, are deselected by default)
         run: uv run --frozen pytest -q
+
+  # The migrations under the pgTAP scenarios of supabase/tests/hub_test.sql. `supabase db start` starts the database
+  # container alone and, on its new volume, applies supabase/migrations, so no `db reset` follows. Before the migrations
+  # it runs a one-shot schema job per enabled service: Auth's stays (the migrations and the tests read auth.users and
+  # auth.mfa_factors); the two variables below skip Realtime's and Storage's, which the tests do not read, and their
+  # images. `supabase test db` exits non-zero when a test fails.
+  pgtap:
+    name: pgTAP (hub SQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # config.toml reads the Google client from the environment; any value serves a local stack (CONTRIBUTING.md).
+      SUPABASE_AUTH_EXTERNAL_GOOGLE_CLIENT_ID: local
+      SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET: local
+      # The CLI takes SUPABASE_<KEY> from the shell over config.toml: realtime.enabled and storage.enabled, here only.
+      SUPABASE_REALTIME_ENABLED: "false"
+      SUPABASE_STORAGE_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
+        with:
+          version: "3.4.0" # CONTRIBUTING.md: the Supabase CLI 3.4 or later; config.toml follows its schema
+      - name: supabase db start (Postgres only; applies the migrations)
+        run: supabase db start
+      - name: supabase test db
+        run: supabase test db
