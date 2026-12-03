@@ -25,8 +25,9 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    order"; `exec` keeps the last 30720 bytes of output (was 65536), so the signed answer of any output fits the hub;
    a service stop (SIGTERM) or Ctrl-C answers the running order `interrupted`, reason `node stopped while running`
    (the systemd unit gets `KillMode=mixed`); an answer not delivered before a restart goes out after it; on macOS the
-   node binary is `/Library/PrivilegedHelperTools/device-access` and must be root's alone; `uninstall` without
-   `--purge` removes the login from the upgrade's snapshots too.
+   node binary is `/Library/PrivilegedHelperTools/device-access` and must be root's alone; `update` keeps only the
+   binary it replaces, in `<state dir>.upgrade/previous` (`previous.exe` on Windows), which `update --rollback` swaps
+   back, and restarts the service without writing its definition (unit, plist, service config) again.
 6. From v3, in this order:
    1. The hub: a v3 issuer project can stay the hub. `supabase db push --remote` applies
       `20261203000000_hub.sql`, `20261203120000_hub_review_fixes.sql` and `20261203140000_hub_limits.sql` (the v3
