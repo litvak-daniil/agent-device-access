@@ -43,8 +43,7 @@ type JoinOptions struct {
 // serviceDir is a state directory the unit, the plist and the service's command line take without quoting.
 var serviceDir = regexp.MustCompile(`^[A-Za-z0-9/._:\\-]+$`)
 
-// Join installs the node with the invite on stdin; print shows one line. Without a service it writes only into
-// opts.Dir, so it needs no root: whoever may write there runs the node with device-access run.
+// Without a service Join writes only into opts.Dir and needs no root: whoever may write there runs device-access run.
 func Join(stdin io.Reader, print func(string), opts JoinOptions) error {
 	if !opts.NoService {
 		if err := requireAdmin(); err != nil {
@@ -121,8 +120,6 @@ func join(ctx context.Context, text string, print func(string), opts JoinOptions
 
 const maxInviteBytes = 64 << 10
 
-// The invite comes on stdin, so that its token never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's
-// log.
 func inviteText(stdin io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxInviteBytes))
 	if err != nil {
@@ -249,7 +246,6 @@ func replaceMovingAside(staged, target string) error {
 	return nil
 }
 
-// waitForHealth waits for /health with this node's name and key and hub_up.
 func waitForHealth(addr, name, nodeKey string) error {
 	var last error
 	for deadline := time.Now().Add(joinWaitLimit); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {

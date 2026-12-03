@@ -1,6 +1,6 @@
 //go:build unix
 
-// Package filelock is an exclusive lock on an open file: another open of the same file, in this process too, cannot take it.
+// Package filelock locks an open file: no other open of it, in this process either, can take the lock.
 package filelock
 
 import (

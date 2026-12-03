@@ -13,11 +13,8 @@ var orderFields = []string{"v", "typ", "order_id", "sub", "host", "host_key", "k
 
 const maxKindBytes = 64
 
-// PeekOrder is Node check 0, on an order whose signature is not checked yet: the payload is one JSON object with no
-// key twice, order_id is 32 lowercase hex characters and kind a string of 1-64 bytes. Two keys encoding/json would
-// read as one (they differ only by case) count as one key twice, since it would read another id than this check.
-// id is the order id whenever the id itself was readable, so that a refusal can carry it; ok is false when a check
-// failed.
+// PeekOrder is Node check 0, before the signature is checked. Keys that differ only by case count as one key twice:
+// encoding/json reads them as one. id is set whenever it was readable, so that a refusal can carry it.
 func PeekOrder(blob string) (id, kind string, ok bool) {
 	p, _, _ := strings.Cut(blob, ".")
 	raw, err := Unb64(p)

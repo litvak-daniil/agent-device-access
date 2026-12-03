@@ -15,10 +15,10 @@ type hubClock struct {
 
 // mid carries Go's monotonic reading, so a step of the local wall clock does not move the corrected time.
 type clockSample struct {
-	mid  time.Time     // halfway between sending the take and receiving its reply
-	wall time.Time     // mid without the monotonic reading
-	rtt  time.Duration // the round trip
-	hub  time.Time     // the hub's time in the reply
+	mid  time.Time // halfway between sending the take and receiving its reply
+	wall time.Time // mid without the monotonic reading
+	rtt  time.Duration
+	hub  time.Time // the hub's time in the reply
 }
 
 const (

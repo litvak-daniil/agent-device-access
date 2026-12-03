@@ -53,7 +53,6 @@ func (n *Node) signIn(ctx context.Context) error {
 	return nil
 }
 
-// signInUntilDone returns once the node has a new session, or when ctx ends.
 func (n *Node) signInUntilDone(ctx context.Context) {
 	for failures := 0; ctx.Err() == nil; {
 		err := n.signIn(ctx)

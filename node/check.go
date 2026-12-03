@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 )
 
-// Check prints one PASS or FAIL line each for the service, the node key, /health and hub_up, and returns an error when
-// one failed.
 func Check(dir string, print func(string)) error {
 	if err := requireAdmin(); err != nil {
 		return err

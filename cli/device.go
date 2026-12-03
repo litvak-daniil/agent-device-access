@@ -54,7 +54,7 @@ func upgradeFlags() (*flag.FlagSet, *upgradeOptions) {
 	return flags, opts
 }
 
-// run [--dir D]: the node itself, what the service starts.
+// The node itself, what the service starts.
 func runNode(_ *env, args []string) error {
 	flags, dir := dirFlags("run")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
@@ -64,8 +64,7 @@ func runNode(_ *env, args []string) error {
 	return nil
 }
 
-// join - [--dir D] [--no-service] [--health-addr A]. The invite comes only on stdin: the arguments stand in
-// /proc/<pid>/cmdline, which every local user reads.
+// The invite comes only on stdin: the arguments stand in /proc/<pid>/cmdline, which every local user reads.
 func runJoin(e *env, args []string) error {
 	if len(args) == 0 || args[0] != "-" {
 		return errUsage
@@ -80,7 +79,6 @@ func runJoin(e *env, args []string) error {
 	return node.Join(os.Stdin, e.out.print, *opts)
 }
 
-// check [--dir D]
 func runCheck(e *env, args []string) error {
 	flags, dir := dirFlags("check")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
@@ -89,7 +87,6 @@ func runCheck(e *env, args []string) error {
 	return node.Check(*dir, e.out.print)
 }
 
-// uninstall [--purge]
 func runUninstall(e *env, args []string) error {
 	flags, purge := uninstallFlags()
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {

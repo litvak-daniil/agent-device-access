@@ -258,8 +258,7 @@ func (w *orderWait) ring(say bool) error {
 	return nil
 }
 
-// read reads the order's row and takes its status. Once the deadlines are known, a read that does not reach the hub
-// rings the doorbell after a backoff, until the wait ends.
+// Once the deadlines are known, a read that does not reach the hub rings the doorbell after a backoff.
 func (w *orderWait) read() error {
 	var rows []orderRow
 	err := w.c.Select(context.Background(), w.session().AccessToken, "hub_orders",

@@ -250,7 +250,7 @@ func supervise(status UpgradeStatus, work func(r *upgradeRun) error) error {
 	return work(r)
 }
 
-// Windows does not let a running .exe be replaced, so a supervisor must not run from a path the install owns.
+// Windows does not let a running .exe be replaced, so a supervisor must not run from the installed binary.
 func refuseReplacingSelf() error {
 	self, err := os.Executable()
 	if err != nil {
@@ -394,8 +394,8 @@ func (r *upgradeRun) settle() {
 	}
 }
 
-// readRunningNode returns the running node's version. A node that is not healthy now stops the run: the check after
-// the restart could not tell a failed upgrade from a node that was failing before.
+// A node that is not healthy now stops the run: the check after the restart could not tell a failed upgrade from a
+// node that was failing before.
 func (r *upgradeRun) readRunningNode() (installedNode, string, error) {
 	node, err := readInstalledNode()
 	if err != nil {
