@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(192);
+select plan(225);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -815,6 +815,151 @@ select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('
           'added', 'the name of a removed device gets a new invite');
 select is((select array_agg(token_sha256 order by token_sha256) from public.hub_invites where name = 'sql-gone'),
           array[repeat('4', 64), repeat('5', 64)], 'a new invite deletes no used invite of its name');
+
+-- ---- 19. the rules the order's functions share
+
+select ok(public.hub_rule_covers('{sql-a}', '{echo}', 'sql-a', 'echo'),
+          'a rule that names the device and the kind covers the order');
+select ok(public.hub_rule_covers('{*}', '{echo}', 'sql-a', 'echo'), 'devices {*} name every device');
+select ok(not public.hub_rule_covers('{sql-b}', '{echo}', 'sql-a', 'echo'),
+          'a rule that names another device does not');
+select ok(not public.hub_rule_covers('{sql-a}', '{info}', 'sql-a', 'echo'), 'nor one that names another kind');
+select ok(not public.hub_rule_covers('{*}', '{info}', 'sql-a', 'echo'), 'devices {*} name no kind');
+
+select is(public.hub_answer_max_bytes(), 262144, 'the largest answer is 256 KiB');
+select throws_ok(format($$insert into public.hub_answers (order_id, signed)
+                          values (%L, repeat('a', public.hub_answer_max_bytes() + 1))$$, md5('jo-late')), '23514', null,
+                 'the check on hub_answers refuses one byte more');
+select lives_ok(format($$insert into public.hub_answers (order_id, signed)
+                         values (%L, repeat('a', public.hub_answer_max_bytes()))$$, md5('jo-late')),
+                'and takes that size');
+
+select is(public.hub_order_state('new', now(), null, now()), 'expired', 'a new order is expired at its exp');
+select is(public.hub_order_state('new', now() + interval '1 microsecond', null, now()), 'new',
+          'and new a microsecond before');
+select is(public.hub_order_state('taken', now(), now() - interval '930 seconds', now()), 'overdue',
+          'a taken order is overdue 930 s after its take');
+select is(public.hub_order_state('taken', now(), now() - interval '930 seconds' + interval '1 microsecond', now()),
+          'taken', 'and taken a microsecond before');
+select is(public.hub_order_state('taken', now(), null, now()), 'taken',
+          'a taken order without taken_at, which node_take never writes, is not overdue');
+select is(array[public.hub_order_state('answered', now() - interval '1 hour', now() - interval '1 hour', now()),
+                public.hub_order_state('expired', now() - interval '1 hour', null, now())],
+          array['answered', 'expired'], 'an answered or expired order keeps its status');
+
+select is(
+  (select array_agg(p.proname::text order by p.proname) from pg_catalog.pg_proc as p
+   join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+   where n.nspname = 'public'
+     and p.proname in ('hub_answer_due', 'hub_answer_max_bytes', 'hub_order_state', 'hub_rule_covers', 'hub_order_add',
+                       'hub_member_add', 'hub_invite_add')
+     and has_function_privilege('service_role', p.oid, 'execute')
+     and not has_function_privilege('anon', p.oid, 'execute')
+     and not has_function_privilege('authenticated', p.oid, 'execute')),
+  array['hub_answer_due', 'hub_answer_max_bytes', 'hub_invite_add', 'hub_member_add', 'hub_order_add',
+        'hub_order_state', 'hub_rule_covers'],
+  'the rules and the function hub''s writers of orders are executable by the service role only');
+
+-- The function hub calls hub_order_add, hub_member_add and hub_invite_add as the service role, so they run the rules
+-- with its rights; every other test here calls them as postgres.
+insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000a8', 'sql-kim@example.invalid');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a8', 'sql-kim@example.invalid', 'sql-kim', '{sql-edge}', '{echo}');
+set local role service_role;
+select is(public.hub_order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-1'), 'sql-edge',
+                               rpad('edge', 43, 'k'), 'sql-kim', 'echo', 'blob-' || md5('kim-1'),
+                               extract(epoch from now())::double precision + 300),
+          'granted', 'the service role orders through hub_order_add');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000a8',
+                                'sql-kim@example.invalid', 'sql-kim', '{sql-edge}', '{echo}'),
+          'updated', 'and gives a member with a new order his rule through hub_member_add');
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('6', 64), 'sql-kim-pi', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'and adds an invite through hub_invite_add');
+reset role;
+
+-- ---- 20. each order function decides by the rules: a rule replaced by one that says otherwise changes what every
+-- function that calls it does. Each rule is put back from the definition kept here.
+
+create temp table rules_kept as
+select p.oid as rule, p.proname::text as name, pg_get_functiondef(p.oid) as definition
+from pg_catalog.pg_proc as p join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname in ('hub_rule_covers', 'hub_answer_max_bytes', 'hub_order_state', 'hub_invites_void');
+create function pg_temp.put_back(p_name text) returns void language plpgsql as $$
+begin
+  execute (select definition from rules_kept where name = p_name);
+end
+$$;
+
+create or replace function public.hub_rule_covers(p_devices text[], p_kinds text[], p_device text, p_kind text)
+returns boolean language sql immutable set search_path = '' as $$ select false $$;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-2'), 'sql-edge', 'echo'),
+          'changed', 'with a rule that covers nothing, hub_order_add refuses an order inside kim''s rule');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000a8',
+                                'sql-kim@example.invalid', 'sql-kim', '{sql-edge}', '{echo}'),
+          'updated', 'hub_member_add gives kim the same rule');
+select is((select count(*)::integer from public.hub_orders where order_id = md5('kim-1')), 0,
+          'and deletes his new order, which the rule no longer covers');
+select pg_temp.put_back('hub_rule_covers');
+
+-- kim's day: an answered order of 12058624 bytes with an answer of 1 byte, and an order of 4 bytes taken now. With
+-- 256 KiB reserved for its answer and for his next order's, the next one's 37 bytes pass 12 MiB.
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, status, taken_at) values
+  (md5('kim-big'), '00000000-0000-4000-8000-0000000000d5', 'sql-edge', '00000000-0000-4000-8000-0000000000a8',
+   'sql-kim', 'echo', repeat('x', 12582912 - 2 * 262144), now() + interval '300 seconds', 'answered', now()),
+  (md5('kim-taken'), '00000000-0000-4000-8000-0000000000d5', 'sql-edge', '00000000-0000-4000-8000-0000000000a8',
+   'sql-kim', 'echo', 'blob', now() + interval '300 seconds', 'taken', now());
+insert into public.hub_answers (order_id, signed) values (md5('kim-big'), 'y');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-3'), 'sql-edge', 'echo'),
+          'day_bytes_full', 'kim''s next order is refused for the day''s bytes');
+create or replace function public.hub_answer_max_bytes() returns integer
+language sql immutable set search_path = '' as $$ select 10 $$;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-3'), 'sql-edge', 'echo'),
+          'granted', 'with answers of at most 10 bytes, hub_order_add reserves 10 for each and grants it');
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d5');
+set local role authenticated;
+select throws_ok(format($$select public.node_answer(%L, repeat('a', 11))$$, md5('kim-taken')), 'P0001',
+                 'the answer is empty or over 256 KiB', 'and node_answer refuses an answer of 11 bytes');
+reset role;
+select pg_temp.put_back('hub_answer_max_bytes');
+
+-- jo-ring, new and past its exp since 18, becomes sql-edge's oldest order.
+update public.hub_orders set created_at = now() - interval '1 second' where order_id = md5('jo-ring');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-4'), 'sql-edge', 'echo'),
+          'day_bytes_full', 'with kim-3 new and kim-taken taken now, kim''s next order is refused again');
+create or replace function public.hub_order_state(p_status text, p_exp timestamptz, p_taken_at timestamptz,
+                                                  p_at timestamptz) returns text
+language sql immutable set search_path = '' as $$ select 'overdue' $$;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a8', 'sql-kim', md5('kim-4'), 'sql-edge', 'echo'),
+          'granted', 'with every order overdue, hub_order_add reserves for none and grants it');
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d5');
+set local role authenticated;
+select is(public.node_take('v-test') -> 'orders' -> 0 ->> 'order_id', md5('jo-ring'),
+          'node_take expires nothing and takes the new order past its exp');
+select throws_ok(format($$select public.node_answer(%L, repeat('a', 1025))$$, md5('kim-taken')), 'P0001',
+                 'the answer came after its due time and is over 1024 bytes',
+                 'node_answer calls an answer to an order taken now late');
+reset role;
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a8');
+set local role authenticated;
+select is(public.order_ring(md5('kim-3')), 'new', 'order_ring answers the status of kim''s new order');
+reset role;
+select ok((select rung_at is null from public.hub_orders where order_id = md5('kim-3')), 'and does not ring it');
+select pg_temp.put_back('hub_order_state');
+
+create or replace function public.hub_invites_void(p_name text) returns integer
+language sql set search_path = '' as $$ select 0 $$;
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('7', 64), 'sql-gone', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'with hub_invites_void voiding nothing, hub_invite_add adds an invite for sql-gone');
+select is((select array_agg(token_sha256 order by token_sha256) from public.hub_invites
+           where name = 'sql-gone' and used_at is null),
+          array[repeat('5', 64), repeat('7', 64)], 'and keeps the earlier unused one');
+select pg_temp.put_back('hub_invites_void');
+
+select is((select count(*)::integer from rules_kept where definition = pg_get_functiondef(rule)), 4,
+          'every rule is put back as it was');
 
 select * from finish();
 rollback;
