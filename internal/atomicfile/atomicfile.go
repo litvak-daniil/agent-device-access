@@ -2,10 +2,15 @@
 package atomicfile
 
 import (
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
+
+// retryFor bounds the tries of an error that clears by waiting; Go's toolchain waits as long (cmd/internal/robustio).
+const retryFor = 2 * time.Second
 
 // Write gives the file exactly mode, whatever the umask; on Windows only the read-only bit means anything.
 func Write(path string, data []byte, mode os.FileMode) error {
@@ -19,11 +24,23 @@ func Write(path string, data []byte, mode os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := rename(tmp, path); err != nil {
 		os.Remove(tmp)
 		return err
 	}
 	return SyncDir(filepath.Dir(path))
+}
+
+// rename tries again, with growing sleeps, while the error is one that another handle of the file causes.
+func rename(tmp, path string) error {
+	start := time.Now()
+	for sleep := time.Millisecond; ; sleep += rand.N(sleep) {
+		err := os.Rename(tmp, path)
+		if err == nil || !ephemeral(err) || time.Since(start)+sleep >= retryFor {
+			return err
+		}
+		time.Sleep(sleep)
+	}
 }
 
 // writeAndSync: (*os.File).Sync is F_FULLFSYNC on macOS, where a plain fsync leaves the data in the drive's cache.
