@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,7 @@ type fakeHub struct {
 
 	mu        sync.Mutex
 	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
+	replays   []takenOrder // once queue is empty, node_take hands out the first on every take until node_answer answers it
 	hubAhead  time.Duration
 	expired   int // node_take answers this many takes 401, as for a session that ended
 	password  func() (int, string)
@@ -108,6 +110,8 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		if len(h.queue) > 0 {
 			orders, _ = json.Marshal(h.queue[:1])
 			h.queue = h.queue[1:]
+		} else if len(h.replays) > 0 {
+			orders, _ = json.Marshal(h.replays[:1])
 		}
 		now := unixSeconds(time.Now().Add(h.hubAhead))
 		h.mu.Unlock()
@@ -120,6 +124,9 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 			status, reply = 400, `{"code":"P0001","message":"the answer is empty or over 256 KiB"}`
 			break
 		}
+		h.mu.Lock()
+		h.replays = slices.DeleteFunc(h.replays, func(row takenOrder) bool { return row.OrderID == answer.OrderID })
+		h.mu.Unlock()
 		h.answers <- answer
 		status, reply = 200, ""
 	case "/functions/v1/hub/join?":
@@ -210,6 +217,14 @@ func (h *fakeHub) send(conn *websocket.Conn, f phoenixFrame) {
 func (h *fakeHub) add(rows ...takenOrder) {
 	h.mu.Lock()
 	h.queue = append(h.queue, rows...)
+	h.mu.Unlock()
+}
+
+// replay hands out rows again, as a hub that replays an order. A take still running on the hub when the node that
+// sent it stopped cannot take them away from the next node.
+func (h *fakeHub) replay(rows ...takenOrder) {
+	h.mu.Lock()
+	h.replays = append(h.replays, rows...)
 	h.mu.Unlock()
 }
 

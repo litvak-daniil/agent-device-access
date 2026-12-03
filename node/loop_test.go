@@ -366,7 +366,7 @@ func TestAReplayedOrderDoesNotRunAgainAfterARestart(t *testing.T) {
 	stop := r.serve()
 	expectAnswer(t, h, row, "accepted", "")
 	stop()
-	h.add(row)
+	h.replay(row)
 	r.serve()
 	expectAnswer(t, h, row, "accepted", "")
 	if raw, _ := os.ReadFile(ran); strings.Count(string(raw), "ran") != 1 {
