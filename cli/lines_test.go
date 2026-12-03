@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -91,18 +90,9 @@ func TestTheOneLineOfEachOS(t *testing.T) {
 	}
 }
 
-type handlerTransport struct{ handler http.Handler }
-
-func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	h.handler.ServeHTTP(recorder, r)
-	return recorder.Result(), nil
-}
-
 func fakeGitHubRelease(t *testing.T, missing ...string) {
 	t.Helper()
-	before := checksumTransport
-	checksumTransport = handlerTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveRelease(t, func(w http.ResponseWriter, r *http.Request) {
 		if name, ok := strings.CutPrefix(r.URL.Path, "/assets/"); ok {
 			fmt.Fprintf(w, "%s  %s\n", sumOf(name), name)
 			return
@@ -114,8 +104,7 @@ func fakeGitHubRelease(t *testing.T, missing ...string) {
 			return
 		}
 		http.Redirect(w, r, "/assets/"+name, http.StatusFound)
-	})}
-	t.Cleanup(func() { checksumTransport = before })
+	})
 }
 
 func sumOf(name string) string { return fmt.Sprintf("%x", []byte(name+strings.Repeat("-", 32)))[:64] }

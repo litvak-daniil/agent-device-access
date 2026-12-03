@@ -2,15 +2,18 @@ package node
 
 import (
 	"log"
+	"sync"
 	"time"
 )
 
 // A failure that goes on is logged when it starts, at most once a minute while it lasts, and when it ends.
 const outageLogEvery = time.Minute
 
-// One goroutine uses each outageLog.
+// The listener and the worker both sign in, so they share loginFailures.
 type outageLog struct {
-	what     string
+	what string
+
+	mu       sync.Mutex
 	down     bool
 	since    time.Time
 	failures int
@@ -18,6 +21,8 @@ type outageLog struct {
 }
 
 func (o *outageLog) failed(err error, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.failures++
 	if !o.down {
 		o.down, o.since, o.failures, o.logged = true, now, 1, now
@@ -31,6 +36,8 @@ func (o *outageLog) failed(err error, now time.Time) {
 }
 
 func (o *outageLog) succeeded(now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if o.down {
 		log.Printf("%s: up again after %d failed attempts in %v", o.what, o.failures, now.Sub(o.since).Round(time.Millisecond))
 		o.down = false

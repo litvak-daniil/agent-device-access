@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -146,34 +145,6 @@ func TestInstallPathsKeepTheNodeKeyUnlessPurged(t *testing.T) {
 	}
 	if DefaultDir != installed.stateDir {
 		t.Errorf("join and run default to %s, not to the install's %s", DefaultDir, installed.stateDir)
-	}
-}
-
-// An upgrade's snapshots hold a copy of the state directory, login.json and its password too.
-func TestUninstallRemovesEveryLoginAndKeepsTheNodeKey(t *testing.T) {
-	i := newTestInstall(t)
-	i.layOutOld(t)
-	write(t, filepath.Join(i.state, loginFile), `{"password":"pw-box"}`, 0o600)
-	paths := installPaths{binary: i.binary, stateDir: i.state, owned: i.owned(),
-		removed: []string{i.binary, filepath.Join(i.state, loginFile)}}
-	for _, dir := range []string{paths.prevDir(), paths.swapDir()} {
-		if err := takeSnapshot(dir, paths.owned, "v-old", time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, path := range paths.uninstalled(false) {
-		if err := os.RemoveAll(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = filepath.WalkDir(filepath.Dir(i.state), func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Name() == loginFile {
-			t.Errorf("uninstall leaves %s", path)
-		}
-		return err
-	})
-	if _, err := os.Stat(filepath.Join(i.state, nodeKeyFile)); err != nil {
-		t.Errorf("uninstall without --purge removed the node key: %v", err)
 	}
 }
 

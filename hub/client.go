@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,29 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("the hub answered %d: %s", e.Status, e.Message) }
+
+// Status is the status of the hub's reply that err is, else 0: no reply came.
+func Status(err error) int {
+	var reply *Error
+	if errors.As(err, &reply) {
+		return reply.Status
+	}
+	return 0
+}
+
+// Final is a reply that the same call would get again; only no reply, a 5xx or a 429 may change on a later try.
+func Final(err error) bool {
+	status := Status(err)
+	return status != 0 && status < 500 && status != http.StatusTooManyRequests
+}
+
+// Backoffs are the waits after the first, the second, ... failure in a row; the last repeats. Tests shorten them.
+var Backoffs = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
+
+// Backoff is the wait after failures+1 failures in a row.
+func Backoff(failures int) time.Duration {
+	return Backoffs[min(failures, len(Backoffs)-1)]
+}
 
 // RPC calls a Postgres function, POST /rest/v1/rpc/<name>, with args as its JSON body (nil is {}).
 func (c *Client) RPC(ctx context.Context, token, name string, args, out any) error {

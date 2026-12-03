@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,6 +150,17 @@ func TestAReplyOutside2xxIsAnErrorWithStatusAndMessage(t *testing.T) {
 		var hubErr *Error
 		if !errors.As(err, &hubErr) || hubErr.Status != c.status || hubErr.Message != c.want {
 			t.Errorf("%d %s: %#v; want %d %q", c.status, c.reply, err, c.status, c.want)
+		}
+	}
+}
+
+func TestOnlyNoReplyA5xxOrA429IsWorthTryingAgain(t *testing.T) {
+	for err, final := range map[error]bool{
+		errors.New("connection refused"): false, &Error{Status: 503}: false, &Error{Status: 429}: false,
+		&Error{Status: 400}: true, &Error{Status: 401}: true, fmt.Errorf("node_take: %w", &Error{Status: 403}): true,
+	} {
+		if Final(err) != final {
+			t.Errorf("Final(%v) = %v", err, !final)
 		}
 	}
 }

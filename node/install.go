@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -30,29 +30,9 @@ type installPaths struct {
 	binary          string
 	stateDir        string
 	removed, purged []string
-	// owned is what an upgrade snapshots and a restore puts back.
-	owned []string
 }
 
-// Beside the state directory, never inside it: a restore replaces the state directory, and these must outlive it.
-func (p installPaths) prevDir() string    { return p.stateDir + ".prev" }
-func (p installPaths) swapDir() string    { return p.stateDir + ".swap" }
 func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
-
-// uninstalled is what uninstall removes. A snapshot keeps owned[i] as <snapshot>/<i>: the state's copy holds login.json.
-func (p installPaths) uninstalled(purge bool) []string {
-	state := strconv.Itoa(slices.Index(p.owned, p.stateDir))
-	paths := append(slices.Clone(p.removed), filepath.Join(p.prevDir(), state, loginFile), filepath.Join(p.swapDir(), state, loginFile))
-	if purge {
-		paths = append(paths, p.purged...)
-	}
-	return paths
-}
-
-func upgradeDirs(stateDir string) []string {
-	p := installPaths{stateDir: stateDir}
-	return []string{p.prevDir(), p.swapDir(), p.upgradeDir()}
-}
 
 type JoinOptions struct {
 	Dir        string
@@ -63,8 +43,7 @@ type JoinOptions struct {
 // serviceDir is a state directory the unit, the plist and the service's command line take without quoting.
 var serviceDir = regexp.MustCompile(`^[A-Za-z0-9/._:\\-]+$`)
 
-// Join installs the node with the invite on stdin; print shows one line. Without a service it writes only into
-// opts.Dir, so it needs no root: whoever may write there runs the node with device-access run.
+// Without a service Join writes only into opts.Dir and needs no root: whoever may write there runs device-access run.
 func Join(stdin io.Reader, print func(string), opts JoinOptions) error {
 	if !opts.NoService {
 		if err := requireAdmin(); err != nil {
@@ -141,8 +120,6 @@ func join(ctx context.Context, text string, print func(string), opts JoinOptions
 
 const maxInviteBytes = 64 << 10
 
-// The invite comes on stdin, so that its token never stands in a process's arguments (/proc/<pid>/cmdline) or sudo's
-// log.
 func inviteText(stdin io.Reader) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(stdin, maxInviteBytes))
 	if err != nil {
@@ -186,7 +163,11 @@ func Uninstall(purge bool, print func(string)) error {
 	if err != nil {
 		return err
 	}
-	for _, path := range installed.uninstalled(purge) {
+	paths := installed.removed
+	if purge {
+		paths = append(slices.Clone(paths), installed.purged...)
+	}
+	for _, path := range paths {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -218,15 +199,8 @@ func installBinary(target string, replace func(staged, target string) error) err
 	if self == target {
 		return nil
 	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
-	}
 	staged := target + ".new"
-	if err := atomicfile.Write(staged, data, 0o755); err != nil {
+	if err := copyFile(self, staged, 0o755); err != nil {
 		return err
 	}
 	if err := replace(staged, target); err != nil {
@@ -234,6 +208,18 @@ func installBinary(target string, replace func(staged, target string) error) err
 		return err
 	}
 	return nil
+}
+
+// Through atomicfile: a crash leaves target as it was or whole, never cut.
+func copyFile(source, target string, mode fs.FileMode) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return atomicfile.Write(target, data, mode)
 }
 
 // Windows cannot overwrite a running binary: it moves aside to .old and comes back if the swap fails.
@@ -260,7 +246,6 @@ func replaceMovingAside(staged, target string) error {
 	return nil
 }
 
-// waitForHealth waits for /health with this node's name and key and hub_up.
 func waitForHealth(addr, name, nodeKey string) error {
 	var last error
 	for deadline := time.Now().Add(joinWaitLimit); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
@@ -276,7 +261,7 @@ func waitForHealth(addr, name, nodeKey string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("the node is not healthy within %v (the last attempt: %v); see: %s", joinWaitLimit, last, logTail)
+	return fmt.Errorf("the node is not healthy within %v (the last attempt: %v); see: %s", joinWaitLimit, last, logCommand)
 }
 
 var healthClient = &http.Client{

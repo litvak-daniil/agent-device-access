@@ -459,9 +459,9 @@ func runMain(args ...string) (int, string, string) {
 
 // shortBackoff makes a reconnect of the CLI's socket wait milliseconds.
 func shortBackoff(t *testing.T) {
-	before := reconnectBackoff
-	reconnectBackoff = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 100 * time.Millisecond}
-	t.Cleanup(func() { reconnectBackoff = before })
+	before := hub.Backoffs
+	hub.Backoffs = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 100 * time.Millisecond}
+	t.Cleanup(func() { hub.Backoffs = before })
 }
 
 // shortDelays makes an order's wait take milliseconds.

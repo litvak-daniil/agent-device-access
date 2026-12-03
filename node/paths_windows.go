@@ -22,8 +22,6 @@ func windowsPaths(programData, programFiles string) installPaths {
 		binary: filepath.Join(binaryDir, "device-access.exe"), stateDir: dataDir,
 		// Uninstall keeps the node key, the answers, the journal and the log.
 		removed: []string{binaryDir, filepath.Join(dataDir, configFile), filepath.Join(dataDir, loginFile)},
-		purged:  append([]string{dataDir}, upgradeDirs(dataDir)...),
-		// The service's definition lives in the service manager, not in a file, and is the same for every version.
-		owned: []string{filepath.Join(binaryDir, "device-access.exe"), dataDir},
+		purged:  []string{dataDir, dataDir + ".upgrade"},
 	}
 }

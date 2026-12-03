@@ -18,11 +18,8 @@ func TestTheWindowsPaths(t *testing.T) {
 	}
 	removed := strings.Join(paths.removed, "|")
 	if removed != `C:\Program Files\device-access|C:\ProgramData\device-access\node.json|C:\ProgramData\device-access\login.json` ||
-		strings.Join(paths.purged, "|") != `C:\ProgramData\device-access|C:\ProgramData\device-access.prev|C:\ProgramData\device-access.swap|C:\ProgramData\device-access.upgrade` {
+		strings.Join(paths.purged, "|") != `C:\ProgramData\device-access|C:\ProgramData\device-access.upgrade` {
 		t.Fatalf("uninstall removes %v, --purge %v", paths.removed, paths.purged)
-	}
-	if owned := strings.Join(paths.owned, "|"); owned != `C:\Program Files\device-access\device-access.exe|C:\ProgramData\device-access` {
-		t.Fatalf("an upgrade snapshots %v", paths.owned)
 	}
 	if want := windowsPaths(os.Getenv("ProgramData"), os.Getenv("ProgramFiles")); installed.binary != want.binary || logFile != want.stateDir+`\node.log` {
 		t.Fatalf("installed %+v, log %s", installed, logFile)

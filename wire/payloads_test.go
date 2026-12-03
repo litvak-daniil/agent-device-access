@@ -119,7 +119,7 @@ func TestOpenInvite(t *testing.T) {
 		"an owner key cut":        {signedInvite(t, key, map[string]any{"owner_key": B64(make([]byte, 31))}), "owner_key is not b64"},
 		"signed by another key":   {signedInvite(t, stranger, map[string]any{"owner_key": B64(key.Public().(ed25519.PublicKey))}), "signature does not check"},
 		"v 3":                     {signedInvite(t, key, map[string]any{"v": 3}), "not an invite of contract v4"},
-		"a pass":                  {signedInvite(t, key, map[string]any{"typ": "pass"}), "not an invite of contract v4"},
+		"an order":                {signedInvite(t, key, map[string]any{"typ": "order"}), "not an invite of contract v4"},
 		"a name with a space":     {signedInvite(t, key, map[string]any{"name": "my box"}), "name"},
 		"a name of 65 characters": {signedInvite(t, key, map[string]any{"name": strings.Repeat("a", 65)}), "name"},
 		"no name":                 {signedInvite(t, key, map[string]any{"name": nil}), "name"},

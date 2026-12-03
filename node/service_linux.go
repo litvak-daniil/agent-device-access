@@ -10,10 +10,7 @@ import (
 	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 )
 
-const (
-	logTail   = "journalctl -u " + serviceName + " -n 50"
-	logFollow = "journalctl -u " + serviceName + " -f"
-)
+const logCommand = "journalctl -u " + serviceName + " -n 50"
 
 // No network-online dependency: the node retries the network itself. StartLimitIntervalSec=0: by default systemd stops
 // restarting a unit after 5 starts in 10 s, and the device would stay unreachable. KillMode=mixed: a stop's SIGTERM goes

@@ -159,7 +159,7 @@ func (f fileStore) path(account string) (string, error) {
 	if !safeText.MatchString(account) || strings.Contains(account, "..") {
 		return "", fmt.Errorf("the store account %q has characters outside %s", account, safeText)
 	}
-	return filepath.Join(f.dir, strings.ReplaceAll(account, ":", "_")), nil
+	return filepath.Join(f.dir, account), nil
 }
 
 func (f fileStore) Read(account string) (string, bool, error) {

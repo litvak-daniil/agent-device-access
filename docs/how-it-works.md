@@ -37,17 +37,15 @@ follows what happens in between. The code of each step:
    row of `hub_orders`, so a member removed a moment ago is refused.
 3. **Doorbell.** The new row is a Realtime event on the device's channel. An event is only a doorbell: Realtime
    promises no delivery, so the device acts on what it then reads, never on the event.
-4. **Take.** The device calls `node_take`: its new orders become `taken` and come back with the hub's time; orders
-   past their expiry become `expired`. Two takes never return the same order. The device also takes when its channel
-   joins and after every reconnect, so an order that came while it was briefly offline is still run.
-5. **Check.** The first failure refuses the order with its reason:
-   1. `bad order`: the order does not parse;
-   2. `bad order signature`: the owner key did not sign it;
-   3. `wrong host`: it names another device or another node key;
-   4. `order expired`, or `order from the future` (issued more than 60 s ahead; both by [the clock](#the-clock));
-   5. `kind not allowed on this host`: the kind is not among those the device allowed at join;
-   6. an order the device answered before is not run again: the stored answer goes back;
-   7. `bad args`: the kind's arguments are missing or of the wrong type.
+4. **Take.** The device calls `node_take`: its oldest new order becomes `taken` and comes back with the hub's time;
+   orders past their expiry become `expired`. A take hands out one order, and two takes never return the same one.
+   The device also takes when its channel joins and after every reconnect, so an order that came while it was briefly
+   offline is still run.
+5. **Check.** The node checks that the owner key signed the order for this device and its node key, that it is
+   neither expired nor from the future by [the clock](#the-clock), that the device allows its kind and that its
+   arguments fit it. The first failure refuses the order with its reason
+   ([CONTRACT.md, "Node checks"](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md#node-checks-the-first-failure-refuses-the-order-with-that-reason)).
+   An order the device answered before is not run again: the stored answer goes back.
 6. **Run.** The node writes `running.json` first, so a restart answers the order `interrupted` and never runs it
    twice; then it runs the command. One order runs at a time: the hub hands out the oldest new order, and the node
    asks for the next after each answer.
@@ -71,25 +69,13 @@ follows what happens in between. The code of each step:
 ## What the hub can and cannot do
 
 The hub signs orders with the owner key, so **the hub is trusted**: whoever controls it controls every device that
-joined it. That is whoever can deploy its function or read its secrets, whoever can write its tables (they can make
-themselves a member), and whoever holds the owner's login there.
-
-1. It can run any command of a kind a device allows, on every device: `exec` is root.
-2. It reads every command and every output: orders and answers are signed, not encrypted. The rows stay 7 days.
-3. It names the node key a member's CLI checks answers against, so a hub that lies can show a member a made-up answer.
-4. It can refuse, delay or drop any order.
-
-It cannot:
-
-1. run a kind a device did not allow when it joined: the kinds live in the device's own `node.json`;
-2. make a device trust another owner key, or learn a device's node key;
-3. erase the device's own record of what it ran (`journal.jsonl` on the device).
+joined it.
+[SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#the-hub-is-trusted) says
+who that is, what it can and cannot do, and what a stolen login or a bad device can do.
 
 The signatures protect against everyone below the hub: a device runs no row the function did not sign, so no member
 and no other device can write an order for it; and a member's CLI takes no answer the device's node key did not
 sign, so no other device or member can answer for it.
-[SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md) says what a stolen login or a
-bad device can do.
 
 ## The clock
 

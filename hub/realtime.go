@@ -42,7 +42,6 @@ const (
 
 type Event struct {
 	Kind   EventKind
-	Type   string          // Changed: INSERT, UPDATE or DELETE
 	Record json.RawMessage // Changed: the row after the change
 	Err    error           // Closed
 }
@@ -249,14 +248,13 @@ func (ch *Channel) handle(f frame) error {
 	case "postgres_changes":
 		var change struct {
 			Data struct {
-				Type   string          `json:"type"`
 				Record json.RawMessage `json:"record"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(f.Payload, &change); err != nil {
 			return fmt.Errorf("realtime sent a change that does not parse: %w", err)
 		}
-		ch.push(Event{Kind: Changed, Type: change.Data.Type, Record: change.Data.Record})
+		ch.push(Event{Kind: Changed, Record: change.Data.Record})
 	case "phx_close":
 		return errors.New("realtime closed the channel")
 	case "phx_error":

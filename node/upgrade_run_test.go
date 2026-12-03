@@ -12,9 +12,10 @@ import (
 
 // The stand-in node's binary content is its version; "sick" starts and answers an order but is never healthy.
 type upgradeRig struct {
-	t   *testing.T
-	i   testInstall
-	run *upgradeRun
+	t      *testing.T
+	binary string
+	state  string
+	run    *upgradeRun
 	// failStopFrom: the n-th stop and the ones after it fail; 0 never.
 	failStopFrom int
 	stops        int
@@ -24,9 +25,11 @@ type upgradeRig struct {
 
 func newUpgradeRig(t *testing.T) *upgradeRig {
 	t.Helper()
-	rig := &upgradeRig{t: t, i: newTestInstall(t)}
-	rig.i.layOutOld(t)
-	writeNodeFiles(t, rig.i.state, "http://127.0.0.1:9", joinedLogin)
+	root := t.TempDir()
+	rig := &upgradeRig{t: t, binary: filepath.Join(root, "bin", "device-access"), state: filepath.Join(root, "lib", "device-access")}
+	write(t, rig.binary, "v-old", 0o755)
+	writeNodeFiles(t, rig.state, "http://127.0.0.1:9", joinedLogin)
+	write(t, filepath.Join(rig.state, answersFile), "{\"order_id\":\"1\"}\n", 0o600)
 
 	previousInstalled, previousOps := installed, ops
 	previousStable, previousProbe := upgradeStable, upgradeProbeEvery
@@ -34,10 +37,10 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 		installed, ops = previousInstalled, previousOps
 		upgradeStable, upgradeProbeEvery = previousStable, previousProbe
 	})
-	installed = installPaths{binary: rig.i.binary, stateDir: rig.i.state, owned: rig.i.owned()}
+	installed = installPaths{binary: rig.binary, stateDir: rig.state}
 	upgradeStable, upgradeProbeEvery = time.Millisecond, 10*time.Millisecond
 	ops = deviceOps{
-		stop: rig.stop, start: rig.start, restart: rig.restart, state: rig.state, health: rig.health, logTail: func() string { return "the node's log" },
+		stop: rig.stop, restart: rig.restart, state: rig.serviceState, health: rig.health, logTail: func() string { return "the node's log" },
 	}
 	mkdir(t, installed.upgradeDir(), 0o700)
 	logFile, err := os.Create(filepath.Join(t.TempDir(), "upgrade.log"))
@@ -52,7 +55,7 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 
 func (r *upgradeRig) startNode() {
 	r.t.Helper()
-	content, _ := os.ReadFile(r.i.binary)
+	content, _ := os.ReadFile(r.binary)
 	version, _, _ := strings.Cut(string(content), " ")
 	r.running = version != ""
 	if !r.running {
@@ -62,7 +65,7 @@ func (r *upgradeRig) startNode() {
 	if version == "sick" {
 		r.version = "another-version"
 	}
-	answers, err := os.OpenFile(filepath.Join(r.i.state, answersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	answers, err := os.OpenFile(filepath.Join(r.state, answersFile), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -79,16 +82,11 @@ func (r *upgradeRig) stop() error {
 	return nil
 }
 
-func (r *upgradeRig) start() error {
-	if err := os.WriteFile(r.i.unit, []byte("ExecStart="+r.i.binary+" run\n"), 0o644); err != nil {
-		return err
-	}
-	return r.restart()
-}
-
 func (r *upgradeRig) restart() error { r.startNode(); return nil }
 
-func (r *upgradeRig) state() (bool, string) { return r.running, fmt.Sprintf("running %v", r.running) }
+func (r *upgradeRig) serviceState() (bool, string) {
+	return r.running, fmt.Sprintf("running %v", r.running)
+}
 
 func (r *upgradeRig) health(addr string) (healthReply, error) {
 	if !r.running {
@@ -108,7 +106,7 @@ func (r *upgradeRig) candidate(content string) string {
 }
 
 func (r *upgradeRig) answers() string {
-	raw, err := os.ReadFile(filepath.Join(r.i.state, answersFile))
+	raw, err := os.ReadFile(filepath.Join(r.state, answersFile))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -129,7 +127,7 @@ func TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried(t *testing.T) {
 	if !errors.Is(err, ErrRolledBack) {
 		t.Fatalf("the upgrade ended with %v, want rolled back", err)
 	}
-	if got := r.file(r.i.binary); got != "v-old" {
+	if got := r.file(r.binary); got != "v-old" {
 		t.Errorf("the binary is %q", got)
 	}
 	if got, want := r.answers(), "{\"order_id\":\"1\"}\n{\"order_id\":\"ran-v-old\"}\n{\"order_id\":\"ran-sick\"}\n{\"order_id\":\"ran-v-old\"}\n"; got != want {
@@ -149,7 +147,7 @@ func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t 
 	if !errors.Is(err, ErrRollbackFailed) || r.status() != UpgradeRollbackFailed {
 		t.Fatalf("the upgrade ended with %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.binary); got != "sick" {
+	if got := r.file(r.binary); got != "sick" {
 		t.Errorf("the install was put back over a service that did not stop: the binary is %q", got)
 	}
 	if got, want := r.answers(), "{\"order_id\":\"1\"}\n{\"order_id\":\"ran-v-old\"}\n{\"order_id\":\"ran-sick\"}\n"; got != want {
@@ -162,28 +160,31 @@ func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	if err := r.run.upgrade(r.candidate("v-new"), time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the upgrade: %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.binary); got != "v-new" {
+	if got := r.file(r.binary); got != "v-new" {
 		t.Fatalf("after the upgrade the binary is %q", got)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-old"}
 	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the rollback: %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.binary); got != "v-old" {
+	if got := r.file(r.binary); got != "v-old" {
 		t.Fatalf("after the rollback the binary is %q", got)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-new"}
 	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the second rollback: %v, status %q", err, r.status())
 	}
-	if got := r.file(r.i.binary); got != "v-new" {
+	if got := r.file(r.binary); got != "v-new" {
 		t.Fatalf("after the second rollback the binary is %q", got)
 	}
 	want := "{\"order_id\":\"1\"}\n{\"order_id\":\"ran-v-old\"}\n{\"order_id\":\"ran-v-new\"}\n{\"order_id\":\"ran-v-old\"}\n{\"order_id\":\"ran-v-new\"}\n"
 	if got := r.answers(); got != want {
 		t.Fatalf("the answers are\n%s\nwant\n%s", got, want)
 	}
-	if _, err := os.Lstat(installed.swapDir()); !os.IsNotExist(err) {
+	if got := r.file(previousPath()); got != "v-old" {
+		t.Fatalf("after the second rollback the previous binary is %q", got)
+	}
+	if _, err := os.Lstat(swapPath()); !os.IsNotExist(err) {
 		t.Fatalf("the swap stays: %v", err)
 	}
 }

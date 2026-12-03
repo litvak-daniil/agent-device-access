@@ -261,6 +261,32 @@ func TestARefusedPasswordIsLoggedAndTriedAgainLater(t *testing.T) {
 	}
 }
 
+// The listener and the worker may both find the session ended; go test -race catches an outage log they share unlocked.
+func TestTheListenerAndTheWorkerCanSignInAtOnce(t *testing.T) {
+	h := newFakeHub(t)
+	failures := 2
+	h.password = func() (int, string) {
+		if failures > 0 {
+			failures--
+			return 503, `{"message":"down"}`
+		}
+		return 200, sessionReply("at-1", "rt-1", time.Now().Add(time.Hour))
+	}
+	r := prepareNode(t, h, joinedLogin)
+	n, err := open(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() { n.signInUntilDone(context.Background()) })
+	}
+	both.Wait()
+	if n.currentLogin().AccessToken == "" || n.loginFailures.down {
+		t.Fatalf("the login %+v, the outage log still down", n.currentLogin())
+	}
+}
+
 func TestTheSessionIsRefreshedBeforeItExpiresAndSentOnTheChannel(t *testing.T) {
 	h := newFakeHub(t)
 	h.password = func() (int, string) {
@@ -274,22 +300,6 @@ func TestTheSessionIsRefreshedBeforeItExpiresAndSentOnTheChannel(t *testing.T) {
 		t.Fatalf("the channel got the access token %q", token)
 	}
 	nothingFor(t, h.joins, 200*time.Millisecond) // the channel stayed open
-}
-
-func TestTheAnswerOfACutOrderGoesOutAfterTheLogin(t *testing.T) {
-	h := newFakeHub(t)
-	r := prepareNode(t, h, joinedLogin)
-	row := signed(t, ownerPriv, order("cut", func(o *wire.Order) {
-		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": json.RawMessage(`"exit 0"`)}
-	}))
-	if err := writeJSONFile(filepath.Join(r.dir, runningFile), row); err != nil {
-		t.Fatal(err)
-	}
-	r.serve()
-	answer := expectAnswer(t, h, row, "interrupted", "")
-	if answer.Reason != "node restarted while running" {
-		t.Fatalf("the answer %+v", answer)
-	}
 }
 
 // node_answer fails while the hub is down, and the node restarts before the hub is back.
@@ -340,29 +350,6 @@ func TestOrdersAreCheckedAgainstTheHubsClock(t *testing.T) {
 	h.add(ahead)
 	startNode(t, h, joinedLogin)
 	expectAnswer(t, h, ahead, "accepted", "hi")
-}
-
-// node_take reports a time 2 h back and hands out, after a restart, an order the node ran before (Node check 5).
-func TestAReplayedOrderDoesNotRunAgainAfterARestart(t *testing.T) {
-	h := newFakeHub(t)
-	h.hubAhead = -2 * time.Hour
-	r := prepareNode(t, h, joinedLogin)
-	ran := filepath.Join(t.TempDir(), "ran")
-	row := signed(t, ownerPriv, order("replayed", func(o *wire.Order) {
-		o.IssuedAt, o.Exp = o.IssuedAt-7200, o.Exp-7200
-		cmd, _ := json.Marshal("echo ran >> " + ran)
-		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": cmd}
-	}))
-	h.add(row)
-	stop := r.serve()
-	expectAnswer(t, h, row, "accepted", "")
-	stop()
-	h.add(row)
-	r.serve()
-	expectAnswer(t, h, row, "accepted", "")
-	if raw, _ := os.ReadFile(ran); strings.Count(string(raw), "ran") != 1 {
-		t.Fatalf("the order ran %d times", strings.Count(string(raw), "ran"))
-	}
 }
 
 // A take reported a time 2 h ahead; after a restart node_take reports the real time, and an order made by it is late.

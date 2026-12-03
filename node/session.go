@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
-	"net/http"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/hub"
@@ -55,7 +53,6 @@ func (n *Node) signIn(ctx context.Context) error {
 	return nil
 }
 
-// signInUntilDone returns once the node has a new session, or when ctx ends.
 func (n *Node) signInUntilDone(ctx context.Context) {
 	for failures := 0; ctx.Err() == nil; {
 		err := n.signIn(ctx)
@@ -63,13 +60,13 @@ func (n *Node) signInUntilDone(ctx context.Context) {
 			n.loginFailures.succeeded(time.Now())
 			return
 		}
-		if refusedByHub(err) {
+		if hub.Final(err) {
 			log.Printf("the hub refused this device's login (removed?); trying again in %v: %v", loginRetry, err)
 			sleep(ctx, loginRetry)
 			continue
 		}
 		n.loginFailures.failed(err, time.Now())
-		sleep(ctx, backoff(failures))
+		sleep(ctx, hub.Backoff(failures))
 		failures++
 	}
 }
@@ -78,20 +75,4 @@ func (n *Node) signInUntilDone(ctx context.Context) {
 func (n *Node) untilRefresh() time.Duration {
 	expires := time.Unix(n.currentLogin().ExpiresAt, 0)
 	return expires.Add(-refreshBefore).Sub(n.clock.now())
-}
-
-// hubStatus is the status of the hub's reply that err is, else 0.
-func hubStatus(err error) int {
-	var hubErr *hub.Error
-	if errors.As(err, &hubErr) {
-		return hubErr.Status
-	}
-	return 0
-}
-
-// refusedByHub is a 4xx reply that trying again soon will not change; retryable lists 4xx statuses that it may.
-func refusedByHub(err error, retryable ...int) bool {
-	var hubErr *hub.Error
-	return errors.As(err, &hubErr) && hubErr.Status >= 400 && hubErr.Status < 500 &&
-		hubErr.Status != http.StatusTooManyRequests && !slices.Contains(retryable, hubErr.Status)
 }

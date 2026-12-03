@@ -11,12 +11,6 @@ import (
 	"github.com/litvak-daniil/agent-device-access/hub"
 )
 
-var reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
-
-func backoff(failures int) time.Duration {
-	return reconnectBackoff[min(failures, len(reconnectBackoff)-1)]
-}
-
 // sleep is false when ctx ended first.
 func sleep(ctx context.Context, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -29,7 +23,6 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// serve logs in, then listens for the doorbell while the worker takes and runs the orders, until ctx ends.
 func (n *Node) serve(ctx context.Context) {
 	var worker sync.WaitGroup
 	worker.Go(func() { n.work(ctx) })
@@ -46,7 +39,6 @@ func (n *Node) ringWorker() {
 	}
 }
 
-// listen keeps a Realtime channel open, reconnecting after every close.
 func (n *Node) listen(ctx context.Context) {
 	for failures := 0; ctx.Err() == nil; failures++ {
 		if n.untilRefresh() <= 0 {
@@ -60,11 +52,10 @@ func (n *Node) listen(ctx context.Context) {
 			failures = 0
 		}
 		n.socketFailures.failed(err, time.Now())
-		sleep(ctx, backoff(failures))
+		sleep(ctx, hub.Backoff(failures))
 	}
 }
 
-// listenOnce returns when the channel closes, with the reason, and whether it was joined.
 func (n *Node) listenOnce(ctx context.Context) (joined bool, err error) {
 	session := n.currentLogin()
 	binding := hub.Binding{Event: "*", Schema: "public", Table: "hub_orders", Filter: "device=eq." + session.UserID}
@@ -113,7 +104,6 @@ func (n *Node) listenOnce(ctx context.Context) (joined bool, err error) {
 	}
 }
 
-// work takes on each ring and runs what it took one order at a time, in the hub's order.
 func (n *Node) work(ctx context.Context) {
 	for {
 		select {
@@ -129,7 +119,7 @@ func (n *Node) work(ctx context.Context) {
 		}
 		n.unsent = nil
 		orders, err := n.take(ctx)
-		if hubStatus(err) == http.StatusUnauthorized { // the session ended before its time, after a sleep say
+		if hub.Status(err) == http.StatusUnauthorized { // the session ended before its time, after a sleep say
 			n.signInUntilDone(ctx)
 			n.ringWorker()
 		}
@@ -173,13 +163,12 @@ func (n *Node) take(ctx context.Context) ([]takenOrder, error) {
 	return reply.Orders, nil
 }
 
-// deliver calls node_answer until the hub takes the answer or refuses it, then removes running.json. After a stop it
-// tries once; an answer the node could not deliver before it stopped goes out after the restart.
+// After a stop deliver tries once; an answer it could not deliver goes out after the restart.
 func (n *Node) deliver(ctx context.Context, d delivery) {
 	for failures := 0; ; failures++ {
 		args := map[string]string{"p_order_id": d.orderID, "p_signed": d.answer}
 		err := n.hub.RPC(context.WithoutCancel(ctx), n.currentLogin().AccessToken, "node_answer", args, nil)
-		if err == nil || refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
+		if err == nil || hub.Final(err) && hub.Status(err) != http.StatusUnauthorized { // a 401 is tried again: the listener refreshes the session when it is due
 			if err != nil {
 				log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
 			}
@@ -190,7 +179,7 @@ func (n *Node) deliver(ctx context.Context, d delivery) {
 			return
 		}
 		n.answerFailures.failed(err, time.Now())
-		if !sleep(ctx, backoff(failures)) {
+		if !sleep(ctx, hub.Backoff(failures)) {
 			return
 		}
 	}

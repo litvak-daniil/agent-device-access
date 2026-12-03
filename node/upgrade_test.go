@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -24,27 +23,6 @@ func TestTheCLINamesTheUpgradeFilesOfThisOS(t *testing.T) {
 	}
 	if _, err := DeviceFilesOf("freebsd"); err == nil {
 		t.Fatal("an OS without an install has files")
-	}
-}
-
-func TestAnUpgradeKeepsItsDirectoriesBesideTheState(t *testing.T) {
-	inside := func(path, dir string) bool {
-		return path == dir || strings.HasPrefix(path, dir+string(os.PathSeparator))
-	}
-	for _, dir := range upgradeDirs(installed.stateDir) {
-		for _, owned := range installed.owned {
-			if inside(dir, owned) {
-				t.Errorf("%s is inside %s, which a restore replaces", dir, owned)
-			}
-		}
-		if !slices.Contains(installed.purged, dir) {
-			t.Errorf("--purge leaves %s", dir)
-		}
-	}
-	for _, path := range []string{installed.binary, installed.stateDir} {
-		if !slices.ContainsFunc(installed.owned, func(owned string) bool { return inside(path, owned) }) {
-			t.Errorf("a snapshot leaves out %s (it holds %v)", path, installed.owned)
-		}
 	}
 }
 

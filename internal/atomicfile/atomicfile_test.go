@@ -38,7 +38,7 @@ func assertOnlyTheFile(t *testing.T, path string) {
 
 func TestWriteDoesNotShareATempFileWithAnotherWriter(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "known_devices")
+	path := filepath.Join(dir, "state.json")
 	other := filepath.Join(dir, "the-other-writers-file")
 	if err := os.WriteFile(other, []byte("the other writer's bytes"), 0o600); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestWriteDoesNotShareATempFileWithAnotherWriter(t *testing.T) {
 }
 
 func TestAFailedRenameLeavesNoTempFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "known_devices")
+	path := filepath.Join(t.TempDir(), "state.json")
 	if err := os.MkdirAll(filepath.Join(path, "inside"), 0o700); err != nil {
 		t.Fatal(err)
 	}

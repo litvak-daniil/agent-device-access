@@ -77,11 +77,9 @@ Runs the command on the device and prints its output.
 5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's
    journal records. It uses your rule; an agent name gets no rule of its own.
 
-While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
-`<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
-then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time: it was away or busy with another order` (exit 255, `info` 1): nothing ran. A taken order with no answer by its
-expiry plus the timeout plus 30 s ends with `taken, no answer: ...` (exit 255, `info` 1): the command may have run.
+While the order waits, the CLI rings the device and says so on stderr; an order nobody takes ends `expired` and one
+taken but not answered ends `taken, no answer`, both exit 255 (`info` 1). The deadlines:
+[how it works, "Waiting"](how-it-works.md#waiting).
 
 ### `version`
 
@@ -190,14 +188,14 @@ exit 1 when one failed, naming the command that shows the log.
 ### `uninstall [--purge]`
 
 Removes the service, the binary, `node.json` and `login.json`. The state directory with the node key, the answers and
-the journal stays; `--purge` removes it too, with the upgrade's snapshot.
+the journal stays; `--purge` removes it too, with the upgrade's directory and the binary it keeps there.
 
 ### `upgrade --binary PATH [--wait 2m] [--detach]`; `upgrade --rollback [--wait 2m] [--detach]`
 
 What `update` starts on the device. It checks the new binary, the install and the free space, then, outside the
-node's service, stops the node, snapshots the install into `<state dir>.prev`, installs the new binary and starts it.
-Healthy within `--wait` (the service runs, `/health` answers with this node's name and key, `hub_up`): `ok`. Not: the
-snapshot comes back, keeping the state directory. Exit 0: the new install runs; 1: it rolled back, or failed before
+node's service, stops the node, copies the installed binary to `<state dir>.upgrade/previous`, installs the new binary
+and starts it. Healthy within `--wait` (the service runs, `/health` answers with this node's name and key, `hub_up`):
+`ok`. Not: the copy comes back. Only the binary changes; the state directory and the service's definition stay. Exit 0: the new install runs; 1: it rolled back, or failed before
 any change; 2: the old install did not come back either.
 
 ## Exit codes
@@ -250,8 +248,8 @@ The state directory (0700) holds:
    or answers the order `interrupted`, reason `node restarted while running`, and never runs it again.
 7. `hub-time.json`: the latest time the hub reported; the node never checks an order against an earlier one.
 
-`update` keeps its status and log in `<state dir>.upgrade/` (`status.json`, `upgrade.log`) and the previous install in
-`<state dir>.prev/`.
+`update` keeps its status, its log and the binary it replaced in `<state dir>.upgrade/` (`status.json`, `upgrade.log`,
+`previous`; `previous.exe` on Windows).
 
 ## When something fails
 

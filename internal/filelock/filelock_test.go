@@ -28,8 +28,8 @@ func TestASecondOpenOfTheFileDoesNotTakeTheLock(t *testing.T) {
 	if err := Unlock(first); err != nil {
 		t.Fatal(err)
 	}
-	if err := Lock(second); err != nil {
-		t.Fatalf("after the unlock: %v", err)
+	if locked, err := TryLock(second); err != nil || !locked {
+		t.Fatalf("after the unlock: %v %v", locked, err)
 	}
 	if err := Unlock(second); err != nil {
 		t.Fatal(err)
