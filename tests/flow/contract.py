@@ -1,0 +1,20 @@
+"""The numbers and sentences of CONTRACT.md the flow tests check."""
+
+EXEC_FAILED = 255  # "The CLI" 3: exec's exit when the order was refused or interrupted
+ORDER_LIFE_S = 300  # "Payloads" 1: exp is issued_at + 300
+RING_AFTER_S = 5.0  # "An order's life" 5: not taken 5 s after /order answered, the CLI rings and says so
+ANSWER_GRACE_S = 30.0  # "An order's life" 7: a taken order's answer may come until exp + timeout_s + 30
+NOT_TAKEN_YET = "has not taken the order yet (last seen "
+KIND_NOT_ALLOWED = "kind not allowed on this host"
+INFO_FACTS = {
+    "hostname",
+    "os",
+    "arch",
+    "kernel",
+    "uptime_s",
+    "load1",
+    "mem_total_mb",
+    "mem_available_mb",
+    "root_free_mb",
+    "node_version",
+}

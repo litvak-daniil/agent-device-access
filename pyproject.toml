@@ -1,8 +1,8 @@
-# Python here only drives the Lima VM for the flow, live and quick-start tests (tests/flow) and plays the fakes and
-# the impostor there; the product is the Go binary (cmd/device-access).
+# Python here drives the product, the Go binary (cmd/device-access), as the owner, the members and the devices against a
+# real hub (tests/flow), and checks the hub on a local Supabase stack (supabase/tests/hub_live.py).
 [project]
 name = "agent-device-access-flow-tests"
-version = "0.12.0"
+version = "0.13.0"
 requires-python = ">=3.12"
 dependencies = ["cryptography>=44", "websockets>=17.4"]
 
@@ -14,17 +14,14 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Every test here drives the Lima VM `device-access-test` (minutes, reboots it): `-m flow` (local fakes), `-m live`
-# (the public gateways and relays, under a TCP 443 firewall in the VM), `-m quickstart` (the Quick start of
-# docs/reference.md), `-m issuer` (the live Supabase issuer test project; its variables are in
-# tests/flow/test_issuer.py), `-m update` (update and rollback from v0.7.0).
-addopts = "-m 'not flow and not live and not quickstart and not issuer and not update'"
+# The flow tests need a running hub (tests/flow/conftest.py says how): `-m hub` (a couple of minutes on this machine),
+# `-m slow` (an order expires: 5 minutes), `-m refresh` (sessions of 6 minutes), `-m vm` (the Lima VM as a device).
+addopts = "-m 'not hub and not slow and not refresh and not vm'"
 markers = [
-    "flow: the flow on the Lima VM device-access-test with local fakes; uv run pytest -m flow tests/flow --flow-run N",
-    "live: the flow on the VM against the public gateways and relays; uv run pytest -m live tests/flow --flow-run N",
-    "quickstart: the Quick start of docs/reference.md on a fresh VM, two users; uv run pytest -m quickstart tests/flow --flow-run N",
-    "issuer: the flow on the VM with the live Supabase issuer test project and the public gateways and relays; uv run pytest -m issuer tests/flow --flow-run N",
-    "update: update and rollback on the VM from v0.7.0; uv run pytest -m update tests/flow --flow-run N",
+    "hub: the flow on this machine against the hub of DEVICE_ACCESS_TEST_HUB; uv run pytest -m hub tests/flow",
+    "slow: an order nobody takes rings and expires after its 300 s; uv run pytest -m slow tests/flow",
+    "refresh: a node and a CLI across session refreshes, on a hub whose sessions last 6 minutes; uv run pytest -m refresh tests/flow",
+    "vm: a Linux device in the Lima VM device-access-test joins with the line add prints, as a service; uv run pytest -m vm tests/flow",
 ]
 
 [tool.ruff]
