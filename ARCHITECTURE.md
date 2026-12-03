@@ -1,200 +1,163 @@
-# How agent-device-access works
+# How agent-device-access is built
 
-For someone who will read or change the code. This file follows each path from the command to its effect and names
-the code of every step; [`CONTRACT.md`](CONTRACT.md) says what goes over the wire and onto disk. A code reference is a
-link whose text is `package.Function` or `Type.Method` and whose target is the file that declares it, as
-[`Node.Handle`](node/node.go); in the issuer's TypeScript, `module.function`, as
-[`handlers.passRoute`](supabase/functions/issuer/handlers.ts). `internal/archdoc` fails when such a link names a file
-or a declaration that is not there.
+For someone who will read or change the code. This file names the modules, how they meet, and the code of every step
+from a command to its effect; [`CONTRACT.md`](CONTRACT.md) says what goes over the wire and onto disk, and the code
+follows it. A code reference is a link whose text is `package.Function` or `Type.Method` and whose target is the file
+that declares it, as [`Node.process`](node/node.go); in the hub's TypeScript, `module.function`, as
+[`handlers.orderRoute`](supabase/functions/hub/handlers.ts). `go test ./internal/archdoc` fails when such a link names
+a file or a declaration that is not there.
 
-## The parties and what each holds
+## The modules
 
-Who is who: [docs/how-it-works.md](docs/how-it-works.md#1-who-is-who); what each keeps where:
-[docs/reference.md](docs/reference.md#what-runs-where). Each party keeps one secret, its Ed25519 seed, and derives its
-Nostr and X25519 keys from it ([`keys.Derive`](keys/keys.go)).
+1. `cmd/device-access`: [`main.main`](cmd/device-access/main.go), which only calls [`cli.Main`](cli/cli.go).
+2. `cli`: every command of the owner, a member and the device, and the store of the hub link and the session. Imports
+   `hub`, `node`, `wire`, `internal/atomicfile`.
+3. `hub`: the client of the hub: Auth, PostgREST, the function `hub` and Realtime. Imports `wire` and
+   `github.com/coder/websocket`.
+4. `node`: the device: `join`, the service of each OS, the loop that takes and runs orders, its state on disk, and
+   `upgrade`. Imports `hub`, `wire`, `internal/atomicfile`, `internal/filelock`, and on Windows
+   `golang.org/x/sys/windows`.
+5. `wire`: signed blobs and the payloads (order, answer, invite), names, kinds and the hub URL's checks. Imports no
+   package of this module.
+6. `internal/atomicfile` (a file replaced whole and fsynced), `internal/filelock` (one upgrade at a time).
+7. [`supabase/migrations/20261203000000_hub.sql`](supabase/migrations/20261203000000_hub.sql): the `hub_*` tables and
+   their row level security, the RPCs `node_take`, `node_answer` and `order_ring`, the function's SQL helpers
+   (`hub_order_add`, `hub_invite_add`, `hub_join`, `hub_member_add`), the Realtime publication of `hub_orders`, and
+   the retention job.
+8. [`supabase/functions/hub`](supabase/functions/hub): the Edge Function. `index.ts` is the only Deno code;
+   [handlers.ts](supabase/functions/hub/handlers.ts) the routes; [deps.ts](supabase/functions/hub/deps.ts) Auth
+   and PostgREST over `fetch`; [lib.ts](supabase/functions/hub/lib.ts) the payloads, signing and configuration,
+   without I/O.
+
+How they meet: the CLI and the node never talk to each other. Each talks only to the hub, through the `hub` package,
+with its own login; the function talks to Postgres and Auth with the project's secret key. Only `cli` imports `node`
+(for the device's commands and the paths `update` reads), and `wire` imports nothing of this module
+(`go list -f '{{.Imports}}' ./...`); no test enforces it. The function's payloads are Go's:
+[`lib.goJSON`](supabase/functions/hub/lib.ts) writes JSON as `encoding/json` does, and `testdata/vectors.json` holds an
+order and an invite signed with a test seed, which `lib.test.ts` makes again byte for byte. No Go test reads the
+vectors.
 
 ## From a command to its code
 
-[`main.main`](cmd/device-access/main.go) calls [`cli.Main`](cli/cli.go), which maps an error to exit code 1 (255 for
-`exec`). [`cli.dispatch`](cli/cli.go) finds the command in the table `commands` of [`cli/cli.go`](cli/cli.go). The
-device's commands run without opening anything else; every other command first opens the store
-([`cli.openStore`](cli/store.go)), the board ([`cli.openBoard`](cli/board.go)), the known devices and the issuer
-([`cli.openIssuer`](cli/issuer.go), [`cli.storedSignInLink`](cli/signin_link.go)), so that a bad configuration is the
-error ([`cli.openEnv`](cli/cli.go)). [`cli.openOwner`](cli/owner.go) is the one place that picks where the owner key
-lives: `localMode` (cli/owner_local.go) or `issuerMode` (cli/owner_issuer.go), behind the interface `ownerMode`.
+[`cli.Main`](cli/cli.go) maps an error to exit 1 and a usage error to exit 2; `exec` returns the device's code as
+`exitCode`. [`cli.dispatch`](cli/cli.go) runs a device's command (the table `deviceCommands`) without opening anything;
+every other command first opens the store and the hub link ([`cli.openEnv`](cli/session.go),
+[`cli.openStore`](cli/store.go)), so that a bad configuration is the error. A command that calls the hub gets a session
+from [`env.connect`](cli/session.go): the kept one, refreshed by [`env.fresh`](cli/session.go) when less than 5 minutes
+are left, else a login with `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD`, kept by [`env.keep`](cli/session.go).
+Calls to the function go through [`env.function`](cli/session.go) and [`Client.Function`](hub/client.go); a 401 or a
+403 becomes a sentence that says what to do ([`cli.refused`](cli/session.go)).
+
+## Log in
+
+1. **`login <hub link>`** parses and keeps the link ([`hub.ParseLink`](hub/link.go),
+   [`wire.CheckHub`](wire/payloads.go)), then logs in through the browser with PKCE and a loopback redirect, or with a
+   password from stdin.
+   [`cli.runLogin`](cli/login.go), [`cli.oauthSession`](cli/login.go), [`cli.callbackHandler`](cli/login.go),
+   [`cli.passwordSession`](cli/login.go), [`Client.PasswordLogin`](hub/auth.go), [`hub.DecodeSession`](hub/auth.go).
+2. **The second factor**: with a verified TOTP factor the session is raised to `aal2` before it is kept.
+   [`cli.secondFactor`](cli/login.go), [`cli.verifyTOTP`](cli/login.go); `mfa enroll`: [`cli.runMFA`](cli/login.go).
+3. **The hub checks every caller** with Auth, reads `aal` from the token, and refuses an owner with a factor but an
+   `aal1` session. [`handlers.handle`](supabase/functions/hub/handlers.ts),
+   [`handlers.dispatch`](supabase/functions/hub/handlers.ts),
+   [`handlers.authenticate`](supabase/functions/hub/handlers.ts), [`lib.readConfig`](supabase/functions/hub/lib.ts).
+4. `status` and `devices`: [`cli.runStatus`](cli/user.go), [`cli.runDevices`](cli/user.go),
+   [`handlers.meRoute`](supabase/functions/hub/handlers.ts). `logout`: [`cli.runLogout`](cli/login.go).
 
 ## Add a device
 
-1. **`add raspberry` on the owner's computer** checks its flags, picks the release binaries of the OS and reads their
-   sha256 (without one it stops), and makes the owner key when there is none. [`owner.add`](cli/owner.go),
-   [`addOptions.downloads`](cli/owner.go), [`cli.readChecksums`](cli/owner.go), [`cli.fetchChecksum`](cli/release.go),
-   [`localMode.ensureKey`](cli/owner_local.go).
-2. **The invite**, with a one-time invite key, is signed by the owner key or by the issuer's `POST /sign-invite`.
-   [`owner.invite`](cli/owner.go), [`issuer.signInvite`](cli/issuer.go),
-   [`handlers.requireAdder`](supabase/functions/issuer/handlers.ts),
-   [`handlers.signInviteRoute`](supabase/functions/issuer/handlers.ts); CONTRACT "Payloads" 5.
-3. **The one line**, which downloads the binary, checks its sha256 and pipes the invite to `join -`, is printed, and
-   `add` waits. [`cli.oneLine`](cli/lines.go), [`cli.shellLine`](cli/lines.go), [`cli.powershellLine`](cli/lines.go);
-   CONTRACT "Install on a device".
-4. **`join -` on the device** requires root, reads the invite from stdin, and opens and checks it.
-   [`node.requireAdmin`](node/service_linux.go), [`cli.runJoin`](cli/device.go), [`node.Join`](node/install.go),
-   [`node.inviteText`](node/install.go), [`node.readInvite`](node/install.go), [`wire.OpenInvite`](wire/payloads.go);
-   CONTRACT "Install on a device".
-5. **Enrollment, then install.** The node key is made in a directory only root can open
-   ([`node.privateDir`](node/service_windows.go) on Windows), the enrollment record is published under the invite
-   key, and only then the binary, `node.env` and the service are installed and started.
-   [`node.enrollAndConfigure`](node/install.go), [`node.publishEnrollment`](node/install.go),
-   [`node.replaceMovingAside`](node/install.go), [`node.startService`](node/service_linux.go),
-   [`node.startService`](node/service_darwin.go), [`node.startService`](node/service_windows.go),
+1. **`add raspberry`** checks its flags, picks the release binaries of the OS and reads their sha256; without one it
+   stops. [`cli.runAdd`](cli/owner.go), [`deviceOS.downloads`](cli/release.go), [`cli.readChecksums`](cli/release.go),
+   [`cli.fetchChecksum`](cli/release.go).
+2. **The invite**: the function keeps the sha256 of a one-time token and signs an invite with the owner key.
+   [`handlers.deviceAddRoute`](supabase/functions/hub/handlers.ts), [`lib.makeInvite`](supabase/functions/hub/lib.ts),
+   [`lib.signBlob`](supabase/functions/hub/lib.ts); SQL `hub_invite_add`.
+3. **The one line**, printed only when the CLI could open the invite as `join` will: it downloads the binary, checks
+   its sha256 and pipes the invite to `join -`. [`wire.OpenInvite`](wire/payloads.go), [`cli.oneLine`](cli/lines.go),
+   [`cli.shellLine`](cli/lines.go), [`cli.powershellLine`](cli/lines.go).
+4. **`join -` on the device** checks root and the invite, makes or keeps the node key, trades the token for the
+   device's login, and only then writes `node.json` and `login.json`. [`cli.runJoin`](cli/device.go),
+   [`node.Join`](node/install.go), [`node.join`](node/install.go), [`node.inviteText`](node/install.go),
+   [`node.loadOrCreateKey`](node/config.go), [`node.joinHub`](node/install.go),
+   [`handlers.joinRoute`](supabase/functions/hub/handlers.ts); SQL `hub_join`.
+5. **The service**: the binary is copied to the install path, the service written and started, and `join` waits for
+   `/health` with `hub_up`. [`node.installBinary`](node/install.go), [`node.replaceMovingAside`](node/install.go),
+   [`node.startService`](node/service_linux.go), [`node.startService`](node/service_darwin.go),
+   [`node.startService`](node/service_windows.go), [`node.privateDir`](node/service_windows.go),
    [`node.waitForHealth`](node/install.go). `check` and `uninstall`: [`node.Check`](node/check.go),
-   [`node.Uninstall`](node/install.go).
-6. **Back on the owner's computer**, `add` polls the enrollment records, pins the device, registers it with the
-   issuer, and waits for its device record; when it stopped waiting, `add` runs again with a new invite.
-   [`owner.waitForEnrollment`](cli/owner.go), [`owner.enrollment`](cli/owner.go),
-   [`owner.pinAndRegister`](cli/owner.go), [`issuerMode.registerDevice`](cli/owner_issuer.go),
-   [`handlers.devicesRoute`](supabase/functions/issuer/handlers.ts), [`owner.waitForDeviceRecord`](cli/owner.go).
-   `remove`: [`owner.remove`](cli/owner.go), [`knownDevices.unpin`](cli/board.go),
-   [`handlers.deviceRemoveRoute`](supabase/functions/issuer/handlers.ts).
-7. **The node runs**: it reads `node.env`, settles an order cut by a restart, fetches the owner record, publishes its
-   device record hourly, opens the relays and serves the direct port. [`node.Run`](node/run.go),
-   [`node.runService`](node/service_windows.go), [`node.loadConfig`](node/config.go),
-   [`Node.recoverRunning`](node/node.go), [`Board.run`](node/board.go), [`Board.publishOwn`](node/board.go),
-   [`Link.start`](node/link.go); CONTRACT "Node behaviour".
+   [`node.Uninstall`](node/install.go). `remove`: [`cli.runRemove`](cli/owner.go),
+   [`handlers.deviceRemoveRoute`](supabase/functions/hub/handlers.ts).
 
-## Give a pass locally
+## The node runs
 
-1. **`pass claude --devices raspberry --days 1`** makes the user's key pair. [`cli.runPass`](cli/owner.go),
-   [`owner.pass`](cli/owner.go).
-2. **Signing.** Every device must be pinned; the pass names each by name and node key, is signed with the owner key,
-   and its jti goes to the ledger. [`localMode.signPass`](cli/owner_local.go), [`wire.Sign`](wire/blob.go); CONTRACT
-   "Payloads" 1. In issuer mode the issuer signs it: [`issuerMode.signPass`](cli/owner_issuer.go),
-   [`handlers.requireOwner`](supabase/functions/issuer/handlers.ts).
-3. **The bundle** goes to stdout, the warning and the revoke command to stderr. [`cli.bundleText`](cli/user.go).
-
-## Add a member
-
-1. **`member add anna@example.com`** sends `POST /member-add`. [`cli.runMember`](cli/member.go).
-2. **The issuer** takes only the owner, finds or creates the Auth user, and writes the rule.
-   [`handlers.memberAddRoute`](supabase/functions/issuer/handlers.ts),
-   [`lib.subBaseFromEmail`](supabase/functions/issuer/lib.ts).
-3. **A narrower rule** revokes the member's live passes it no longer covers.
-   [`handlers.revokeMemberPasses`](supabase/functions/issuer/handlers.ts).
-4. **`member remove`** deletes the rule and the member's devices, then revokes the member's live passes.
-   [`handlers.memberRemoveRoute`](supabase/functions/issuer/handlers.ts), [`cli.memberRemove`](cli/member.go).
-
-## Get a pass from the issuer
-
-1. **`login <sign-in link>`** keeps the link, signs in through the browser (OAuth PKCE) or with a password, asks the
-   second factor when there is one, and keeps the session. [`cli.runLogin`](cli/user.go),
-   [`cli.issuerFromLink`](cli/signin_link.go), [`cli.login`](cli/login.go), [`cli.loginPassword`](cli/login.go),
-   [`issuer.secondFactor`](cli/mfa.go), [`cli.keepLogin`](cli/login.go).
-2. **The first pass.** For a logged-in user without a pass, `GET /me` gives the rule; a rule that covers the device
-   gives a `POST /pass` for this machine's key. [`cli.userFor`](cli/request.go), [`cli.firstPass`](cli/request.go),
-   [`cli.coverErr`](cli/request.go), [`issuer.me`](cli/member.go),
-   [`handlers.meRoute`](supabase/functions/issuer/handlers.ts).
-3. **`request`**, a pass by the rule for an agent name or narrower than it. [`cli.request`](cli/request.go),
-   [`cli.requestKey`](cli/request.go), [`issuer.requestPass`](cli/issuer.go).
-4. **The issuer decides**: the owner by `sub`, anyone else by the rule, re-read under the user's lock, with the cap of
-   8 live passes. [`handlers.authenticate`](supabase/functions/issuer/handlers.ts),
-   [`handlers.passRoute`](supabase/functions/issuer/handlers.ts),
-   [`handlers.outsideRule`](supabase/functions/issuer/handlers.ts),
-   [`handlers.ruleHosts`](supabase/functions/issuer/handlers.ts),
-   [`handlers.hostsFor`](supabase/functions/issuer/handlers.ts),
-   [`handlers.grant`](supabase/functions/issuer/handlers.ts).
-5. **Keeping the pass**: `issuer-names` and `issuer-passes`, then `renewal:<name>`, then `sender:<name>`.
-   [`cli.getPass`](cli/request.go), [`cli.issuedIdentity`](cli/issuer.go), [`cli.recordIssued`](cli/logout.go),
-   [`cli.newRenewal`](cli/renewal.go).
-6. **Before every order** the pass is checked with the issuer and renewed by the rule
-   ([`docs/issuer.md`](docs/issuer.md), "Renewal"). [`cli.checkedPass`](cli/renewal.go), [`cli.staleReason`](cli/renewal.go), [`cli.byRule`](cli/request.go),
-   [`renewal.due`](cli/renewal.go), [`cli.lockRenewal`](cli/renewal.go), [`cli.failed`](cli/renewal.go).
-7. **`use`** keeps a bundle under the same lock. [`cli.use`](cli/user.go).
-8. **`logout`** deletes this machine's passes, the request keys and the session; the issuer is not asked.
-   [`cli.logout`](cli/logout.go), [`cli.heldPasses`](cli/logout.go), [`cli.deleteRequestKeys`](cli/logout.go).
+1. **Start**: load the configuration, the node key, the login and the answers; answer an order a restart cut as
+   `interrupted`. [`node.Run`](node/run.go), [`node.runService`](node/service_windows.go), [`node.open`](node/node.go),
+   [`node.loadConfig`](node/config.go), [`Store.loadAnswers`](node/state.go), [`Node.recoverRunning`](node/node.go).
+2. **Login**: the stored session refreshed, else the password; the new session is written before it is used.
+   [`Node.signInUntilDone`](node/session.go), [`Node.signIn`](node/session.go), [`Client.Refresh`](hub/auth.go).
+3. **The doorbell**: one Realtime channel on the device's rows of `hub_orders`, reconnected with backoff; the join, the
+   subscription and every event about a new order ring the worker. [`Node.serve`](node/loop.go),
+   [`Node.listen`](node/loop.go), [`Node.listenOnce`](node/loop.go), [`Node.ringWorker`](node/loop.go),
+   [`Client.Listen`](hub/realtime.go), [`Channel.Next`](hub/realtime.go), [`Channel.SetToken`](hub/realtime.go).
+4. **`/health`** and the failures that go on, logged once a minute. [`Node.serveHealth`](node/run.go),
+   [`Node.healthHandler`](node/run.go), [`outageLog.failed`](node/outage.go).
 
 ## Run a command
 
-`exec` and `info` take this path; CONTRACT "Senders", "Channel" and "Node checks" specify it.
+1. **`exec raspberry -- uname -a`** joins the words after `--` and asks for the order while its own Realtime channel
+   opens. [`cli.runExec`](cli/user.go), [`cli.runInfo`](cli/user.go), [`env.order`](cli/order.go),
+   [`orderWait.listen`](cli/order.go).
+2. **The function signs**: the rule and the device, then the order, then one transaction that reads both again and
+   inserts the row with its audit. [`handlers.orderRoute`](supabase/functions/hub/handlers.ts),
+   [`handlers.covers`](supabase/functions/hub/handlers.ts), [`lib.makeOrder`](supabase/functions/hub/lib.ts),
+   [`lib.signBlob`](supabase/functions/hub/lib.ts); SQL `hub_order_add`.
+3. **The device takes** its new orders with the hub's time, sorted by `issued_at`, one at a time.
+   [`Node.work`](node/loop.go), [`Node.take`](node/loop.go), [`hubClock.observe`](node/clock.go); SQL `node_take`.
+4. **The checks**, in the contract's order; the first failure refuses. [`Node.process`](node/node.go),
+   [`wire.PeekOrder`](wire/peek_order.go), [`wire.OpenOrder`](wire/payloads.go), [`Node.check`](node/node.go),
+   [`hubClock.now`](node/clock.go).
+5. **Run**: `running.json` first, then the kind; `exec` in its own process group (a job object on Windows), killed at
+   the timeout, its output's tail kept. [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go),
+   [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go), [`node.runShell`](node/exec_windows.go),
+   [`node.systemInfoText`](node/info.go).
+6. **Answer**: signed, written to `answers.jsonl` and the journal, then sent until the hub takes or refuses it.
+   [`Node.finish`](node/node.go), [`wire.Sign`](wire/blob.go), [`Node.record`](node/node.go),
+   [`Node.deliver`](node/loop.go), [`Client.RPC`](hub/client.go); SQL `node_answer`.
+7. **The CLI waits**: it reads the row after the subscription and on every event, rings at 5 s and every 30 s, refreshes
+   its session, reconnects once, and gives up at the expiry. [`orderWait.wait`](cli/order.go),
+   [`orderWait.next`](cli/order.go), [`orderWait.ring`](cli/order.go), [`orderWait.refresh`](cli/order.go),
+   [`orderWait.reconnect`](cli/order.go), [`orderWait.read`](cli/order.go), [`Client.Select`](hub/client.go); SQL
+   `order_ring`.
+8. **The CLI checks the answer** against the node key `/order` named, the order id and the device.
+   [`orderWait.answer`](cli/order.go), [`wire.OpenAnswer`](wire/payloads.go), [`wire.Open`](wire/blob.go).
 
-1. **`exec raspberry -- uname -a`** joins the words after `--` and waits for `--timeout-s` plus 30 s.
-   [`cli.runExec`](cli/user.go), [`cli.runInfo`](cli/user.go), [`cli.ask`](cli/user.go).
-2. **Load the pass**: the bundle or the store item; its `sub` and `sender_key` must match the user.
-   [`cli.loadIdentity`](cli/user.go), [`cli.identityFrom`](cli/user.go).
-3. **Find the device**: its node key from the pass, its newest verified device record from every gateway, never
-   older than one seen before. [`board.newest`](cli/board.go), [`board.raiseFloor`](cli/board.go),
-   [`Client.GetNewest`](pkarr/client.go), [`records.ParseDevice`](records/records.go).
-4. **The order**, signed with the user's key and sent with the pass. [`cli.orderMessage`](cli/user.go).
-5. **Through the relays**: sealed to the device's X25519 key and published; every 10 s without an answer, a fresh
-   copy. [`channel.Open`](channel/channel.go), [`Channel.Deliver`](channel/channel.go),
-   [`Channel.publish`](channel/channel.go), [`Channel.reconnectLost`](channel/channel.go),
-   [`nostr.OrderEvent`](nostr/channel.go), [`envelope.Seal`](envelope/envelope.go).
-6. **The device receives**: each relay's read loop checks its own events, drops copies, and runs checks 0, 1 and 4
-   (an order id, kind and reply key; a pass the owner key signed; an order the pass's sender key signed) before an
-   order takes a place in the queue; an order under a pass that does not name this device, is revoked, or is expired,
-   or one issued outside the order window, takes at most half of it, the time judged once the clock's sources agree. [`relayPool.relayLoop`](node/relays.go),
-   [`relayPool.connect`](node/relays.go), [`inbound.deliver`](node/inbound.go), [`inbound.openOrder`](node/inbound.go),
-   [`node.openToken`](node/node.go), [`node.openOrderOfPass`](node/node.go), [`inbound.refusedLater`](node/inbound.go),
-   [`Node.self`](node/node.go), [`dropLog.drop`](node/inbound.go).
-7. **One order at a time**, once the clock's sources agree; the direct port, with its timeouts, hands its orders to the
-   same function. [`Link.workLoop`](node/link.go), [`Clock.WaitSettled`](clock/clock.go), [`Node.Handle`](node/node.go),
-   [`node.directServer`](node/run.go), [`node.directHandler`](node/direct.go).
-8. **The checks**, in order; the first failure refuses. A refusal of an order issued more than 1230 s ago is not
-   stored: no later copy can pass check 8. [`wire.PeekOrder`](wire/order_id.go), [`Node.check`](node/node.go),
-   [`Revocations.Has`](node/revocations.go), [`Node.namedIn`](node/node.go), [`Node.answerNotStored`](node/node.go);
-   CONTRACT "Node checks".
-9. **Run**: `running.json` first, so a restart answers "interrupted" and never runs it again; then the shell, killed
-   at the timeout. [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go),
-   [`node.runShell`](node/exec_unix.go), [`node.runShell`](node/exec_windows.go), [`node.systemInfoText`](node/info.go).
-10. **Commit before sending**: the signed answer to `answers.jsonl`, then the journal. [`Node.commit`](node/node.go).
-    Every 10 minutes, once the clock's sources agree, the node drops the answers no copy of their order needs any more
-    and rewrites the file; it holds the newest journal entries for `GET /journal`. [`Node.pruneLoop`](node/node.go),
-    [`Node.pruneAnswers`](node/node.go), [`Store.rewriteAnswers`](node/state.go), [`node.appendJournal`](node/node.go).
-11. **The answer goes out** in sealed chunks to every relay; one relay that took every chunk is enough. A refusal
-    that is not stored goes out only within a budget of 3, one more every 5 s, kept apart for stale orders and for
-    checks 2 and 3. [`refusalBudget.take`](node/link.go),
-    [`Link.repeatRefused`](node/link.go), [`Link.answerEvents`](node/link.go), [`nostr.AnswerEvents`](nostr/channel.go),
-    [`outbound.add`](node/outbound.go), [`outbound.flushLoop`](node/outbound.go),
-    [`relayPool.publishEverywhere`](node/relays.go), [`relayPool.pauseIfAsked`](node/relays.go).
-12. **The CLI checks the answer** (signatures, recipient, order id) and prints it.
-    [`Channel.take`](channel/channel.go), [`nostr.OpenContent`](nostr/channel.go), [`cli.checkedAnswer`](cli/user.go).
+## Members
 
-## Revoke
+`member add`, `remove` and `list`: [`cli.runMember`](cli/owner.go), [`cli.memberAdd`](cli/owner.go),
+[`handlers.memberAddRoute`](supabase/functions/hub/handlers.ts),
+[`handlers.memberRemoveRoute`](supabase/functions/hub/handlers.ts),
+[`handlers.membersRoute`](supabase/functions/hub/handlers.ts); SQL `hub_member_add`. The function's database calls:
+[`deps.postgrestDb`](supabase/functions/hub/deps.ts); its Auth admin calls:
+[`deps.supabaseAuth`](supabase/functions/hub/deps.ts).
 
-1. **Local mode**: the jti must be in the ledger; the board must hold no newer owner record; the next record is
-   stored, published through every gateway and read back. [`owner.revoke`](cli/owner.go),
-   [`localMode.revoke`](cli/owner_local.go), [`localMode.checkNoNewerOwnerRecord`](cli/owner_local.go),
-   [`records.ParseOwner`](records/records.go); CONTRACT "Board" 5.2.
-2. **Issuer mode**: `POST /revoke`, the same checks on the issuer's side. [`issuerMode.revoke`](cli/owner_issuer.go),
-   [`handlers.revokeRoute`](supabase/functions/issuer/handlers.ts),
-   [`handlers.checkBoard`](supabase/functions/issuer/handlers.ts),
-   [`handlers.publishState`](supabase/functions/issuer/handlers.ts).
-3. **The device learns** within 5 minutes and re-publishes the record hourly. [`Board.fetchOwner`](node/board.go),
-   [`Revocations.Offer`](node/revocations.go), [`Board.reannounceOwner`](node/board.go).
+## Update a device
 
-## Packages
-
-1. `cmd/device-access`: `main`, which only calls `cli.Main`.
-2. `cli`: every command, the store, the issuer client. Imports `channel`, `node`, `keys`, `pkarr`, `records`, `wire`,
-   `internal/atomicfile`, `internal/filelock`.
-3. `node`: the device. Imports `clock`, `keys`, `nostr`, `pkarr`, `records`, `wire`, `internal/atomicfile`,
-   `internal/filelock`, and on Windows `golang.org/x/sys/windows/svc`.
-4. `channel`: the sender's side of the channel. Imports `keys`, `nostr`, `records`, `wire`.
-5. `nostr`: events, relay connections, the channel's events for both sides. Imports `envelope`, `wire`.
-6. `records`: the three board records. Imports `keys`, `pkarr`, `wire`.
-7. `pkarr`: signed packets, their DNS content and the gateway client. Imports `wire`.
-8. `wire`, `envelope`, `keys`, `clock`, `internal/atomicfile`, `internal/filelock`: import no package of this module.
-9. Tests: `contract` (the contract suite), `internal/fakes` (gateways and relays in-process),
-    `internal/issuervectors` (the Go side of the issuer's test vectors), `internal/archdoc` (this file's references).
-10. `supabase/functions/issuer`: the issuer, TypeScript on Deno; `lib.ts` rebuilds the Go formats.
-
-The protocol packages never import `cli`, `node` or `channel`, and only `cli` imports `node`
-(`go list -f '{{.Imports}}' ./...`); no test enforces it.
+1. **`update raspberry`** reads the device's OS and arch with `info`, then one `exec` downloads the binary, checks its
+   sha256 and starts `upgrade --detach`; further `exec`s read the status. [`cli.runUpdate`](cli/update.go),
+   [`updater.update`](cli/update.go), [`updater.rollback`](cli/update.go), [`cli.startScript`](cli/update.go),
+   [`updater.waitForOutcome`](cli/update.go).
+2. **`upgrade`** on the device runs outside the node's service, snapshots the install, installs the new binary, and
+   restores the snapshot when the new node is not healthy. [`node.Upgrade`](node/upgrade.go),
+   [`node.Rollback`](node/upgrade.go), [`node.startDetached`](node/upgrade.go), [`upgradeRun.upgrade`](node/upgrade.go),
+   [`upgradeRun.waitHealthy`](node/upgrade.go), [`installedNode.missing`](node/upgrade.go),
+   [`node.takeSnapshot`](node/snapshot.go), [`node.restoreSnapshot`](node/snapshot.go).
 
 ## Rules the code follows
 
 1. **Errors name what failed and stop**, with what to run next; nothing is skipped silently.
-2. **Configuration is explicit**: every setting is a variable, a flag or the sign-in link file
-   ([`docs/reference.md`](docs/reference.md), "Configuration, all explicit").
-3. **Nothing in the middle is trusted**: every record, event, pass, order and answer is checked by signature before
-   it is used ([`wire.Open`](wire/blob.go)).
-4. **One implementation of each protocol piece**: `wire`, `records`, `nostr/channel.go`, `envelope`; the issuer's
-   TypeScript is checked against the Go formats by `internal/issuervectors`.
+2. **Configuration is explicit**: the hub link, a flag, or a variable ([`docs/reference.md`](docs/reference.md),
+   "Environment").
+3. **A Realtime event is only a doorbell**: the reader acts on the row it then reads, never on the event.
+4. **Signatures are checked before use**: the device opens every order with the owner key, the CLI every answer with
+   the node key ([`wire.Open`](wire/blob.go)).
+5. **A change to the wire or the state on disk starts in `CONTRACT.md`.**

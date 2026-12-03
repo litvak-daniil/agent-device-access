@@ -1,242 +1,272 @@
 # Reference
 
-The tested quick start, adding and updating a device, where everything lives, the configuration and the known
-limits. The code: [ARCHITECTURE.md](https://github.com/litvak-daniil/agent-device-access/blob/main/ARCHITECTURE.md);
-the wire: [CONTRACT.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md).
+Every command and flag as `device-access` accepts them, the exit codes, the environment and the files on disk.
+`device-access` with no arguments prints the same list in short. How an order travels:
+[how-it-works.md](how-it-works.md); the hub: [hub.md](hub.md); the bytes:
+[CONTRACT.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CONTRACT.md).
 
-## Quick start: one device, two users
+Flags go after the command's object and before `--`: `exec raspberry --timeout-s 300 -- make test`, not
+`exec --timeout-s 300 raspberry -- make test`. A device or member name is 1–64 of `A-Z a-z 0-9 _ -`. The kinds of
+command are `echo`, `sleep`, `info` and `exec`.
 
-The owner's computer, here a Mac, adds `raspberry`, a Linux device with systemd, `curl` and `sudo`, and gives two
-users a pass each. `tests/flow/test_quick_start.py` runs these lines on a fresh VM.
+## Everyone
 
-1. Put the binary at `bin/device-access`: the
-   [README's download step](https://github.com/litvak-daniil/agent-device-access/blob/main/README.md#use-it), or a
-   build in a clone of this repository with Go 1.27:
+### `login [<hub link>] [--provider google|github]`
 
-       go build -o bin/device-access ./cmd/device-access
+Logs in to the hub and keeps the session in the store ([Files](#the-clis-store)). The hub link
+`https://<ref>.supabase.co#<publishable key>` comes from the owner (`device-access link` prints it); `login` keeps it,
+so later commands need no link. Without a link, `login` uses `DEVICE_ACCESS_HUB`, else the link it kept.
 
-   On Windows, in PowerShell, this line downloads `device-access.exe` and keeps it only when its sha256 matches; run
-   `.\device-access.exe` wherever the docs say `device-access`:
+1. The browser opens the provider's login (Google by default; GitHub only when the owner turned it on in the hub). The
+   CLI waits 5 minutes for the redirect to `http://127.0.0.1:53682/callback`, a port fixed in the hub's redirect URLs.
+2. The CLI also prints the URL. On Linux it opens a browser only with `DISPLAY` or `WAYLAND_DISPLAY` set. Over ssh,
+   forward the port first (`ssh -L 53682:127.0.0.1:53682 <machine>`) and open the URL on your own machine.
+3. With a verified TOTP factor, `login` then asks for the code and keeps a session that used it (`aal2`).
 
-       $f="device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u="https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
+### `login --password [--email E] [<hub link>]`
 
-2. Add the device. `add` makes the owner key in the Mac's login Keychain when there is none, prints one line for the
-   device and waits until it has joined:
+The same with an email and a password. It reads, one line each from stdin: the email (unless `--email`), the password,
+and the TOTP code when you have a factor. A terminal shows the password as you type it: pipe it in from a password
+manager. `--email` goes only with `--password`, and `--provider` never does.
 
-       bin/device-access add raspberry
+### `mfa enroll`
 
-   On raspberry, as a user with `sudo`, paste the line `add` printed: it picks the release binary for the device's
-   arch, checks its sha256 and installs the node as a systemd service.
+Adds a TOTP factor. It prints two lines on stdout, the factor's `otpauth://` URI and its secret (a secret like a
+password), and asks for the code your authenticator app shows. From then on `login` asks for a code. For the owner the
+hub then takes every call only from a session that used the factor ([hub.md](hub.md#the-owners-second-factor)).
 
-   `add` ends with `raspberry is ready`. On the device, `check` prints one `PASS` line per part:
+### `logout`
 
-       sudo device-access check
+Ends the session on the hub and deletes it from the store. The hub link stays.
 
-3. Give a pass per user or agent. Each prints a bundle, a secret like an API key, and the command that revokes it:
+### `status`
 
-       bin/device-access pass claude --devices raspberry --days 1
-       bin/device-access pass codex --devices raspberry --days 1
+Prints the hub, who you are (the owner and the session's `aal`, a member's name and kinds, or "not a member of this
+hub"), and one line per device you may use:
 
-4. Run a command with the bundle in the environment, or kept in the Keychain with `use -` (paste it, then Ctrl-D):
+    raspberry  last seen 2026-12-03 12:00:05 UTC (3 min ago)  node v0.13.0  kinds info,exec  node key <b64>
 
-       DEVICE_ACCESS_BUNDLE=<bundle> bin/device-access exec raspberry -- uname -a
-       bin/device-access use - && bin/device-access exec raspberry -- uname -a
+`last seen` is the device's last take of orders, which happens when an order arrives or its connection to the hub
+opens again, not on a timer: a healthy device with nothing to do can show an old time. `info <device>` tells for sure.
 
-## Adding a device, in detail
+### `devices`
 
-1. `add` signs with the owner key already in this computer's store and makes one only when there is none, so every
-   device added here joins the same owner. A separate owner needs a store and config dir of its own:
-   `DEVICE_ACCESS_KEYCHAIN_SERVICE=<name> XDG_CONFIG_HOME=<dir>`. A member whose rule may add devices runs the same
-   `add`, for a new name, signed by the issuer ([issuer.md](issuer.md)).
-2. Linux is the default and needs `curl`, `sha256sum` and `sudo`. `--os macos` prints the line for Terminal (a
-   launchd daemon); `--os windows` the line for PowerShell 5.1 or 7 run as Administrator (a Windows service).
-3. The one line carries the sha256 of each binary of the OS, read from the `.sha256` file beside it in the release;
-   when `add` cannot read one, it prints no line and says why. `--arch <arch>` or `--download-url <URL>` names one
-   binary, and `--sha256 <hex>` its sha256, say of your own build.
-4. The invite reaches `join -` on stdin, never in its arguments.
-5. When `add` stopped waiting before the device joined, run `add` again and the new line on the device: a device
-   that ran the old line joins again and keeps its node key. Every `add` makes a new invite, which expires 5 minutes
-   after that `add` stops waiting (`--wait`, 10 minutes by default, at most 24 hours); no `add` reads it again.
-6. An agent on the owner's computer runs `add` in the background, since it waits for the join, and hands the
-   line to a person at the device, or runs it with `ssh -t raspberry "$line"` (`-t` lets sudo ask for the password;
-   the line then stands in the device shell's arguments while it runs).
-7. `sudo device-access check` says whether the service, the node key, the direct port, the board record and the relays
-   work. On Windows, as Administrator: `& "$env:ProgramFiles\device-access\device-access.exe" check`.
+Only the device lines of `status`: the owner sees every device, a member the devices of the rule.
 
-## What runs where
+### `info <device> [--agent NAME]`
 
-1. Device: `device-access run`, a service of the OS running as root (SYSTEM on Windows), started at boot and again
-   after any exit. It calls out on TCP 443 and DNS only; its direct port listens on `127.0.0.1:7701` only.
-   `uninstall` removes the service and the binary, `--purge` also the state with the node key. Nothing rotates the
-   logs on macOS and Windows; they grow by a few lines an hour and an order.
-2. Linux (systemd; arm64, amd64, armv7, armv6): the unit `device-access-node.service`, `/usr/local/bin/device-access`,
-   `/etc/device-access/node.env` (0600), the state in `/var/lib/device-access`. `systemctl status device-access-node`,
-   `journalctl -u device-access-node`, `sudo device-access uninstall`.
-3. macOS (arm64, amd64): the launchd daemon `device-access-node` (`/Library/LaunchDaemons/device-access-node.plist`),
-   `/usr/local/bin/device-access`, `/etc/device-access/node.env`, the state in `/var/db/device-access`, the log in
-   `/var/log/device-access.log`. `sudo launchctl print system/device-access-node`, `sudo device-access uninstall`. A
-   root daemon has no Full Disk Access unless System Settings gives it.
-4. Windows (amd64, arm64): the service `device-access-node` (LocalSystem, automatic start),
-   `%ProgramFiles%\device-access\device-access.exe`; node.env, the log `node.log` and the state in
-   `%ProgramData%\device-access`, open to SYSTEM and the Administrators only. `Get-Service device-access-node`; as
-   Administrator, `& "$env:ProgramFiles\device-access\device-access.exe" uninstall`.
-5. The owner's computer: the owner key, the ledger of passes and the revocations in the store (on
-   macOS the login Keychain, service `device-access`; elsewhere files in the config dir's `secrets/`), the enrolled
-   devices in the config dir's `known_devices`. With an issuer, the issuer holds the owner key.
-6. A user: the bundle in `DEVICE_ACCESS_BUNDLE`, or kept by `use` in the same store. A member: also the session and
-   the passes from the issuer, and the sign-in link in the config dir's `sign-in-link`. The config dir is
-   `$XDG_CONFIG_HOME/device-access`: `~/.config/device-access`, on Windows `%AppData%\device-access`.
+Prints the device's facts as one line of JSON: `hostname`, `os`, `arch`, `kernel`, `uptime_s`, `load1`,
+`mem_total_mb`, `mem_available_mb`, `root_free_mb`, `node_version`; a fact the device cannot read is `null`.
+A refusal exits 1.
 
-## Commands
+### `exec <device> [--timeout-s 60] [--agent NAME] -- <command>`
 
-`device-access` with no arguments lists every command with its flags. Exit codes: 0 done, 1 an error or not done yet,
-2 a usage error. `exec` exits with the device's exit code, or 255 when device-access failed or the device refused or
-cut the order (the reason is on stderr). `upgrade` exits 0 done, 1 rolled back, 2 the rollback failed too.
+Runs the command on the device and prints its output.
 
-A device is online while its board record is younger than 70 minutes (a node writes it at start and every hour);
-`status` and `devices` say so, and `info` and `exec` warn on stderr before they send an order to an offline one.
+1. The words after `--` are joined with spaces, as `ssh` does. The device runs `/bin/sh -c '<command>'` in `/` (on
+   Windows `cmd.exe /S /C "<command>"` in the system drive's root), with no stdin. **The node runs as root (SYSTEM on
+   Windows): `exec` is root on the device.**
+2. `--timeout-s` is 1 to 600 (default 60). At the timeout the device kills the command and everything it started;
+   the answer is `interrupted`, reason `timed out`, with the output so far.
+3. stdout and stderr come back combined, on stdout. Output over 65536 bytes keeps its last 65536 under a first line
+   `[device-access: output cut to its last 65536 of <N> bytes]`.
+4. The exit code is the command's. A refusal or an interruption exits 255 with
+   `device-access: <device> refused the order: <reason>` (or `interrupted`) on stderr.
+5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's
+   journal records. It uses your rule; an agent name gets no rule of its own.
 
-## Updating and rolling back
+While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
+`<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
+then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
+time` (exit 1): nothing ran. A taken order with no answer by its expiry plus the timeout plus 30 s ends with
+`taken, no answer: ...` (exit 1): the command may have run.
 
-`update` and `update --rollback` need a pass that grants `exec` and work through `info` and `exec` alone, which every
-node answers.
+### `version`
 
-1. `update raspberry` takes the release file for the device's OS and arch of `--version` (default: this binary's
-   release) and its sha256 from `<file>.sha256`, or `--download-url` with `--sha256`. One `exec` downloads it to a temp
-   file, checks the sha256 and runs its `upgrade --binary <file> --detach`. `update` then reads the device's upgrade
-   status every 10 s: `ok` exits 0; `rolled-back`, `rollback-failed` or the end of `--wait` exits 1 after the last 40
-   lines of the upgrade log.
-2. `upgrade` first checks root, that the new binary runs, an installed node, room for a snapshot and that no other
-   upgrade runs. A copy of it then runs outside the node's service (on Linux the transient unit
-   `device-access-upgrade`): it waits until the node has answered the order that started it, stops the service,
-   snapshots every path of the install into `<state dir>.prev`, installs the new binary and service definition, keeps
-   node.env and the state (no new join), and starts the service.
-3. Healthy within 2 minutes (the service runs, the direct port answers, a relay holds the subscription, the board
-   serves a record of the new version): `ok`. Not: the snapshot is put back but for the state directory, which stays
-   the running node's, and the old version must be healthy the same way: `rolled-back`, else `rollback-failed`.
-4. `update raspberry --rollback` runs the installed binary's `upgrade --rollback --detach`: it swaps the running
-   install with `.prev`, keeps the running node's state, and checks it the same way. A second `update --rollback`
-   returns to the newer install. `--rollback` takes no `--version`, `--download-url` or `--sha256`.
-5. The status is `<state dir>.upgrade/status.json` (`running`, `ok`, `rolled-back`, `rollback-failed`), the log
-   `upgrade.log` beside it: `/var/lib/device-access.upgrade/`, `/var/db/device-access.upgrade/` or
-   `%ProgramData%\device-access.upgrade\`. `uninstall` keeps them and the snapshot, which holds a copy of the node key;
-   `--purge` removes them.
-6. A restore loses what the failed node wrote to the state: an order it answered runs again if it is sent again within
-   its 10 minutes.
+Prints the binary's version (`dev` for a build without the release's `-X` flag).
 
-## Examples
+## The owner
 
-**An agent.** One narrow, short pass per agent (claude, codex, claude-cloud), so that each can be revoked alone. The
-bundle is a secret like an API key: never put it in a chat, a log or a commit. It goes into a cloud agent's secret
-`DEVICE_ACCESS_BUNDLE`, or is exported before starting a local agent (`export DEVICE_ACCESS_BUNDLE=<bundle>`). Then
-one sentence is enough: "Install agent-device-access and use the bundle in DEVICE_ACCESS_BUNDLE to run `uname -a` on
-raspberry." The agent follows
-[SKILL.md](https://github.com/litvak-daniil/agent-device-access/blob/main/.claude/skills/agent-to-device/SKILL.md).
+`add`, `remove`, `member` and `link` call routes of the hub that answer the owner only. `update` needs `info` and
+`exec` on the device, as any order does.
 
-```console
-$ bin/device-access pass claude-cloud --devices raspberry --kinds info --days 1
-$ device-access info raspberry
-{"hostname":"<the machine's own hostname>","os":"linux","arch":"aarch64","kernel":"...","uptime_s":13,...,"node_version":"v0.12.0"}
-$ device-access exec raspberry -- df -h /
-device-access: your pass for raspberry allows info only; ask the owner for a pass with exec
-```
+### `add <device> [--kinds info,exec] [--os linux|macos|windows] [--arch A | --download-url URL] [--sha256 HEX]`
 
-**A member** ([issuer.md](issuer.md)). The owner adds the person once and gives them the sign-in link:
+Asks the hub for an invite and prints one line to paste on the device. It does not wait: after the paste,
+`device-access devices` lists the device.
 
-```console
-$ device-access member add anna@example.com
-anna  anna@example.com  devices *  kinds info,exec  up to 1 day  adds devices
-added anna@example.com as anna, a new user of the project, confirmed, without a password: they sign in with Google under that email; give them the sign-in link (device-access link)
-$ device-access link
-https://<ref>.supabase.co#<publishable key>
-```
+1. The line downloads the binary, checks its sha256, pipes the invite into `device-access join -` with `sudo` and
+   deletes the download. Linux (the default) needs `curl` and `sha256sum`; `--os macos` prints the line for Terminal;
+   `--os windows` the line for PowerShell 5.1 or 7 run as Administrator, without `sudo`.
+2. The invite works once, for 1 hour. The line holds it and stays in the shell's history; after one use or an hour it is
+   worth nothing.
+3. `--kinds` (default `info,exec`) are the kinds the device will ever run. They live in the device's `node.json`; to
+   change them, `remove` the device and `add` it again.
+4. Without `--arch` or `--download-url` the line holds every binary of the OS from this CLI's release and picks one by
+   `uname -m` (`%PROCESSOR_ARCHITECTURE%` on Windows). `--arch` names one: `amd64`, `arm64`, `armv7` or `armv6` for
+   Linux, `arm64` or `amd64` for macOS and Windows. `--download-url` names your own binary over `http(s)`.
+5. The sha256 comes from `<file>.sha256` beside each download, read over https, or from `--sha256` (64 lowercase
+   hex, with `--arch` or `--download-url`). Without a sha256 `add` prints no line.
+6. A name that is taken answers `a device named <device> exists: remove it first`.
 
-Anna, on her machine:
+### `remove <device>`
 
-```console
-$ device-access login 'https://<ref>.supabase.co#<publishable key>'
-log in with Google in the browser within 5 min; if it does not open, open https://<ref>.supabase.co/auth/v1/authorize?...
-logged in as anna@example.com
-$ device-access exec raspberry -- uname -m
-device-access: got a pass of anna by your rule: devices raspberry, kinds info,exec, valid until 2026-12-03 13:10 UTC
-aarch64
-```
+Deletes the device's login and its orders on the hub. The node keeps running and logs
+`the hub refused this device's login (removed?)` every 10 minutes until `sudo device-access uninstall` runs on it. The
+line of a new `add` joins it again with the node key it has.
 
-**Taking access away**, in the local mode:
+### `member add <email> --devices a,b|'*' [--kinds info,exec] [--name NAME] [--password-stdin]`
 
-```console
-$ bin/device-access revoke <pass id>
-revoked <pass id>: devices refuse it within 5 min; one offline for over 2 hours may miss it: run revoke again when it is back
-$ device-access exec raspberry -- true
-device-access: raspberry refused the order: token revoked
-```
+Writes the member's rule: the devices (`'*'` is every device, present and future) and the kinds (default `info,exec`).
+Run again for the same email, it replaces the whole rule; a flag left out takes its default.
 
-## Configuration, all explicit
+1. `--name` is what devices see as the order's sender; default: the part of the email before `@`, any other character
+   than `A-Z a-z 0-9 _ -` made a `-`.
+2. An email with no login on the hub gets one. Without `--password-stdin` the hub makes a random password and the CLI
+   prints it once, as two lines an agent takes as its environment:
 
-1. `DEVICE_ACCESS_BUNDLE`: a user's bundle; when set, it is the user.
-2. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain, service `DEVICE_ACCESS_KEYCHAIN_SERVICE`, default
-   `device-access`) or `file` (0600 files in `$XDG_CONFIG_HOME/device-access/secrets/`); unset: the Keychain on macOS,
-   files elsewhere.
-3. `XDG_CONFIG_HOME` (default `~/.config`, on Windows `%AppData%`): `device-access/` holds `known_devices`,
-   `board-timestamps.json` (the newest timestamp verified per key: an older board record is refused), `renewal.lock`
-   and `sign-in-link`.
-4. `DEVICE_ACCESS_GATEWAYS`, `DEVICE_ACCESS_RELAYS`: comma-separated URLs; defaults `https://pkarr.pubky.app`,
-   `https://relay.pkarr.org` and `wss://relay.primal.net`, `wss://nos.lol`, `wss://relay.damus.io` (`wire/public.go`).
-   An invite carries the owner's lists to the device; the device record tells users its relays.
-5. On the device: `node.env`, written by `join` (CONTRACT.md, "Install on a device"; its path in "What runs where").
-6. The issuer: `DEVICE_ACCESS_ISSUER`, the sign-in link `<project URL>#<publishable key>` that `link` prints and
-   `login` takes, else the sign-in link `login` kept, else the local mode. A project URL without `#<publishable key>`
-   is an error. With an issuer, every owner signing goes through it.
-   `DEVICE_ACCESS_ISSUER_TOKEN`: an access token to use instead of the session `login` keeps (tests, CI).
+       DEVICE_ACCESS_EMAIL=anna@example.invalid
+       DEVICE_ACCESS_PASSWORD=<password>
+
+   `--password-stdin` reads the password (8 to 72 bytes) from one line of stdin instead and prints none. An email that
+   has a login keeps its password.
+3. A person may instead log in with Google under that email, when the hub has Google on.
+
+### `member remove <email>`
+
+Deletes the member's rule, login and orders. An order already taken still runs on the device.
+
+### `member list`
+
+One line per member: name, email, devices, kinds, the day added.
+
+### `link`
+
+Prints the hub link to give the members. It holds the project's URL and its publishable key, both public.
+
+### `update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m]`
+
+Updates the node on a device through `info` and `exec` orders, so your rule needs both kinds on it.
+
+1. `--version` (default: this CLI's release) takes the release binary for the device's OS and arch and its sha256;
+   `--download-url` with `--sha256` takes yours.
+2. One `exec` downloads the binary to a temp file, checks the sha256 and starts its `upgrade --binary <file> --detach`.
+   Every 10 s `update` reads the upgrade's status on the device: `ok` exits 0; `rolled-back`, `rollback-failed` or the
+   end of `--wait` exits 1 after the last 40 lines of the upgrade log.
+3. `--rollback` returns to the install before the last upgrade; a second `--rollback` returns to the newer one. It
+   takes no `--version`, `--download-url` or `--sha256`.
+
+## On the device
+
+`check`, `uninstall`, `upgrade` and `join` with its service need root (`sudo`), or Administrator on Windows. None of
+them reads the CLI's store or hub link.
+
+### `join - [--dir D] [--no-service] [--health-addr A]`
+
+What the line of `add` runs. It reads the invite from stdin, never from its arguments.
+
+1. Checks the invite: the owner key's signature, the name, the hub URL, the kinds, and the expiry against the device's
+   clock with 300 s of slack.
+2. Makes the node key in `<dir>` (or keeps the one there), calls the hub's `POST /join`, and writes `node.json` and
+   `login.json`. When `POST /join` fails nothing is installed.
+3. Copies itself to the install path, installs and starts the service, and waits up to 20 s until the node's
+   `/health` says its channel to the hub is up.
+4. `--dir`: the state directory ([Files](#the-device)). `--health-addr` (default `127.0.0.1:7701`): where the node
+   answers `GET /health`. `--no-service` installs no service: start the node with `device-access run --dir <dir>`.
+   Linux needs systemd unless `--no-service`.
+
+### `run [--dir D]`
+
+The node itself, what the service starts. It logs to stderr: one line per order, `order "<id>" "<kind>" from
+<sender>: <decision> <reason>`, never the command or its output.
+
+### `check [--dir D]`
+
+One `PASS` or `FAIL` line each for the service, the node key, `/health` and `hub_up` (the node's channel to the hub);
+exit 1 when one failed, naming the command that shows the log.
+
+### `uninstall [--purge]`
+
+Removes the service, the binary, `node.json` and `login.json`. The state directory with the node key, the answers and
+the journal stays; `--purge` removes it too, with the upgrade's snapshot.
+
+### `upgrade --binary PATH [--wait 2m] [--detach]`; `upgrade --rollback [--wait 2m] [--detach]`
+
+What `update` starts on the device. It checks the new binary, the install and the free space, then, outside the
+node's service, stops the node, snapshots the install into `<state dir>.prev`, installs the new binary and starts it.
+Healthy within `--wait` (the service runs, `/health` answers with this node's name and key, `hub_up`): `ok`. Not: the
+snapshot comes back, keeping the state directory. Exit 0: the new install runs; 1: it rolled back, or failed before
+any change; 2: the old install did not come back either.
+
+## Exit codes
+
+1. 0: done.
+2. 1: an error; one line on stderr starting `device-access:` says what failed and what to do.
+3. 2: a usage error; the list of commands goes to stderr. `upgrade` also exits 2 when its rollback failed.
+4. `exec`: the command's exit code, or 255 when the device refused or interrupted the order.
+
+## Environment
+
+1. `DEVICE_ACCESS_HUB`: the hub link. It wins over the link `login` kept; `login` with another link refuses.
+2. `DEVICE_ACCESS_EMAIL`, `DEVICE_ACCESS_PASSWORD`: an agent's login, both or neither. When the store holds no usable
+   session for that email, the CLI logs in with them and keeps the session in the store.
+3. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain) or `file`. Unset: the Keychain on macOS, files
+   elsewhere.
+4. `DEVICE_ACCESS_KEYCHAIN_SERVICE`: the Keychain service, default `device-access`.
+5. `XDG_CONFIG_HOME`: where the file store lives (below).
+
+## Files
+
+### The CLI's store
+
+Two items: `hub-link` (the link `login` kept) and `session` (the session and the hub it belongs to; it is sent to no
+other hub). In the Keychain they are accounts of the service `device-access`; in the file store, 0600 files in
+`<config dir>/secrets/`. The config dir is `$XDG_CONFIG_HOME/device-access`, else `~/.config/device-access`
+(`%AppData%\device-access` on Windows).
+
+### The device
+
+1. Linux (systemd): the binary `/usr/local/bin/device-access`, the unit `device-access-node.service`, the state in
+   `/var/lib/device-access`, the log in `journalctl -u device-access-node`.
+2. macOS: `/usr/local/bin/device-access`, the launchd daemon `/Library/LaunchDaemons/device-access-node.plist`, the
+   state in `/var/db/device-access`, the log `/var/log/device-access.log`. A root daemon has no Full Disk Access unless
+   System Settings gives it.
+3. Windows: `%ProgramFiles%\device-access\device-access.exe`, the service `device-access-node` (LocalSystem), the state
+   and the log `node.log` in `%ProgramData%\device-access`, open to SYSTEM and the Administrators only.
+
+The state directory (0700) holds:
+
+1. `node-key.txt` (0600): the node key's seed. Made once, never replaced; it signs every answer.
+2. `node.json`: the name, the owner key, the hub, the kinds and the health address, written by `join`.
+3. `login.json` (0600): the device's email, password and session on the hub.
+4. `answers.jsonl`: each answer, with the command's output, until an hour after its order expired.
+5. `journal.jsonl`: one line per order (time, id, sender, kind, decision, reason; no command), never pruned. To see who
+   ran what on Linux: `device-access exec raspberry -- tail -n 20 /var/lib/device-access/journal.jsonl`.
+6. `running.json`: the order being run; after a crash the node answers it `interrupted`, reason
+   `node restarted while running`, and never runs it again.
+
+`update` keeps its status and log in `<state dir>.upgrade/` (`status.json`, `upgrade.log`) and the previous install in
+`<state dir>.prev/`.
 
 ## When something fails
 
-Start with `device-access status` on the computer that sends the order: it names the issuer, your rule, your pass
-and when it expires, and each device with the age of its board record. A device whose record is older than 70
-minutes is offline: look at the device itself.
-
-On the device, `sudo device-access check` tests the service, the node key, the direct port, the board record and the
-relays one by one. The service log tells why the node stopped or what it refused: `journalctl -u device-access-node`
-on Linux, `/var/log/device-access.log` on macOS, `node.log` in `%ProgramData%\device-access` on Windows.
-
-To see what users did on a device, read its journal: who sent each order, which kind, the decision and its reason,
-never the command. It is served only on the device, so ask the device for it:
-`device-access exec raspberry -- curl -s 127.0.0.1:7701/journal` (the newest 1000 entries).
-
-With an issuer, the owner sees every grant, refusal and revocation in the `audit` table of the Supabase project, for
-example `select at, action, detail from public.audit order by at desc limit 50`, and the function's own errors under
-Edge Functions, `issuer`, Logs in the dashboard.
+1. `exec` says the device has not taken the order: the device is off, offline, or its node is down. On the device,
+   `sudo device-access check`, then the log ([Files](#the-device)).
+2. `expired: <device> did not take the order in time`: the same; nothing ran, so the order can be sent again.
+3. `taken, no answer`: the device took the order and its answer did not come. The command may have run: look before
+   sending a changing command again.
+4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
+5. `the hub refused the session ...: run device-access login`: the session ended; log in again.
+6. `... is not signed by <device>'s node key`: the answer is not taken. Tell the owner.
+7. The owner sees every order, refusal, take, answer and change in the hub's `hub_audit` table and the function's log
+   ([hub.md](hub.md#audit-and-retention)).
 
 ## Known limits
 
-1. In the local mode the owner key is online whenever the owner's computer is: anyone who runs code as the owner
-   there can sign passes.
-2. A revocation reaches an online device within 5 minutes. A BEP44 record may leave the DHT about 2 hours after its
-   last put; devices re-announce the owner record hourly, but when every device was offline longer, one that comes
-   back may not find the revocation. Keep passes short, and run the same `revoke` again after such an outage.
-3. The device's clock comes from the `Date` headers of the gateways and relays (a 443-only firewall drops NTP) and
-   moves only when most sources, at least two, agree within 5 s: one lying source cannot move it, most of them can. A
-   clock so far behind that TLS certificates are not yet valid reaches no source; a suspend leaves the device behind
-   by the time suspended, for up to an hour. A device keeps an answer for at least 1230 s; after that only the
-   10-minute window of an order keeps a recorded copy from running again, so most sources moving the time back by more
-   than about 630 s together could make a device run such a copy again while its pass is valid.
-4. Gateways and relays see who talks to whom (Nostr keys, times, sizes), not contents. relay.damus.io bans an IP that
-   sends more than about 5 events in 7 s; the other relays carry on.
-5. `answers.jsonl` on the device holds each answer, with the command's output, for at least 1230 s (about 20
-   minutes); `journal.jsonl` (who, which kind, the decision; no command) is never pruned.
-6. One order runs at a time on a device; a long `exec` (at most 600 s) holds the rest.
-7. The one line holds the one-time invite key and stays in the shell's history; once its `add` has ended, no `add`
-   reads the invite again, and 5 minutes later `join` refuses it. `join` and `add` print the owner key to compare.
-8. A device is Linux with systemd, macOS or Windows; Linux without systemd (OpenWrt, Alpine with OpenRC) is not.
-
-## Status
-
-Pre-1.0, version 0.12.0 ([CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md)),
-wire contract v3, no outside security audit. It ran on:
-
-1. GitHub's Linux, macOS and Windows runners: the Go suite, and the device smoke (install, update, rollback, uninstall).
-2. A Lima VM (aarch64 Ubuntu, systemd): F1-F10 with local fakes and on the public infrastructure behind a 443-only
-   firewall, the Quick start, U1-U6, the issuer I1-I8 on a local Supabase.
-3. A real NVIDIA Jetson (Ubuntu 22.04, aarch64): `update` to v0.12.0, a rollback, `update`; commands through the issuer.
-4. Not run: linux/amd64, armv7, armv6 on a real device; a Mac or Windows PC as a device outside CI; a captive portal
-   or proxy.
+1. The hub holds the owner key and reads every command and its output: orders and answers are signed, not encrypted.
+   What that means: [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md).
+2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest.
+3. A device that is offline for the 300 s of an order's life misses it: nothing queues longer.
+4. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
+   (`join --no-service`, then `run`).
+5. Pre-1.0, wire contract v4, no outside security audit.

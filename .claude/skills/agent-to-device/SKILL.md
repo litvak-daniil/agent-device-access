@@ -1,13 +1,18 @@
 ---
 name: agent-to-device
-description: Run commands on the owner's remote devices, Linux, macOS or Windows (a Jetson, a Raspberry Pi, a home server, a Mac, a Windows PC), through agent-device-access - install the device-access binary, use the bundle in DEVICE_ACCESS_BUNDLE, check which devices are online, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or a bundle, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
+description: Run commands on the owner's remote devices, Linux, macOS or Windows (a Jetson, a Raspberry Pi, a home server, a Mac, a Windows PC), through agent-device-access - install the device-access binary, log in with DEVICE_ACCESS_HUB, DEVICE_ACCESS_EMAIL and DEVICE_ACCESS_PASSWORD, list your devices, read a device's system facts, run shell commands and read its logs. Use when the owner says to use agent-device-access or device-access, or asks what a device is doing, why it is slow or broken, or to look at or change something on a device.
 ---
 
 # agent-to-device: an agent's hand on the owner's devices
 
-`device-access` sends one signed order to one device through public relays and prints the device's signed answer.
-Your pass (inside the bundle) names the devices and the kinds of order you may use. The owner gives you the bundle
-as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
+`device-access` asks the owner's hub to sign one order for one device, waits for the device's signed answer and
+prints it. Your login names you; the owner's rule names the devices and the kinds of order (`info`, `exec`) you may
+use. The owner gives you three secrets as environment variables:
+
+1. `DEVICE_ACCESS_HUB`: the hub link, `https://<ref>.supabase.co#<publishable key>`.
+2. `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD`: your login, the two lines `device-access member add` printed.
+
+With them set, every command logs in by itself and keeps the session. You need nothing else.
 
 ## Install
 
@@ -15,8 +20,7 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    `device-access-darwin-arm64` and `-darwin-amd64` (macOS), `device-access-linux-amd64`, `-linux-arm64`,
    `-linux-armv7` and `-linux-armv6`, and `device-access-windows-amd64.exe` and `-windows-arm64.exe`, each with its
    `.sha256` beside it, under `https://github.com/litvak-daniil/agent-device-access/releases/latest/download/`. These
-   lines pick the file for this machine, check its sha256 (`shasum -a 256 -c` on macOS, `sha256sum -c` on Linux) and
-   keep it as `device-access` only when it matches:
+   lines pick the file for this machine, check its sha256 and keep it as `device-access` only when it matches:
 
        f=device-access-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/armv[78]l/armv7/; s/armv6l/armv6/'); u=https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f; curl -fsSLO "$u" -O "$u.sha256" && if [ "$(uname -s)" = Darwin ]; then shasum -a 256 -c "$f.sha256"; else sha256sum -c "$f.sha256"; fi && chmod +x "$f" && mv "$f" device-access && ./device-access version
 
@@ -25,28 +29,25 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
        $f = "device-access-windows-$($env:PROCESSOR_ARCHITECTURE.ToLower()).exe"; $u = "https://github.com/litvak-daniil/agent-device-access/releases/latest/download/$f"; curl.exe -fsSLO $u -O "$u.sha256"; if ($LASTEXITCODE -eq 0 -and (Get-FileHash $f).Hash -eq (Get-Content "$f.sha256").Split(' ')[0]) { Move-Item -Force $f device-access.exe; .\device-access.exe version } else { "not kept: no download, or its sha256 differs" }
 
    Run it by its path (`./device-access status`, `.\device-access.exe status`) or move it into a directory on
-   `PATH`. The check proves that the file is the one the release serves, not who built the release
-   (docs/release.md).
-   `curl` saying `returned error: 404` means the release has no binary for this machine: build it with Go (2 or 3),
+   `PATH`. `curl` saying `returned error: 404` means the release has no binary for this machine: build it with Go (2),
    or tell the owner.
-2. In a checkout of this repository, with Go: `go build -o bin/device-access ./cmd/device-access`, then run
-   `bin/device-access`.
-3. Elsewhere, with Go:
-   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@latest`
-   (the binary lands in `$(go env GOPATH)/bin`, or in `$GOBIN` when that is set). That directory is often not on
-   PATH, and then `device-access` is "command not found": run `export PATH="$(go env GOPATH)/bin:$PATH"` first.
+2. With Go: `go build -o bin/device-access ./cmd/device-access` in a checkout of the repository, or
+   `go install github.com/litvak-daniil/agent-device-access/cmd/device-access@latest` (the binary lands in
+   `$(go env GOPATH)/bin`, often not on `PATH`).
 
 ## Order of work
 
-1. `device-access status`: who you are, when the pass expires, its devices and kinds, and whether each device is
-   online. A device that is offline does not take orders: say so and stop. A missing or broken
-   `DEVICE_ACCESS_BUNDLE` is an error that names it: ask the owner, do not guess.
+1. `device-access status`: who you are (your member name and kinds) and one line per device you may use. `not a
+   member of this hub` or a login error: ask the owner, do not guess. `last seen` is when the device last picked up an
+   order, not a heartbeat: an old time on an idle device is normal.
 2. `device-access info <device>`: JSON with hostname, os, arch, kernel, uptime_s, load1, mem_total_mb,
    mem_available_mb, root_free_mb, node_version. Read it before running anything: a full disk or no free memory is
    often the answer.
 3. `device-access exec <device> -- '<command>'`: runs `/bin/sh -c '<command>'` on the device **as root**
-   (`cmd.exe /S /C "<command>"` on a Windows device, whose `info` says `"os":"windows"`). Quote the
-   whole command once; words after `--` are joined with spaces, as ssh does. `--timeout-s N` (1-600, default 60).
+   (`cmd.exe /S /C "<command>"` on a Windows device, whose `info` says `"os":"windows"`). Quote the whole command once;
+   words after `--` are joined with spaces, as ssh does. Flags go between the device and `--`: `--timeout-s N` (1-600,
+   default 60), and `--agent <your name>` (such as `claude`) when several agents share one login, so the device's
+   journal shows which one sent the order.
 
 ## Rules
 
@@ -57,46 +58,46 @@ as the secret `DEVICE_ACCESS_BUNDLE`; you never need anything else.
    (restart a unit, edit a file, install a package, reboot) only when the owner asked for that change on that device.
 2. Every `exec` is root: never run a command whose effect you cannot state in one sentence, and never `rm -rf`,
    `mkfs`, `dd`, a firewall change or a reboot without the owner asking for it in this conversation.
-3. The bundle is a secret like an API key: never print it, echo it, write it to a file, a log, a commit or the chat,
-   and never read the device's `node.env` or `node-key.txt` into the chat (Linux `/etc/device-access/` and
-   `/var/lib/device-access/`, macOS `/etc/device-access/` and `/var/db/device-access/`, Windows
-   `%ProgramData%\device-access\`). `add`, `pass`, `revoke`, `remove` and `member` are the owner's
-   commands: run one only when the owner asks you to (`docs/reference.md`, "Adding a device, in detail", has an agent
-   run `add`). On a machine whose store holds an owner key they sign with that key: `add` attaches the new device to
-   that owner, it does not make a new one.
+3. `DEVICE_ACCESS_PASSWORD` is a secret: never print it, echo it, or write it to a file, a log, a commit or the chat.
+   Never read the device's `login.json` or `node-key.txt` (Linux `/var/lib/device-access/`, macOS
+   `/var/db/device-access/`, Windows `%ProgramData%\device-access\`). `add`, `remove`, `member`, `update` and `link`
+   are the owner's commands: run one only when the owner asks you to.
 4. Output is capped at the last 64 KiB, with a first line `[device-access: output cut ...]` when cut: narrow the
    command (`| tail -n 200`, `| grep`, `-n`) instead of reading huge output.
-5. On Linux, something longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with
-   `journalctl -u <name>`; on macOS and Windows, split it into commands under 600 s, or tell the owner. One order runs
-   at a time on a device; a long command holds everything else sent to it.
+5. One order runs at a time on a device, and a long command holds everything else sent to it. On Linux, something
+   longer than 600 s goes to `systemd-run --unit=<name> <command>` and is checked later with `journalctl -u <name>`; on
+   macOS and Windows, split it into commands under 600 s, or tell the owner.
 
 ## How an answer reads
 
-These are the exit codes of `exec`. `info` prints the same messages on stderr, but exits 1 where `exec` exits 255;
-a usage error exits 2.
+Every message of `device-access` itself starts with `device-access:` on stderr. These are the exit codes of `exec`;
+`info` prints the same messages but exits 1 where `exec` exits 255.
 
-1. Exit code 0..254 with output on stdout: the command ran; the code is the device's.
-2. Exit 255 and `device-access: your pass for <device> allows info only; ...`: your pass has no `exec`, and nothing
-   was sent. Tell the owner; do not run the `request` the line may name unless the owner asked for it, and do not look
-   for another way in.
-3. Exit 255 and `device-access: <device> refused the order: <reason>`: the device did not run it. "token" in a reason
-   means your pass.
-   1. `kind not in token`: your pass does not allow that kind. Tell the owner; do not look for another way in.
-   2. `token revoked` or `token expired`: the owner has to give you a new bundle.
-   3. `host not in token`: your pass does not name this device.
-   4. `kind not allowed on this host`: the device's install does not allow that kind.
-   5. `order too old` or `order from the future`: the device's clock is off; tell the owner.
-   6. `bad args`: the command was empty or the timeout outside 1-600.
-4. Exit 255 and `device-access: <device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
+1. 0 to 255 with no `device-access:` line: the command ran; the code is the device's.
+2. 255 and `<device> refused the order: <reason>`: the device did not run it.
+   1. `kind not allowed on this host`: the device does not allow that kind. Tell the owner.
+   2. `bad args`: the command was empty or the timeout outside 1-600.
+   3. `order expired` or `order from the future`: the order reached the device outside its time. Send it once more;
+      if it repeats, tell the owner.
+   4. `cannot start /bin/sh` (or `cmd.exe`): the device's shell is broken. Tell the owner.
+   5. `wrong host`, `bad order` or `bad order signature`: something between you and the device is wrong. Stop and
+      tell the owner.
+3. 255 and `<device> interrupted the order: timed out`: it was killed at the timeout; the output so far is on stdout.
    `node restarted while running`: the device restarted during the command, which never ran to its end and is never
    repeated by itself.
-5. Exit 255 and `no answer within`, `no relay of the device took`, or `no gateway serves a device record`: the device
-   or the network is not there. Run `device-access status`; do not repeat a changing command blindly, since it may
-   have run.
-6. Exit 255 and `is not signed by`, `answers order ... of host`, `could not check the pass`, or `older than ... seen
-   before`: the answer or the board record cannot be relied on. Stop and tell the owner; do not repeat a changing
-   command.
-7. A stderr line `device-access: got a pass of ... by your rule`, `... was not renewed` or `... was not checked with
-   the issuer` is about a pass from the issuer, not about the device: the exit code is still the command's, so do not
-   repeat the command for it. When the pass cannot carry the order instead (it ran out, or was revoked and no new one
-   came), or the rule does not cover the device, the error says what to run or what to ask the owner.
+4. 1 and `expired: <device> did not take the order in time`: the device did not pick the order up within 5 minutes
+   (it is off, offline, or its node is down); before that, stderr said `<device> has not taken the order yet`. Nothing
+   ran, so the order can be sent again later. Tell the owner when it stays so.
+5. 1 and `taken, no answer: ...`, or `the hub's realtime closed twice ...; order <id> may still run on <device>`: the
+   device took the order and no answer came. The command may have run or may still run: do not repeat a changing
+   command; look at its effect with a read-only one first.
+6. 1 and `the hub refused: <reason>`: your rule (`your rule does not name the device ...`, `your rule does not allow
+   exec`, `the device ... does not allow exec`, `you are not a member of this hub`). Nothing was sent. Tell the owner;
+   do not look for another way in.
+7. 1 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
+8. 1 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
+   DEVICE_ACCESS_PASSWORD go together`, or `no hub link`: the environment is wrong or your login was removed. Ask the
+   owner.
+9. 1 and `is not signed by <device>'s node key` or `does not name <device> and the node key`: the answer cannot be
+   relied on. Stop and tell the owner; do not repeat a changing command.
+10. 2: a usage error; the list of commands is on stderr.

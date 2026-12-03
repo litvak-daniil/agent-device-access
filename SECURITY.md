@@ -1,15 +1,15 @@
 # Security
 
-agent-device-access hands out root (SYSTEM on Windows) on devices by signature, so a flaw here is serious. References
-in brackets point at [`CONTRACT.md`](CONTRACT.md), [`docs/reference.md`](docs/reference.md) ("reference"),
-[`docs/issuer.md`](docs/issuer.md) and [`docs/design/supabase-issuer.md`](docs/design/supabase-issuer.md) ("design").
+agent-device-access hands out root (SYSTEM on Windows) on devices, so a flaw here is serious. References in brackets
+point at [`CONTRACT.md`](CONTRACT.md); how an order travels is in
+[`docs/how-it-works.md`](docs/how-it-works.md).
 
 ## Reporting a vulnerability
 
 1. Report it privately on GitHub: https://github.com/litvak-daniil/agent-device-access/security/advisories/new
    (this repository's Security tab, Report a vulnerability). Do not open a public issue, pull request or discussion.
-2. Say what the attacker needs (a pass, an expired or revoked pass, a gateway or relay, a local account on the
-   device, the Supabase project), the version or commit, the steps, and what happens.
+2. Say what the attacker needs (a member's login, a device's login or root on a device, a local account on a device,
+   access to the Supabase project), the version or commit, the steps, and what happens.
 3. You get a first answer within 14 days. A fix is released with an advisory that names the report, unless you ask
    not to be named.
 4. There is no bug bounty.
@@ -19,91 +19,79 @@ in brackets point at [`CONTRACT.md`](CONTRACT.md), [`docs/reference.md`](docs/re
 Pre-1.0: only the newest release and `main` get security fixes. A fix that changes the wire contract says so in
 [`CHANGELOG.md`](CHANGELOG.md) and in `CONTRACT.md`.
 
-## Threat model
+## Who holds what
 
-### What a device trusts
+1. **The owner key** is the function's secret `OWNER_SEED`, and nowhere else. Whoever can deploy a function to the
+   project or read its secrets has it [CONTRACT "Parties and keys" 1].
+2. **The node key** is `node-key.txt` in the device's state directory, root's alone (0700; on Windows SYSTEM and the
+   Administrators only). It signs every answer.
+3. **The device's login** is `login.json` beside it (0600): an email, a random password and a session.
+4. **A member holds no key**: a login to the hub (Google, GitHub, or an email and a password), and a session in the
+   CLI's store (the macOS Keychain, or 0600 files). An agent's password is in its environment, and the CLI keeps its
+   session in the store too.
+5. **The project's secret key** gives the function Postgres and Auth; with it, anyone can write the tables.
 
-1. Only the owner public key, from the invite at `join` (`OWNER_KEY` in node.env), and its own node key
-   [CONTRACT "Install on a device", "Parties and keys"]. Everything else is checked: a pass signed by the owner key
-   that names this device by name and node key, an order signed by the key the pass names, an owner record signed by
-   the owner key and newer than the one held [CONTRACT "Node checks", "Board"].
-2. So whoever holds the owner key controls every device that joined it. It is in the owner's store in the local mode
-   ([reference, Known limits 1](docs/reference.md#known-limits)) and a secret of the Supabase function with an issuer.
-3. The invite's signature does not prove who made it; the owner pasting the line from his own machine does
-   [reference, Known limits 7](docs/reference.md#known-limits).
-4. The binary: the one line checks a sha256 before anything runs, the owner's (`add --sha256`) or the one the release
-   serves beside the binary, which catches another download, not a release that is not the owner's build; `add`
-   prints no line without one [CONTRACT E29].
+## The hub is trusted
 
-### Gateways and relays
+The hub signs orders with the owner key, so whoever controls the hub controls every device that joined it: the
+Supabase account, whoever can deploy its function or read its secrets, whoever holds its secret key or can write its
+tables (a row in `hub_members` makes a member), and Supabase as the operator. Such a party can run any command of a
+kind a device allows on every device, read every command and output (signed, not encrypted, kept 7 days), and show a
+member a made-up answer, since the hub names the node key the CLI checks. It cannot run a kind a device did not allow
+at join, make a device trust another owner key, or learn a node key [CONTRACT "Parties and keys", "Node checks"].
 
-The board and the channel run on public Pkarr gateways and Nostr relays, not run by this project. They can drop or
-delay anything, a revocation too, rate-limit or ban, see who talks to whom, and, when most of them lie together, move
-a device's clock [reference, Known limits 3 and 4](docs/reference.md#known-limits).
+Protect the hub: a second factor on the Supabase account, few people with access to the project, `OWNER_SEED`
+generated in a pipe and never stored ([`docs/hub.md`](docs/hub.md)), and `device-access mfa enroll` for the owner.
 
-They cannot read an order or an answer (each is sealed to its recipient), forge or alter a pass, an order, an answer
-or a board record (each is signed), make a device run an order twice unless most of them move its clock together,
-roll a reader back to an older record, or send the node or the CLI elsewhere: no redirect of theirs is followed
-[CONTRACT "Parties and keys" 4, E15, E21, E26, E30].
+## What a stolen login or a bad device can do
 
-### The issuer
+1. **A member's login** (the password, or the session in the store): what the member's rule allows on its devices,
+   until the owner runs `member remove`, which the hub applies to the next order. A rule with `exec` is root on each
+   device it names. It reads only the member's own orders and answers; it cannot add devices or members.
+2. **The owner's login**: what the owner's commands do, which includes adding a member with `exec` on every device.
+   With a verified TOTP factor the hub takes the owner's calls only from a session that used it, so a stolen password
+   is not enough; a stolen session that used the factor is. Without a factor, a thief can also enroll one and lock the
+   owner out of his commands. The owner's login never reads `OWNER_SEED`.
+3. **A device's login** (`login.json`): it can take that device's orders before the node does, read their commands and
+   keep them from running; the member then sees `taken, no answer`. An answer it makes is refused by the CLI: it has no
+   node key. It sees no other device's orders and cannot ask for an order: a device is no member. The owner removes
+   the device and adds it again.
+4. **A bad device** (root on it, so the node key too): it reads the commands sent to it and answers what it likes,
+   signed: what it says it ran is what the member sees. It sees no other device's orders or answers and gets no order
+   signed.
+5. **A local user of a device**, not root: `GET /health` on `127.0.0.1:7701` answers the device's name, node key,
+   version and whether its channel is up. The state directory is closed to it.
 
-1. Whoever controls the Supabase project, or reads the function's secret `OWNER_SEED`, can sign any pass. Turn on a
-   second factor for the Supabase account [`supabase/README.md`](supabase/README.md) step 1. The seed is not in
-   Supabase Vault, which decrypts for any SQL session [design §4.2].
-2. An admin (`ISSUER_ADMINS`) may sign a pass for any name with no rule, add members, sign invites and register
-   devices: his login is worth the owner key.
-3. The owner's second factor is optional and enforced once enrolled [design §3.11]. Without one, whoever steals his
-   session (its refresh token, or his Google account) can do what he can, and enroll a factor that locks him out of
-   his commands until he deletes it in the dashboard. `device-access mfa enroll` closes this.
-4. A member who may add devices registers new names only, and removes only devices he added: he cannot point another
-   device's passes at a node of his own. A pass by rule names every device the rule covers, and `exec` is root on
-   each: narrow the rule with `member add --kinds info` or `--devices a,b`.
-5. A member is the Auth user of his email; a Google sign-in reaches it only through a verified email equal
-   to the one added [design §3.11.2]. Whoever controls that email at the provider is the member.
-6. The issuer is not on the order path: while the project is paused or down, issued passes keep working, and new
-   passes and revocations wait. Every grant, refusal, revocation, member and device change is a row of `audit`.
+Taking access away: `member remove` deletes the member's login, rule and orders, and the function reads the rule again
+in the transaction that stores an order, so the next order is refused [CONTRACT "The function `hub`" 1, 7].
+`remove <device>` deletes the device's login, which ends its sessions. An order a device has already taken still
+runs.
 
-### `exec` is root
+## What a device trusts
 
-1. A pass that grants `exec` is root on the device (SYSTEM on Windows) [CONTRACT "Kinds of command"]. Give it only to
-   someone you would give a root shell, with a short `--days`, and revoke it when done.
-2. A bundle (`DEVICE_ACCESS_BUNDLE`) is a secret like an API key: whoever holds it runs the granted kinds on the named
-   devices until it expires.
-3. Any local user of the device can reach the direct port on `127.0.0.1:7701`: send orders (they still need a valid
-   pass and a signed order) and read `GET /journal` (the newest 1000 order ids, senders, kinds and decisions, not
-   commands or output). A connection must send its request within 10 s for the header and 30 s in all
-   [CONTRACT "Direct port"].
-4. The node key stays the node's: its directory is root's alone (0700); on Windows `join` gives
-   `%ProgramData%\device-access` a DACL of SYSTEM and the Administrators only; one already there must be a plain
-   directory owned by SYSTEM, the Administrators or the user running `join` [reference "What runs where" 4].
+1. Only the owner key its invite carried (`owner_key` in `node.json`), and the hub's clock for an order's expiry
+   [CONTRACT "Install on a device", "Clock"]. A hub that lies about the time can delay or expire orders; it could sign
+   them anyway.
+2. The invite's signature catches a copy that is incomplete or edited, not who made it: the owner pasting the line his
+   own `add` printed is the proof [CONTRACT "Payloads" 3].
+3. The binary: the one line checks a sha256 before anything runs, the owner's (`add --sha256`) or the one the release
+   serves beside the file, read over https. It catches another download, not a release that is not the project's
+   build; `gh attestation verify` checks the release workflow built it ([`docs/release.md`](docs/release.md)).
 
-### Revocation
+## What the hub keeps
 
-1. An online device takes a revocation within 5 minutes; one that was offline may miss it
-   ([reference, Known limits 2](docs/reference.md#known-limits)). With an issuer, a revocation also needs the project
-   to be up.
-2. One owner record lists about 24 revoked passes, each until a day after it expires; beyond that `revoke` fails loud
-   [CONTRACT E7]. With an issuer, 8 of them are kept for `member remove` [docs/issuer.md "Revoke"].
+1. Each order with its command's text, and each answer with its output, for 7 days [CONTRACT "The hub's tables" 7].
+2. `hub_audit`: who did what and when, never a secret, a command or an output; kept until the owner deletes it.
+3. Auth: the members' emails and, after a Google login, what Google returns about them.
+4. The function's log: route, caller's id, `aal` and status per call; no tokens, passwords, blobs or emails.
 
-### The clock
+## Cryptography
 
-A device takes its time from the gateways and relays; until they first agree, orders wait [CONTRACT "Clock", E18,
-E28]. Most sources lying together could make an expired pass pass or a valid one fail, and, by moving the time back
-by more than about 630 s, run a recorded order again while its pass is valid [CONTRACT E30]
-([reference, Known limits 3](docs/reference.md#known-limits)).
+Ed25519 for every signature: the owner key over orders and invites, the node key over answers [CONTRACT "Encoding"].
+Transport is TLS to the Supabase project. Nothing is encrypted end to end between a member and a device.
 
-### Cryptography
-
-1. Ed25519 for every signature; X25519, HKDF-SHA256 and ChaCha20-Poly1305 for the envelope; BIP340 Schnorr over
-   secp256k1 for Nostr events, from btcec [CONTRACT "Parties and keys" 5, "Channel"].
-2. No forward secrecy against a party's own key: the recipient's X25519 key is derived from its long-lived seed, so
-   whoever later learns a device's node key can open the orders recorded to it, and a user's seed the answers.
-
-### Not covered
+## Not covered
 
 1. No outside security audit has been done.
-2. A device that is already compromised, the owner's computer, and the user's machine are out of scope: each holds
-   keys this model trusts. On Windows a 0600 file is no access list: a key file there is as private as
-   `%AppData%\device-access` [CONTRACT "Parties and keys" 2].
-3. The other known limits: [reference, Known limits](docs/reference.md#known-limits).
+2. A compromised owner's or member's machine: its store holds a session.
+3. Availability: while the project is down or paused, no order reaches any device.

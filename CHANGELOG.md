@@ -2,6 +2,39 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## Unreleased (0.13.0)
+
+Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project do not work together.
+
+1. The hub replaces the board and the relays. One Supabase project logs in the owner, the members and the devices,
+   keeps the rules and the orders, signs each order with the owner key (the function's secret `OWNER_SEED`) and rings
+   the device over Realtime. A device needs outbound TCP 443 to the project only ([`docs/hub.md`](docs/hub.md)).
+2. Gone: passes and bundles (`pass`, `use`, `revoke`, `request`, `--sender`, `DEVICE_ACCESS_BUNDLE`), the local mode
+   with the owner key on the owner's computer, renewal, the Pkarr board and the Nostr relays (`DEVICE_ACCESS_GATEWAYS`,
+   `DEVICE_ACCESS_RELAYS`), the direct port and `GET /journal`, `node.env` and `run --env-file`,
+   `DEVICE_ACCESS_ISSUER`, `DEVICE_ACCESS_ISSUER_TOKEN`, `add --wait`, `member add --days` and `--no-add` (members add
+   no devices), and the function `issuer`.
+3. New: a member holds no key, only a login; an agent logs in with `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD`,
+   which `member add` prints for a new login. `member add` needs `--devices` and takes `--name` and
+   `--password-stdin`; `info` and `exec` take `--agent NAME`, a label on the order. `DEVICE_ACCESS_HUB` replaces
+   `DEVICE_ACCESS_ISSUER`. `add` prints the line and returns; its invite lives 1 hour. `join` takes `--dir`,
+   `--no-service` and `--health-addr`; the node answers `GET /health` only.
+4. Orders and answers are signed, not encrypted: the hub reads every command and output and keeps them 7 days. What
+   that means: [`SECURITY.md`](SECURITY.md).
+5. From v3, in this order:
+   1. The hub: a v3 issuer project can stay the hub. `supabase db push --remote` applies
+      `20261203000000_hub.sql` (the v3 tables stay, unread); `supabase functions deploy hub`; set `HUB_OWNERS` to the
+      owner's user id and keep or replace `OWNER_SEED`; then `supabase functions delete issuer` and
+      `supabase secrets unset ISSUER_ADMINS PKARR_GATEWAYS`. Without an issuer, set up a hub as `docs/hub.md` says.
+   2. Every machine with the CLI: the v0.13.0 binary, then `device-access login <hub link>`. v4 reads none of the v3
+      store items or the `sign-in-link` file.
+   3. Every device: `update` cannot carry it to v4. On the device, `sudo device-access uninstall --purge` with the v3
+      binary, then the line of a new `device-access add <device>`.
+   4. Every member: `member add <email> --devices ...` again; a login that exists keeps its password or Google sign-in.
+   5. Once every device has joined again, delete the v3 owner key from the owner's store: on macOS
+      `security delete-generic-password -s device-access -a owner-key`, elsewhere the file `owner-key` in
+      `~/.config/device-access/secrets/`.
+
 ## 0.12.0 (2026-12-02)
 
 1. `update <device> --rollback` replaces `rollback <device>`; `--rollback` takes no `--version`, `--download-url` or
