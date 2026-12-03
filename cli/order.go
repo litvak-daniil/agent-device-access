@@ -108,8 +108,8 @@ func (w *orderWait) listen() error {
 }
 
 // wait reads the row after "Subscribed to PostgreSQL" and on every frame about the order, rings while the order stays
-// new, and reads it once more before it gives up. A taken order may wait for the orders taken with it (one runs at a
-// time), but each starts before its exp or is refused at once: its answer is due by exp + timeout_s + answerGrace.
+// new, and reads it once more before it gives up. The device takes one order at a time and starts it at once, so a
+// taken order's answer is due by exp + timeout_s + answerGrace; an order still new at exp expired.
 func (w *orderWait) wait() (wire.Answer, error) {
 	ringAt, rung := w.placedAt.Add(ringAfter), false
 	for {
@@ -117,7 +117,7 @@ func (w *orderWait) wait() (wire.Answer, error) {
 		case "answered":
 			return w.answer()
 		case "expired":
-			return wire.Answer{}, fmt.Errorf("expired: %s did not take the order in time", w.device)
+			return wire.Answer{}, w.expired()
 		}
 		end := w.exp
 		if w.status == "taken" {
@@ -131,7 +131,7 @@ func (w *orderWait) wait() (wire.Answer, error) {
 			before := w.status
 			if err = w.read(); err == nil && w.status == before {
 				if before == "new" {
-					return wire.Answer{}, fmt.Errorf("expired: %s did not take the order in time", w.device)
+					return wire.Answer{}, w.expired()
 				}
 				return wire.Answer{}, fmt.Errorf("taken, no answer: %s took order %s and sent no answer within %s of its expiry",
 					w.device, w.placed.OrderID, durationText(w.timeout+answerGrace))
@@ -157,6 +157,10 @@ func (w *orderWait) wait() (wire.Answer, error) {
 			return wire.Answer{}, err
 		}
 	}
+}
+
+func (w *orderWait) expired() error {
+	return fmt.Errorf("expired: %s did not take the order in time: it was away or busy with another order", w.device)
 }
 
 func earliest(first time.Time, others ...time.Time) time.Time {

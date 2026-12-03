@@ -115,7 +115,7 @@ func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
 	f.with(func() { f.orderLife = 500 * time.Millisecond })
 	start := time.Now()
 	code, stdout, stderr := runMain("info", testDevice)
-	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
 		t.Fatalf("info exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if took := time.Since(start); took < 400*time.Millisecond {
@@ -145,7 +145,7 @@ func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
 			start := time.Now()
 			code, _, stderr := runMain("info", testDevice)
 			took := time.Since(start)
-			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
 				t.Fatalf("info exit %d, stderr %q", code, stderr)
 			}
 			if took < 450*time.Millisecond || took > 5*time.Second {
@@ -161,7 +161,7 @@ func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
 }
 
 // A taken order whose answer comes after the CLI saw it taken plus timeout_s and the grace, but before its exp plus
-// them, is still waited for: it may have waited for an order taken with it.
+// them, is still waited for: the device may have taken it just before its exp.
 func TestATakenOrderIsWaitedForUntilItsExpPlusTimeoutAndGrace(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)

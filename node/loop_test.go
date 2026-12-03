@@ -130,6 +130,21 @@ func TestOnlyANewOrdersDoorbellTakes(t *testing.T) {
 	expectAnswer(t, h, row, "accepted", "hi")
 }
 
+// node_take hands out one order: after each answer the node takes again, with no doorbell between.
+func TestQueuedOrdersAreTakenOneByOneAfterOneDoorbell(t *testing.T) {
+	h := newFakeHub(t)
+	startNode(t, h, joinedLogin)
+	receive(t, h.joins, 5*time.Second)
+	time.Sleep(300 * time.Millisecond) // the takes of the connect, the join reply and Subscribed
+	rows := []takenOrder{signed(t, ownerPriv, order("first", nil)), signed(t, ownerPriv, order("second", nil)),
+		signed(t, ownerPriv, order("third", nil))}
+	h.add(rows...)
+	h.doorbell(rows[0].OrderID, "new")
+	for _, row := range rows {
+		expectAnswer(t, h, row, "accepted", "hi")
+	}
+}
+
 func TestAReconnectTakesTheOrderWhoseDoorbellWasMissed(t *testing.T) {
 	h := newFakeHub(t)
 	r := startNode(t, h, joinedLogin)

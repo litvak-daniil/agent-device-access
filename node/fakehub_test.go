@@ -31,7 +31,7 @@ type fakeHub struct {
 	dir string // the node's state directory, set by the rig
 
 	mu        sync.Mutex
-	queue     []takenOrder // the orders the next node_take hands out
+	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
 	hubAhead  time.Duration
 	password  func() (int, string)
 	refresh   func() (int, string)
@@ -97,11 +97,11 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &args)
 		h.takes <- args.Version
 		h.mu.Lock()
-		orders, _ := json.Marshal(h.queue)
-		if h.queue == nil {
-			orders = []byte("[]")
+		orders := []byte("[]")
+		if len(h.queue) > 0 {
+			orders, _ = json.Marshal(h.queue[:1])
+			h.queue = h.queue[1:]
 		}
-		h.queue = nil
 		now := unixSeconds(time.Now().Add(h.hubAhead))
 		h.mu.Unlock()
 		status, reply = 200, fmt.Sprintf(`{"now": %.6f, "orders": %s}`, now, orders)

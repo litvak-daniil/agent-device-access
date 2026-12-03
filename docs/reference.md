@@ -78,7 +78,7 @@ Runs the command on the device and prints its output.
 While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
 `<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
 then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time` (exit 1): nothing ran. A taken order with no answer by its expiry plus the timeout plus 30 s ends with
+time: it was away or busy with another order` (exit 1): nothing ran. A taken order with no answer by its expiry plus the timeout plus 30 s ends with
 `taken, no answer: ...` (exit 1): the command may have run.
 
 ### `version`
@@ -252,7 +252,8 @@ The state directory (0700) holds:
 
 1. `exec` says the device has not taken the order: the device is off, offline, or its node is down. On the device,
    `sudo device-access check`, then the log ([Files](#the-device)).
-2. `expired: <device> did not take the order in time`: the same; nothing ran, so the order can be sent again.
+2. `expired: <device> did not take the order in time: ...`: the same, or the device ran other orders for the 300 s;
+   nothing ran, so the order can be sent again.
 3. `taken, no answer`: the device took the order and its answer did not come. The command may have run: look before
    sending a changing command again.
 4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
@@ -265,7 +266,7 @@ The state directory (0700) holds:
 
 1. The hub holds the owner key and reads every command and its output: orders and answers are signed, not encrypted.
    What that means: [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md).
-2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest.
+2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest, which expire after 300 s.
 3. A device that is offline for the 300 s of an order's life misses it: nothing queues longer.
 4. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
    (`join --no-service`, then `run`).

@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.flow.contract import NOT_TAKEN_YET, ORDER_LIFE_S
+from tests.flow.contract import NOT_TAKEN_IN_TIME, NOT_TAKEN_YET, ORDER_LIFE_S
 from tests.flow.hub_flow import HubFlow
 
 pytestmark = pytest.mark.slow
@@ -28,7 +28,7 @@ def test_an_order_nobody_takes_is_rung_and_expires_and_the_device_back_later_doe
     assert (done.returncode, done.stdout) == (1, "")
     ring, expired = done.stderr.splitlines()
     assert ring.startswith(f"{device.name} {NOT_TAKEN_YET}20")
-    assert expired == f"device-access: expired: {device.name} did not take the order in time"
+    assert expired == f"device-access: expired: {device.name} {NOT_TAKEN_IN_TIME}"
     assert ORDER_LIFE_S - 1 <= took_s <= ORDER_LIFE_S + LATE_BY_AT_MOST_S
     assert after.returncode == 0, after.stderr
     assert [entry["kind"] for entry in device.journal()] == ["info"]

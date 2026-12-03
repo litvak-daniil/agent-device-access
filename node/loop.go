@@ -1,17 +1,14 @@
 package node
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"log"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
 	"github.com/litvak-daniil/agent-device-access/hub"
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 var reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
@@ -113,7 +110,7 @@ func (n *Node) listenOnce(ctx context.Context) (joined bool, err error) {
 	}
 }
 
-// work takes the orders on each ring and runs them one at a time, in the order of their issued_at.
+// work takes on each ring and runs what it took one order at a time, in the hub's order.
 func (n *Node) work(ctx context.Context) {
 	for {
 		select {
@@ -139,6 +136,9 @@ func (n *Node) work(ctx context.Context) {
 			}
 			n.deliver(ctx, delivery{row.OrderID, answer})
 		}
+		if len(orders) > 0 {
+			n.ringWorker() // node_take hands out one order: the next may wait
+		}
 	}
 }
 
@@ -153,17 +153,7 @@ func (n *Node) take(ctx context.Context) ([]takenOrder, error) {
 		return nil, err
 	}
 	n.clock.observe(sent, time.Now(), reply.Now)
-	slices.SortStableFunc(reply.Orders, func(a, b takenOrder) int { return cmp.Compare(issuedAt(a), issuedAt(b)) })
 	return reply.Orders, nil
-}
-
-// issuedAt is read without checking the signature, only to order a take's orders; one that does not parse goes first.
-func issuedAt(row takenOrder) float64 {
-	var order struct {
-		IssuedAt float64 `json:"issued_at"`
-	}
-	_ = wire.Peek(row.Signed, &order)
-	return order.IssuedAt
 }
 
 // deliver calls node_answer until the hub takes the answer or refuses it, then removes running.json; an answer the

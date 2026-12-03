@@ -186,7 +186,7 @@ def test_a_removed_device_gets_no_order_and_its_login_is_refused(flow: HubFlow) 
 
 
 def test_a_device_back_after_a_stop_takes_the_orders_it_missed_and_runs_them_one_by_one(flow: HubFlow) -> None:
-    """Both orders are taken together; the second waits for the first, past its own seen-taken + 30 s."""
+    """The second order waits for the first, longer than the 30 s of grace a taken order's answer gets."""
     device = flow.add_device("missed", ["info", "exec"])
     device.stop()
 
@@ -209,6 +209,18 @@ def test_a_device_back_after_a_stop_takes_the_orders_it_missed_and_runs_them_one
     assert short_waited_s > ANSWER_GRACE_S
     kinds = [entry["kind"] for entry in device.journal()]
     assert kinds == ["exec", "info"]
+
+
+def test_two_members_exec_on_one_device_at_once_and_the_runs_do_not_overlap(flow: HubFlow, world: World) -> None:
+    """A device runs one command at a time: each run prints the second it started and the second it ended."""
+    timed = "date +%s; sleep 2; date +%s"
+    calls = [flow.owner.start("exec", world.every_kind.name, "--", timed)]
+    calls.append(world.person.start("exec", world.every_kind.name, "--", timed))
+    done = [call.finish() for call in calls]
+
+    assert [(run.returncode, run.stderr) for run in done] == [(0, ""), (0, "")]
+    first, second = ([int(at) for at in run.stdout.split()] for run in done)
+    assert first[1] <= second[0] or second[1] <= first[0], done
 
 
 def test_a_node_killed_during_an_exec_answers_it_interrupted_when_it_restarts(flow: HubFlow) -> None:

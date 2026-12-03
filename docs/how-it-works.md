@@ -49,7 +49,8 @@ follows what happens in between. The code of each step:
    6. an order the device answered before is not run again: the stored answer goes back;
    7. `bad args`: the kind's arguments are missing or of the wrong type.
 6. **Run.** The node writes `running.json` first, so a restart answers the order `interrupted` and never runs it
-   twice; then it runs the command. One order runs at a time, in the order the hub signed them.
+   twice; then it runs the command. One order runs at a time: the hub hands out the oldest new order, and the node
+   asks for the next after each answer.
 7. **Answer.** The node signs the answer with its node key, writes it to `answers.jsonl`, then calls `node_answer`,
    which stores it and marks the order `answered`. A refusal is answered the same way.
 8. **Read.** The CLI's socket sees the change. The CLI reads the answer and takes it only when the node key the hub
@@ -60,7 +61,8 @@ follows what happens in between. The code of each step:
 
 1. Not taken 5 s after `POST /order` answered: the CLI rings the device's doorbell again (`order_ring`) and says on
    stderr that the device has not taken the order yet, with when it was last seen. It rings again every 30 s.
-2. Still not taken at its expiry: `expired: <device> did not take the order in time`, exit 1. Nothing ran.
+2. Still not taken at its expiry: `expired: <device> did not take the order in time: it was away or busy with another
+   order`, exit 1. Nothing ran.
 3. Taken, with no answer by the expiry plus the command's timeout plus 30 s: `taken, no answer`, exit 1. The command
    may have run.
 4. The CLI reads its order's row once its socket is subscribed and on every event about it, so a change that came
