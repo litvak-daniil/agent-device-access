@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -160,7 +160,7 @@ func (h *fakeHub) checkTokensAgainst(dir string) {
 
 // mustBeStored fails the test when the node uses a session it has not written to login.json yet.
 func (h *fakeHub) mustBeStored(token, use string) {
-	raw, err := os.ReadFile(filepath.Join(h.dir, loginFile))
+	raw, err := atomicfile.ReadFile(filepath.Join(h.dir, loginFile)) // the node may be replacing it
 	var stored login
 	if err != nil || json.Unmarshal(raw, &stored) != nil || stored.AccessToken != token {
 		h.t.Errorf("%s with the token %q, while login.json holds %s (%v)", use, token, raw, err)

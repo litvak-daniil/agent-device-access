@@ -167,7 +167,7 @@ func (f fileStore) Read(account string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := atomicfile.ReadFile(path) // another CLI process may be replacing it
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}

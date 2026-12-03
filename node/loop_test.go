@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
@@ -330,7 +332,10 @@ func TestAnAnswerNotYetDeliveredGoesOutAfterARestart(t *testing.T) {
 }
 
 func (r *rig) read(name string) string {
-	raw, _ := os.ReadFile(filepath.Join(r.dir, name))
+	raw, err := atomicfile.ReadFile(filepath.Join(r.dir, name)) // the node may be replacing it
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatal(err)
+	}
 	return string(raw)
 }
 
