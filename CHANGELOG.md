@@ -29,8 +29,8 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    `--purge` removes the login from the upgrade's snapshots too.
 6. From v3, in this order:
    1. The hub: a v3 issuer project can stay the hub. `supabase db push --remote` applies
-      `20261203000000_hub.sql` and `20261203120000_hub_review_fixes.sql` (the v3 tables stay, unread);
-      `supabase functions deploy hub`; set `HUB_OWNERS` to the owner's user id and keep `OWNER_SEED`, which the
+      `20261203000000_hub.sql`, `20261203120000_hub_review_fixes.sql` and `20261203140000_hub_limits.sql` (the v3
+      tables stay, unread); then `supabase functions deploy hub`; set `HUB_OWNERS` to the owner's user id and keep `OWNER_SEED`, which the
       issuer reads too; then `supabase functions delete issuer` and
       `supabase secrets unset ISSUER_ADMINS PKARR_GATEWAYS`. Replace `OWNER_SEED` only after that, then join every
       device again. Without an issuer, set up a hub as `docs/hub.md` says.
@@ -49,6 +49,9 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    to be taken (`info` waited 30 s); `status` and `devices` print `last seen`, the last take, not a heartbeat; members
    add no devices; `member remove` deletes the login and its orders; `logout` ends the session on the hub; `add`
    returns before the device joins; `login --provider github`, once the owner turns GitHub on.
+8. Limits of the hub: at most 60 orders a minute from one login (429); an order's `args` at most 16384 bytes of JSON
+   (400); a POST needs a `Content-Length` of at most 65536 bytes; a member may not be named `owner`. `remove <device>`
+   before the device joined voids its unused line.
 
 ## 0.12.0 (2026-12-02)
 
