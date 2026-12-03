@@ -258,7 +258,7 @@ The state directory (0700) holds:
 7. `hub-time.json`: the latest time the hub reported; the node never checks an order against an earlier one.
 
 `update` keeps its status, its log and the binary it replaced in `<state dir>.upgrade/` (`status.json`, `upgrade.log`,
-`previous`; `previous.exe` on Windows).
+`previous`); while the new binary is on trial, the one it replaced is in `swap`. On Windows the binaries end in `.exe`.
 
 ## When something fails
 
