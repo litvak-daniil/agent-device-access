@@ -2,6 +2,29 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
+## 0.13.2 (2026-12-03)
+
+Wire contract v4 still: a 0.13.1 binary works with this hub.
+
+1. Hub: a login with a verified TOTP factor, the owner's or a member's, is served only from a session that used it
+   (`aal2`). The function refused only the owner's other sessions; now it answers any other session of such a login
+   with 403 `your login has a second factor, so the hub takes only a session that used it: log in again with your
+   TOTP code`, and the policies of `hub_orders` and `hub_answers` show it none of the login's orders and answers
+   through PostgREST and Realtime. Before, the owner's password alone read his commands and their output there.
+   Logins without a factor, every device's among them, work as before. `member add` with an owner's address answers
+   403. Deploy the function `hub` before running the migration `20261204090000_hub_second_factor_reads.sql`:
+   `supabase functions deploy hub`, then `supabase db push --remote`.
+2. `login` and `mfa enroll` refuse while `DEVICE_ACCESS_EMAIL` is set and change nothing: `login` kept the person's
+   session in the agent's store item, and the next command replaced it with the agent's login; after `mfa enroll`
+   the agent's password alone would no longer pass the hub. When the hub refuses an agent's kept session, the CLI says
+   to run `logout`, and the next command logs in again with `DEVICE_ACCESS_PASSWORD`.
+3. `upgrade` on the device: the binary it replaces waits in `<state dir>.upgrade/swap` and becomes `previous` only
+   once the new node is healthy, so a failed upgrade no longer overwrites `previous` with the running binary. After a
+   run that did not end (killed, the power gone), `--rollback` returns to the binary that ran before it, and the next
+   upgrade keeps that binary as `previous`.
+4. A node that restarts before the hub took its refusal of an order with a bad signature sends that refusal again,
+   not `interrupted`.
+
 ## 0.13.1 (2026-12-03)
 
 Wire contract v4 still: a 0.13.0 binary works with this hub, except a 0.13.0 node's long late answer (item 1).

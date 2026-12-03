@@ -45,7 +45,7 @@ Ends the session on the hub and deletes it from the store. The hub link stays.
 Prints the hub, who you are (the owner and the session's `aal`, a member's name and kinds, or "not a member of this
 hub"), and one line per device you may use:
 
-    raspberry  last order taken 2026-12-03 12:00:05 UTC (3 min ago)  node v0.13.1  kinds info,exec  node key <b64>
+    raspberry  last order taken 2026-12-03 12:00:05 UTC (3 min ago)  node v0.13.2  kinds info,exec  node key <b64>
 
 `last order taken` is the device's last take of orders, which happens when an order arrives or its connection to the
 hub opens again, not on a timer: a healthy device with nothing to do can show an old time, and one that never took an

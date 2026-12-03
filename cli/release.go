@@ -13,7 +13,7 @@ import (
 )
 
 // ReleaseTag is the release whose binaries add names by default; the release workflow sets node.Version to it.
-const ReleaseTag = "v0.13.1"
+const ReleaseTag = "v0.13.2"
 
 // ReleaseURL serves each file with <file>.sha256 beside it; GitHub answers a download with a 302 to its asset host.
 const ReleaseURL = releaseDownloads + ReleaseTag + "/"

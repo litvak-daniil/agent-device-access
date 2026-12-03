@@ -2,7 +2,7 @@
 # real hub (tests/flow), and checks the hub on a local Supabase stack (supabase/tests/hub_live.py).
 [project]
 name = "agent-device-access-flow-tests"
-version = "0.13.1"
+version = "0.13.2"
 requires-python = ">=3.12"
 dependencies = ["cryptography>=44", "websockets>=17.4"]
 
