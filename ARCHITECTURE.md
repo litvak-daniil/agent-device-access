@@ -120,7 +120,8 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    the timeout, its output's tail kept. [`Store.saveRunning`](node/state.go), [`Node.execute`](node/node.go),
    [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go), [`node.runShell`](node/exec_windows.go),
    [`node.systemInfoText`](node/info.go).
-6. **Answer**: signed, written to `answers.jsonl` and the journal, then sent until the hub takes or refuses it.
+6. **Answer**: signed, written to `answers.jsonl` and the journal, then sent until the hub takes or refuses it; only
+   then does `running.json` go, so a restart sends an undelivered answer again.
    [`Node.finish`](node/node.go), [`wire.Sign`](wire/blob.go), [`Node.record`](node/node.go),
    [`Node.deliver`](node/loop.go), [`Client.RPC`](hub/client.go); SQL `node_answer`.
 7. **The CLI waits**: it reads the row after the subscription and on every event, rings at 5 s and every 30 s, refreshes

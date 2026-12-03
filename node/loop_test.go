@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +37,8 @@ func prepareNode(t *testing.T, h *fakeHub, session login) *rig {
 	return r
 }
 
-func (r *rig) serve() {
+// serve runs the node until the test ends or stop, which waits for serve to return.
+func (r *rig) serve() (stop func()) {
 	r.t.Helper()
 	n, err := open(r.dir)
 	if err != nil {
@@ -43,7 +48,9 @@ func (r *rig) serve() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { n.serve(ctx); close(done) }()
-	r.t.Cleanup(func() { cancel(); <-done })
+	stop = func() { cancel(); <-done }
+	r.t.Cleanup(stop)
+	return stop
 }
 
 func (r *rig) health() healthReply {
@@ -250,6 +257,47 @@ func TestTheAnswerOfACutOrderGoesOutAfterTheLogin(t *testing.T) {
 	answer := expectAnswer(t, h, row, "interrupted", "")
 	if answer.Reason != "node restarted while running" {
 		t.Fatalf("the answer %+v", answer)
+	}
+}
+
+// node_answer fails while the hub is down, and the node restarts before the hub is back.
+func TestAnAnswerNotYetDeliveredGoesOutAfterARestart(t *testing.T) {
+	h := newFakeHub(t)
+	var down atomic.Bool
+	down.Store(true)
+	upstream, _ := url.Parse(h.url)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if down.Load() && req.URL.Path == "/rest/v1/rpc/node_answer" {
+			http.Error(w, `{"message":"down"}`, http.StatusServiceUnavailable)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(upstream).ServeHTTP(w, req) // the Realtime socket too
+	}))
+	t.Cleanup(proxy.Close)
+	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
+	writeNodeFiles(t, r.dir, proxy.URL, joinedLogin)
+	h.dir = r.dir
+	row := signed(t, ownerPriv, order("undelivered", nil))
+	h.add(row)
+	stop := r.serve()
+	until(t, func() bool { return strings.Contains(r.read(journalFile), row.OrderID) }, "the node answers the order")
+	stop()
+	down.Store(false)
+	r.serve()
+	expectAnswer(t, h, row, "accepted", "hi")
+}
+
+func (r *rig) read(name string) string {
+	raw, _ := os.ReadFile(filepath.Join(r.dir, name))
+	return string(raw)
+}
+
+func until(t *testing.T, condition func() bool, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 5 s", what)
+		}
 	}
 }
 

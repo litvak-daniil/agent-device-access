@@ -20,7 +20,7 @@ type Store struct{ dir string }
 const (
 	answersFile = "answers.jsonl"
 	journalFile = "journal.jsonl"
-	runningFile = "running.json"
+	runningFile = "running.json" // the order taken last, until its answer is delivered
 
 	// answerKeptFor is how long past its order's exp an answer stays in answers.jsonl.
 	answerKeptFor = 3600

@@ -242,8 +242,8 @@ The state directory (0700) holds:
 4. `answers.jsonl`: each answer, with the command's output, until an hour after its order expired.
 5. `journal.jsonl`: one line per order (time, id, sender, kind, decision, reason; no command), never pruned. To see who
    ran what on Linux: `device-access exec raspberry -- tail -n 20 /var/lib/device-access/journal.jsonl`.
-6. `running.json`: the order being run; after a crash the node answers it `interrupted`, reason
-   `node restarted while running`, and never runs it again.
+6. `running.json`: the order being run, kept until its answer is delivered; after a crash the node sends that answer,
+   or answers the order `interrupted`, reason `node restarted while running`, and never runs it again.
 
 `update` keeps its status and log in `<state dir>.upgrade/` (`status.json`, `upgrade.log`) and the previous install in
 `<state dir>.prev/`.

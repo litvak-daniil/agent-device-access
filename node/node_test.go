@@ -266,8 +266,8 @@ func TestAnOrderACrashCutIsAnsweredInterruptedAtTheStart(t *testing.T) {
 		*answer.Sender != "alice" || answer.OrderID != testID("cut") || answer.ExitCode != nil {
 		t.Fatalf("the answer %+v", answer)
 	}
-	if _, err := os.Stat(filepath.Join(r.dir, runningFile)); !os.IsNotExist(err) {
-		t.Fatalf("running.json stays: %v", err)
+	if _, err := os.Stat(filepath.Join(r.dir, runningFile)); err != nil {
+		t.Fatalf("running.json goes before the answer is delivered: %v", err)
 	}
 	if again := r.answer(row); again.Decision != "interrupted" {
 		t.Fatalf("the cut order was run after the restart: %+v", again)

@@ -42,7 +42,7 @@ type Node struct {
 
 	// Read and written by the worker only, once open has returned.
 	answers map[string]answerRecord
-	unsent  []delivery // answers made before the node was logged in
+	unsent  []delivery // the answer of running.json, made before the node was logged in
 
 	socketFailures, takeFailures, answerFailures, loginFailures, healthFailures outageLog
 }
@@ -93,7 +93,8 @@ func open(dir string) (*Node, error) {
 	return n, nil
 }
 
-// A leftover running.json means a restart cut that order: it is answered "interrupted" and never run again.
+// A leftover running.json is an order whose answer was not delivered: its stored answer goes out again, else a restart
+// cut it, and it is answered "interrupted" and never run again.
 func (n *Node) recoverRunning() error {
 	row, found, err := n.store.loadRunning()
 	if err != nil || !found {
@@ -105,9 +106,9 @@ func (n *Node) recoverRunning() error {
 	var order *wire.Order
 	if opened, err := wire.OpenOrder(n.owner, row.Signed); err == nil {
 		order, answer.Sender = &opened, &opened.Sub
-		if stored, done := n.answers[opened.OrderID]; done { // only the removal of running.json was missing
+		if stored, done := n.answers[opened.OrderID]; done {
 			n.unsent = append(n.unsent, delivery{row.OrderID, stored.Answer})
-			return n.store.removeFile(runningFile)
+			return nil
 		}
 	}
 	signed, err := n.finish(answer, kind, order)
@@ -121,6 +122,9 @@ func (n *Node) recoverRunning() error {
 // process makes the Node checks in their order, runs the order when they pass, and returns the signed answer. An
 // error is a write to the state that failed.
 func (n *Node) process(row takenOrder) (string, error) {
+	if err := n.store.saveRunning(row); err != nil {
+		return "", err
+	}
 	id, kind, ok := wire.PeekOrder(row.Signed)
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: id, Host: n.cfg.Name, Decision: "refused"}
 	if !ok {
@@ -140,9 +144,6 @@ func (n *Node) process(row takenOrder) (string, error) {
 		var first wire.Answer
 		_ = wire.Peek(stored.Answer, &first) // the node signed it
 		return stored.Answer, n.record(first, kind, "a repeat, the first answer is sent again")
-	}
-	if err := n.store.saveRunning(row); err != nil {
-		return "", err
 	}
 	result := n.execute(order)
 	answer.Decision, answer.Reason, answer.Output, answer.ExitCode = result.decision, result.reason, result.output, result.exitCode
@@ -165,8 +166,8 @@ func (n *Node) check(order wire.Order) string {
 	return ""
 }
 
-// finish signs the answer and writes it, then the journal, then removes running.json. The answer of an order whose
-// signature did not check is not kept: no repeat of it can pass check 1.
+// finish signs the answer and writes it, then the journal. The answer of an order whose signature did not check is not
+// kept: no repeat of it can pass check 1.
 func (n *Node) finish(answer wire.Answer, kind string, order *wire.Order) (string, error) {
 	signed, err := wire.Sign(n.priv, answer)
 	if err != nil {
@@ -179,10 +180,7 @@ func (n *Node) finish(answer wire.Answer, kind string, order *wire.Order) (strin
 		}
 		n.answers[answer.OrderID] = record
 	}
-	if err := n.record(answer, kind, ""); err != nil {
-		return "", err
-	}
-	return signed, n.store.removeFile(runningFile)
+	return signed, n.record(answer, kind, "")
 }
 
 // record writes the journal line and logs the order. The id and the kind may come from an unchecked payload: %q keeps

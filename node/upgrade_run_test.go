@@ -29,13 +29,13 @@ func newUpgradeRig(t *testing.T) *upgradeRig {
 	writeNodeFiles(t, rig.i.state, "http://127.0.0.1:9", joinedLogin)
 
 	previousInstalled, previousOps := installed, ops
-	previousSettle, previousStable, previousProbe := upgradeSettle, upgradeStable, upgradeProbeEvery
+	previousStable, previousProbe := upgradeStable, upgradeProbeEvery
 	t.Cleanup(func() {
 		installed, ops = previousInstalled, previousOps
-		upgradeSettle, upgradeStable, upgradeProbeEvery = previousSettle, previousStable, previousProbe
+		upgradeStable, upgradeProbeEvery = previousStable, previousProbe
 	})
 	installed = installPaths{binary: rig.i.binary, stateDir: rig.i.state, owned: rig.i.owned()}
-	upgradeSettle, upgradeStable, upgradeProbeEvery = 0, time.Millisecond, 10*time.Millisecond
+	upgradeStable, upgradeProbeEvery = time.Millisecond, 10*time.Millisecond
 	ops = deviceOps{
 		stop: rig.stop, start: rig.start, restart: rig.restart, state: rig.state, health: rig.health, logTail: func() string { return "the node's log" },
 	}

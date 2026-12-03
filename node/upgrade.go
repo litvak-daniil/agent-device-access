@@ -37,8 +37,6 @@ const (
 
 // Variables so that a test does not wait them out.
 var (
-	// Once that order's answer is on disk, the node gets this long to send it before the stop.
-	upgradeSettle     = 3 * time.Second
 	upgradeStable     = 10 * time.Second
 	upgradeProbeEvery = 3 * time.Second
 )
@@ -393,17 +391,15 @@ func replaceDir(from, to string) error {
 	return os.Rename(from, to)
 }
 
-// A restart while running.json is there would answer that order "interrupted", so its answer is awaited first.
+// running.json goes once the answer of the order that started this, or of any other, is delivered.
 func (r *upgradeRun) settle() {
 	running := filepath.Join(installed.stateDir, runningFile)
 	for deadline := time.Now().Add(orderWait); exists(running) && time.Now().Before(deadline); {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if exists(running) {
-		r.say("an order still runs after %v (%s): the restart answers it \"interrupted\"", orderWait, running)
+		r.say("an order's answer is not delivered after %v (%s): the restarted node answers or sends it", orderWait, running)
 	}
-	r.say("waiting %v, so that the node sends its answer to the order that started this", upgradeSettle)
-	time.Sleep(upgradeSettle)
 }
 
 // readRunningNode returns the running node's version. A node that is not healthy now stops the run: the check after

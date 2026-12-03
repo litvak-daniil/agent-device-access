@@ -166,17 +166,20 @@ func issuedAt(row takenOrder) float64 {
 	return order.IssuedAt
 }
 
-// deliver calls node_answer until the hub takes the answer or refuses it.
+// deliver calls node_answer until the hub takes the answer or refuses it, then removes running.json; an answer the
+// node could not deliver before it stopped goes out after the restart.
 func (n *Node) deliver(ctx context.Context, d delivery) {
 	for failures := 0; ctx.Err() == nil; failures++ {
 		args := map[string]string{"p_order_id": d.orderID, "p_signed": d.answer}
 		err := n.hub.RPC(ctx, n.currentLogin().AccessToken, "node_answer", args, nil)
-		if err == nil {
+		if err == nil || refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
+			if err != nil {
+				log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
+			}
 			n.answerFailures.succeeded(time.Now())
-			return
-		}
-		if refusedByHub(err, http.StatusUnauthorized) { // a 401 ends with the session's refresh
-			log.Printf("order %q: the hub refused its answer: %v", d.orderID, err)
+			if err := n.store.removeFile(runningFile); err != nil {
+				log.Fatalf("order %q: cannot write the state: %v", d.orderID, err)
+			}
 			return
 		}
 		n.answerFailures.failed(err, time.Now())
