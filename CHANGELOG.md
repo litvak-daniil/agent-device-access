@@ -42,6 +42,11 @@ Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project
    5. Once every device has joined again, delete the v3 owner key from the owner's store: on macOS
       `security delete-generic-password -s device-access -a owner-key`, elsewhere the file `owner-key` in
       `~/.config/device-access/secrets/`.
+7. What a member notices: log in again with the same link; an agent uses `DEVICE_ACCESS_HUB`, `DEVICE_ACCESS_EMAIL`
+   and `DEVICE_ACCESS_PASSWORD` from `member add` instead of a bundle or an issuer token; an order waits up to 300 s
+   to be taken (`info` waited 30 s); `status` and `devices` print `last seen`, the last take, not a heartbeat; members
+   add no devices; `member remove` deletes the login and its orders; `logout` ends the session on the hub; `add`
+   returns before the device joins; `login --provider github`, once the owner turns GitHub on.
 
 ## 0.12.0 (2026-12-02)
 
