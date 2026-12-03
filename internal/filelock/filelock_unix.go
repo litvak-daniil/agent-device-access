@@ -1,6 +1,6 @@
 //go:build unix
 
-// Package filelock is an exclusive lock on an open file: another open of the same file, in this process too, waits.
+// Package filelock is an exclusive lock on an open file: another open of the same file, in this process too, cannot take it.
 package filelock
 
 import (
@@ -8,10 +8,6 @@ import (
 	"os"
 	"syscall"
 )
-
-func Lock(file *os.File) error {
-	return syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-}
 
 func TryLock(file *os.File) (bool, error) {
 	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)

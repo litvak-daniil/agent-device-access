@@ -20,10 +20,7 @@ import (
 // A service, not a scheduled task: a task's restart on failure needs an XML definition, it stops after 72 hours and on
 // battery, and schtasks prints its state in the system's language.
 
-var (
-	logTail   = "Get-Content -Tail 50 " + logFile
-	logFollow = "Get-Content -Wait -Tail 50 " + logFile
-)
+var logTail = "Get-Content -Tail 50 " + logFile
 
 const (
 	serviceDisplayName = "device-access node"
