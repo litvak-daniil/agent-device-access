@@ -55,8 +55,9 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    [`cli.passwordSession`](cli/login.go), [`Client.PasswordLogin`](hub/auth.go), [`hub.DecodeSession`](hub/auth.go).
 2. **The second factor**: with a verified TOTP factor the session is raised to `aal2` before it is kept.
    [`cli.secondFactor`](cli/login.go), [`cli.verifyTOTP`](cli/login.go); `mfa enroll`: [`cli.runMFA`](cli/login.go).
-3. **The hub checks every caller** with Auth, reads `aal` from the token, and refuses an owner with a factor but an
-   `aal1` session. [`handlers.handle`](supabase/functions/hub/handlers.ts),
+3. **The hub checks every caller** with Auth, reads `aal` from the token, and refuses a login with a factor but an
+   `aal1` session; for reads of `hub_orders` and `hub_answers` the restrictive policies do the same with SQL
+   `session_meets_second_factor`. [`handlers.handle`](supabase/functions/hub/handlers.ts),
    [`handlers.dispatch`](supabase/functions/hub/handlers.ts),
    [`handlers.authenticate`](supabase/functions/hub/handlers.ts), [`lib.readConfig`](supabase/functions/hub/lib.ts).
 4. `status` and `devices`: [`cli.runStatus`](cli/user.go), [`cli.runDevices`](cli/user.go),

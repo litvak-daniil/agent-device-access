@@ -30,7 +30,7 @@ import type { Config, Env } from "./lib.ts";
 
 // ---- what the handlers need from the world; times are Unix seconds
 
-/** verifiedFactor: the user has a verified TOTP factor, so an owner's calls need a session that used it (aal2). */
+/** verifiedFactor: the user has a verified TOTP factor, so his calls need a session that used it (aal2). */
 export type User = { id: string; email: string | null; verifiedFactor: boolean };
 /** email: the email the member was added with; his login's email may have changed since. */
 export type Member = { userId: string; email: string; name: string; devices: string[]; kinds: string[]; addedAt: number };
@@ -123,7 +123,7 @@ const ANSWER_RESERVE_BYTES = 256 * 1024; // what an order counts while its answe
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
-  "the owner's calls need a session that used the second factor: log in again with your TOTP code";
+  "your login has a second factor, so the hub takes only a session that used it: log in again with your TOTP code";
 const UNKNOWN_INVITE_TEXT = "the invite is unknown, used or expired: ask the owner for a new one";
 
 // ---- the router
@@ -174,7 +174,9 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
   if (caller !== NO_CALLER) line.user = `${caller.id} aal=${caller.aal ?? "-"}`;
   const call: Call = { caller, config, body: {}, note: line.note };
   try {
-    if (caller.owner && !caller.factorOK) throw new Refusal(403, SECOND_FACTOR_TEXT);
+    // The same rule as the policies of hub_orders and hub_answers: session_meets_second_factor, in
+    // 20261204090000_hub_second_factor_reads.sql.
+    if (caller !== NO_CALLER && !caller.factorOK) throw new Refusal(403, SECOND_FACTOR_TEXT);
     if (route.access === "owner" && !caller.owner) throw new Refusal(403, `${path} is for the owner only`);
     if (route.method === "POST") call.body = await readBody(request);
     return await route.run(call, deps);
@@ -463,6 +465,9 @@ async function memberAddRoute(call: Call, deps: Deps) {
     throw new Refusal(409, `the member ${member.name} was added with that email, which another login has now: ${next}`);
   }
   let userId = member === null ? loginId : member.userId;
+  if (userId !== null && call.config.owners.has(userId)) {
+    throw new Refusal(403, "that is an owner's user: an owner may use every device and takes no rule");
+  }
   const created = userId === null;
   const generated = created && password === undefined ? b64(deps.randomBytes(32)) : null;
   if (userId === null) userId = (await deps.auth.createUser(email, (password as string | undefined) ?? generated!)).id;

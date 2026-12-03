@@ -15,8 +15,7 @@ it did not get from the function is refused by the device.
 ## Parties and keys
 
 1. **Owner**: an Auth user whose id is in the function secret `HUB_OWNERS` (comma-separated user ids). The **owner
-   key** is an Ed25519 seed in the function secret `OWNER_SEED` (b64 of 32 bytes) and nowhere else. When the owner has
-   a verified TOTP factor, every route of his needs a session with `aal2`.
+   key** is an Ed25519 seed in the function secret `OWNER_SEED` (b64 of 32 bytes) and nowhere else.
 2. **Member**: an Auth user with a row in `hub_members`: a person (Google, GitHub, or email and password) or an agent
    (email and password, given to it in two environment variables). A member holds no key. The member's **name** (1–64
    of `A-Z a-z 0-9 _ -`, never `owner` in any case) is the `sub` of the member's orders; the owner's orders carry
@@ -25,6 +24,10 @@ it did not get from the function is refused by the device.
    random password of 32 bytes (b64). It keeps that login and its **node key** (an Ed25519 seed it makes itself) in
    its state directory. It signs every answer.
 4. A device trusts exactly one owner key, the one its invite carried.
+5. **The second factor**: a login with a verified TOTP factor, the owner's or a member's, needs a session that used it
+   (`aal2`, a claim of the access token). The function refuses any other session of that login with 403 on every
+   route, and the policies of `hub_orders` and `hub_answers` show it no row. A login without a verified factor needs
+   no `aal2`; a device's login has no factor.
 
 ## Encoding
 
@@ -98,11 +101,13 @@ the content, of a deleted `hub_orders` row.
    on delete cascade), `device_name`, `asked_by` (uuid, references `auth.users` on delete cascade), `sub`, `kind`,
    `signed` (the order blob), `status` (`new`, `taken`, `answered`, `expired`), `created_at`, `exp`, `taken_at`,
    `answered_at`, `rung_at`. Inserted by the function only. `authenticated` may `select`; the policy shows a row to
-   its device (`device = auth.uid()`) and to its member (`asked_by = auth.uid()`). In the publication
+   its device (`device = auth.uid()`) and to its member (`asked_by = auth.uid()`), and the restrictive policy
+   `hub_orders_second_factor` only to a session that meets the second factor (Parties and keys 5). In the publication
    `supabase_realtime`.
 5. `hub_answers`: `order_id` (primary key, references `hub_orders` on delete cascade), `signed` (the answer blob),
    `created_at`. Inserted only by `node_answer`. `authenticated` may `select` the answer of an order the policy of
-   `hub_orders` shows it. Not in the publication.
+   `hub_orders` shows it, and the restrictive policy `hub_answers_second_factor` only to a session that meets the
+   second factor. Not in the publication.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
    output). One row per order granted or refused, take that took or expired an order, answer, device added, joined or
    removed, member added or removed; a ring writes none, so an order makes at most three rows (the action `ring` stays
@@ -135,16 +140,20 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
 3. `order_ring(p_order_id text) returns text`: only for an order the caller asked (else it raises `not your order`):
    when it is `new`, unexpired and not rung in the last 5 s, it sets `rung_at = now()`, which rings the device's
    doorbell again; otherwise it changes nothing. It writes no audit row. Returns the order's status.
+4. `session_meets_second_factor() returns boolean`: true when the caller's session is `aal2` or his login has no
+   verified factor (Parties and keys 5); the policies `hub_orders_second_factor` and `hub_answers_second_factor` call
+   it. It changes nothing.
 
 ## The function `hub` (`/functions/v1/hub/<route>`)
 
 Called with `apikey: <publishable key>` and, except for `/join`, `Authorization: Bearer <the caller's access token>`;
 `verify_jwt` is off and the function checks the caller with Auth (`GET /auth/v1/user`). JSON in, JSON out; an error is
-`{"error": "<one sentence>"}` with 400 (bad request), 401 (no or bad session), 403 (a rule refuses), 404 (no such
-route, device or member), 405 (a route called with another method), 409 (a name taken), 429 (too many orders in the
-last minute, or the caller's share of the last 24 hours reached), 500 (`hub misconfigured: <what>` when a secret is
-missing or malformed, else `hub internal error; the function log has the cause`). A `POST` without a `Content-Length`
-of at most 65536 bytes is refused with 400 before its body is read.
+`{"error": "<one sentence>"}` with 400 (bad request), 401 (no or bad session), 403 (a rule refuses, or a session
+that did not use the login's second factor, Parties and keys 5), 404 (no such route, device or member), 405 (a route
+called with another method), 409 (a name taken), 429 (too many orders in the last minute, or the caller's share of the
+last 24 hours reached), 500 (`hub misconfigured: <what>` when a secret is missing or malformed, else
+`hub internal error; the function log has the cause`). A `POST` without a `Content-Length` of at most 65536 bytes is
+refused with 400 before its body is read.
 
 1. `POST /order` (member or owner) `{"device","kind","args","agent"?}` → `{"order_id","exp","host_key","last_seen"}`.
    The caller's rule must name the device (or `*`) and the kind; the device must allow the kind; the owner may use
@@ -173,7 +182,7 @@ of at most 65536 bytes is refused with 400 before its body is read.
    rule, no new login, and his orders still `new` that it does not cover (the device or the kind) are deleted in the
    same transaction; his `taken` orders stay. Otherwise it creates the Auth user (email confirmed) when the email has
    none, with `password` or a random one returned once, and adds the row. 409 when a member was added with the email
-   and another login has it now; 400 for the name `owner` in any case.
+   and another login has it now; 400 for the name `owner` in any case; 403 for an owner's user, who is no member.
 7. `POST /members/remove` (owner) `{"email"}` → `{"removed": "<email>"}`: finds the member as `/members/add` does and
    deletes his row and Auth user, which deletes the member's orders.
 8. `GET /members` (owner) → `[{"email","name","devices","kinds","added_at","added_email"?}]`, by name: `email` is the
