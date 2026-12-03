@@ -261,6 +261,32 @@ func TestARefusedPasswordIsLoggedAndTriedAgainLater(t *testing.T) {
 	}
 }
 
+// The listener and the worker may both find the session ended; go test -race catches an outage log they share unlocked.
+func TestTheListenerAndTheWorkerCanSignInAtOnce(t *testing.T) {
+	h := newFakeHub(t)
+	failures := 2
+	h.password = func() (int, string) {
+		if failures > 0 {
+			failures--
+			return 503, `{"message":"down"}`
+		}
+		return 200, sessionReply("at-1", "rt-1", time.Now().Add(time.Hour))
+	}
+	r := prepareNode(t, h, joinedLogin)
+	n, err := open(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() { n.signInUntilDone(context.Background()) })
+	}
+	both.Wait()
+	if n.currentLogin().AccessToken == "" || n.loginFailures.down {
+		t.Fatalf("the login %+v, the outage log still down", n.currentLogin())
+	}
+}
+
 func TestTheSessionIsRefreshedBeforeItExpiresAndSentOnTheChannel(t *testing.T) {
 	h := newFakeHub(t)
 	h.password = func() (int, string) {
