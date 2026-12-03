@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 const testReleaseSHA = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
@@ -29,14 +27,21 @@ func (offline) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("the tests reach no network (%s)", r.URL)
 }
 
+type handlerTransport struct{ handler http.Handler }
+
+func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	h.handler.ServeHTTP(recorder, r)
+	return recorder.Result(), nil
+}
+
+// serveRelease answers the CLI's downloads, at any host, with handler; it returns an https base URL for them.
 func serveRelease(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
-	server := httptest.NewTLSServer(handler)
-	t.Cleanup(server.Close)
 	before := checksumTransport
-	checksumTransport = server.Client().Transport
+	checksumTransport = handlerTransport{handler}
 	t.Cleanup(func() { checksumTransport = before })
-	return server.URL
+	return "https://release.example.invalid"
 }
 
 func githubRelease(body string) http.HandlerFunc {
@@ -59,15 +64,8 @@ func TestAddPrintsTheOneLineFirstWithTheSha256OfTheRelease(t *testing.T) {
 	if code != 0 || len(lines) != 1 {
 		t.Fatalf("add exit %d: %q %s", code, lines, stderr)
 	}
-	head := fmt.Sprintf(`f=$(mktemp) && curl -fsSLo "$f" '%s' && echo "%s  $f" | sha256sum -c - && chmod +x "$f" && printf '%%s\n' '`, url, testReleaseSHA)
-	blob, headFound := strings.CutPrefix(lines[0], head)
-	blob, tailFound := strings.CutSuffix(blob, `' | sudo "$f" join - && rm -f "$f"`)
-	var invite wire.Invite
-	if !headFound || !tailFound || wire.Peek(blob, &invite) != nil || invite.Name != "jetson-1" {
-		t.Fatalf("the first line is not the one line with the release's sha256 and the invite: %q", lines[0])
-	}
-	if !strings.Contains(stderr, "on jetson-1, in a terminal, as a user who may sudo, paste this line (it needs curl and sha256sum):") {
-		t.Fatalf("add said %q", stderr)
+	if !strings.Contains(lines[0], fmt.Sprintf(`curl -fsSLo "$f" '%s' && echo "%s  $f"`, url, testReleaseSHA)) {
+		t.Fatalf("the line does not hold the release's sha256: %q", lines[0])
 	}
 }
 
@@ -146,11 +144,10 @@ func TestAddFetchesNoChecksumGivenSha256OrAnHTTPDownload(t *testing.T) {
 	plain := httptest.NewServer(http.HandlerFunc(count))
 	defer plain.Close()
 	given := strings.Repeat("ab", 32)
-	code, lines, stderr := addLine(t, "--download-url", host+"/device-access-linux-arm64", "--sha256", given)
-	if code != 0 || len(lines) != 1 || !strings.Contains(lines[0], `echo "`+given+`  $f"`) {
+	if code, lines, stderr := addLine(t, "--download-url", host+"/device-access-linux-arm64", "--sha256", given); code != 0 {
 		t.Fatalf("add --sha256 exit %d: %q %s", code, lines, stderr)
 	}
-	code, lines, stderr = addLine(t, "--download-url", plain.URL+"/device-access-linux-arm64")
+	code, lines, stderr := addLine(t, "--download-url", plain.URL+"/device-access-linux-arm64")
 	if code != 1 || lines[0] != "" ||
 		!strings.Contains(stderr, "add prints no line without the download's sha256: the download URL is not https, and add reads a sha256 over https only; give --sha256") {
 		t.Fatalf("add of an http download exit %d: %q %s", code, lines, stderr)

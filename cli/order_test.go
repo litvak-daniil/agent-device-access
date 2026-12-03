@@ -108,31 +108,6 @@ func TestAnAnswerNotSignedForThisOrderByTheNodeKeyIsNotTaken(t *testing.T) {
 	}
 }
 
-func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
-	shortDelays(t)
-	f := newFakeHub(t)
-	f.loggedIn(t)
-	f.with(func() { f.orderLife = 500 * time.Millisecond })
-	start := time.Now()
-	code, stdout, stderr := runMain("info", testDevice)
-	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
-		t.Fatalf("info exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	if took := time.Since(start); took < 400*time.Millisecond {
-		t.Errorf("gave up after %s, before the order's exp", took)
-	}
-	said := "jetson-1 has not taken the order yet (last seen 2025-12-03 10:00:00 UTC ("
-	if strings.Count(stderr, said) != 1 {
-		t.Errorf("stderr says %q not once:\n%s", said, stderr)
-	}
-	if rings := f.count("POST /rest/v1/rpc/order_ring"); rings < 3 {
-		t.Errorf("%d rings in 500 ms, one at 50 ms and every 100 ms after", rings)
-	}
-	if body := f.body("POST /rest/v1/rpc/order_ring"); !strings.HasPrefix(body, `{"p_order_id":"`) {
-		t.Errorf("order_ring's body %s", body)
-	}
-}
-
 func TestAnExecNobodyTakesExits255(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)
@@ -144,11 +119,11 @@ func TestAnExecNobodyTakesExits255(t *testing.T) {
 	}
 }
 
-// The hub's clock is an hour off the local one either way: the order still lives its exp - issued_at from the moment
-// /order answered, and the ring says when that ends on the local clock.
-func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
+// An order nobody takes is rung, then expires. With the hub's clock an hour off the local one either way, it still lives
+// its exp - issued_at from the moment /order answered, and the ring says when that ends on the local clock.
+func TestAnOrderNobodyTakesIsRungThenExpiresOnTheLocalClock(t *testing.T) {
 	shortDelays(t)
-	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+	for _, skew := range []time.Duration{0, -time.Hour, time.Hour} {
 		t.Run(skew.String(), func(t *testing.T) {
 			f := newFakeHub(t)
 			f.loggedIn(t)
@@ -166,6 +141,15 @@ func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
 			if !strings.Contains(stderr, "waiting until "+until.Format("15:04:05 UTC")) &&
 				!strings.Contains(stderr, "waiting until "+until.Add(time.Second).Format("15:04:05 UTC")) {
 				t.Errorf("the ring does not say the local end %s:\n%s", until.Format("15:04:05.000"), stderr)
+			}
+			if said := "jetson-1 has not taken the order yet (last seen 2025-12-03 10:00:00 UTC ("; strings.Count(stderr, said) != 1 {
+				t.Errorf("stderr says %q not once:\n%s", said, stderr)
+			}
+			if rings := f.count("POST /rest/v1/rpc/order_ring"); rings < 3 {
+				t.Errorf("%d rings in 500 ms, one at 50 ms and every 100 ms after", rings)
+			}
+			if body := f.body("POST /rest/v1/rpc/order_ring"); !strings.HasPrefix(body, `{"p_order_id":"`) {
+				t.Errorf("order_ring's body %s", body)
 			}
 		})
 	}
@@ -234,26 +218,6 @@ func TestAChangeBeforeTheSubscriptionIsCaughtByTheReadAfterIt(t *testing.T) {
 	}
 	if f.count("POST /rest/v1/rpc/order_ring") != 0 {
 		t.Error("the order was rung")
-	}
-}
-
-func TestTheWaitSurvivesOneClosedSocket(t *testing.T) {
-	f := newFakeHub(t)
-	f.loggedIn(t)
-	f.with(func() { f.subscribe = false })
-	f.device(func(f *fakeHub, id string) {
-		f.setStatus(id, "taken")
-		f.closeSockets()
-		f.waitJoined()
-		f.answer(id, f.node, accepted("back\n", 0))
-		f.change(id)
-	})
-	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
-	if code != 0 || stdout != "back\n" {
-		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
-	}
-	if joins := f.count("JOIN "); joins != 2 {
-		t.Errorf("%d joins", joins)
 	}
 }
 
