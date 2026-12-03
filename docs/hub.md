@@ -14,9 +14,10 @@ changes and asks first.
    whoever controls the project can run any command on every device. Under Project Settings, API Keys, check that a
    publishable key and a secret key named `default` exist; the function uses `default`.
 2. `supabase login`, then `supabase link --project-ref <ref>` (the ref is in `https://<ref>.supabase.co`).
-3. `supabase db push --remote` applies `supabase/migrations/20261203000000_hub.sql` and
-   `20261203120000_hub_review_fixes.sql`: the tables, the RPCs `node_take`, `node_answer` and `order_ring`, the
-   Realtime publication and the daily retention job.
+3. `supabase db push --remote` applies `supabase/migrations/20261203000000_hub.sql`,
+   `20261203120000_hub_review_fixes.sql` and `20261203140000_hub_limits.sql`: the tables, the RPCs `node_take`,
+   `node_answer` and `order_ring`, the Realtime publication, the daily retention job and the limit of 60 orders a
+   minute per login.
 4. Google login: create an OAuth client in the Google Cloud console (APIs & Services, Credentials, type Web
    application) with the redirect URI `https://<ref>.supabase.co/auth/v1/callback`, then export the two variables
    `config.toml` reads, the secret from a prompt:
@@ -65,7 +66,8 @@ read-only facts.
 1. A person logs in with Google under that email (Supabase links a Google login to the user of the same email), or with
    the password `member add` printed: `device-access login --password '<hub link>'`.
 2. An AI agent gets the two lines `member add` printed (`DEVICE_ACCESS_EMAIL`, `DEVICE_ACCESS_PASSWORD`) and the hub
-   link as `DEVICE_ACCESS_HUB`, as secrets of its environment. One member per agent lets you remove each alone.
+   link as `DEVICE_ACCESS_HUB`, as secrets of its environment. One member per agent lets you remove each alone. Auth
+   sends password resets and magic links to an agent's email, so give it an address of a mailbox you control.
 3. `device-access member remove <email>` deletes the rule, the login and the member's orders at once: the next order is
    refused even from a session that is still open. `member list` shows every rule.
 4. A member whose login's email changed is still found by the email you added them with; `member list` shows the

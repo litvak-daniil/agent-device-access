@@ -69,12 +69,15 @@ export type Db = {
   devices(): Promise<Device[]>;
   invite(tokenSha256: string): Promise<Invite | null>;
   userIdByEmail(email: string): Promise<string | null>;
-  /** "changed": the member, his rule or the device changed since the handler read them; nothing stored. */
-  addOrder(order: NewOrder): Promise<"granted" | "changed">;
+  /**
+   * "changed": the member, his rule or the device changed since the handler read them; "too_many": the caller stored
+   * ORDERS_PER_MINUTE orders in the last minute. Nothing stored for either.
+   */
+  addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many">;
   /** "added" deletes the earlier unused invites of that name. */
   addInvite(by: string, tokenSha256: string, name: string, kinds: string[], exp: number): Promise<"added" | "taken">;
-  /** Deletes the unused invites of that name. */
-  voidInvites(name: string): Promise<void>;
+  /** Deletes the unused invites of that name; how many it deleted. */
+  voidInvites(name: string): Promise<number>;
   /** "unknown": no such invite, or used, or expired; "taken": a device of that name exists. */
   join(tokenSha256: string, userId: string, nodeKey: string): Promise<"joined" | "unknown" | "taken">;
   addMember(by: string, member: NewMember): Promise<"added" | "updated" | "name_taken">;
@@ -106,7 +109,9 @@ export class Refusal extends Error {
   }
 }
 
-const MAX_BODY_CHARS = 64 * 1024;
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_ARGS_BYTES = 16 * 1024;
+const ORDERS_PER_MINUTE = 60; // hub_order_add's limit, supabase/migrations/20261203140000_hub_limits.sql
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
@@ -197,9 +202,13 @@ async function authenticate(request: Request, deps: Deps, config: Config): Promi
   return { id, email: user.email, aal, owner: config.owners.has(id), factorOK: aal === "aal2" || !user.verifiedFactor };
 }
 
+/** The length is checked before the body is read, as /join reads it without a session. */
 async function readBody(request: Request): Promise<Record<string, unknown>> {
+  const length = request.headers.get("content-length");
+  if (length === null || !/^\d+$/.test(length) || Number(length) > MAX_BODY_BYTES) {
+    throw new Refusal(400, `the body needs a Content-Length of at most ${MAX_BODY_BYTES} bytes`);
+  }
   const text = await request.text();
-  if (text.length > MAX_BODY_CHARS) throw new Refusal(400, `the body is over ${MAX_BODY_CHARS} characters`);
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -268,6 +277,9 @@ async function orderRoute(call: Call, deps: Deps) {
   if (typeof kind !== "string" || !KINDS.includes(kind)) throw new Refusal(400, `kind is not one of ${KINDS.join(" ")}`);
   const args = call.body.args;
   if (!isObject(args)) throw new Refusal(400, "args is not a JSON object");
+  if (utf8(JSON.stringify(args)).length > MAX_ARGS_BYTES) {
+    throw new Refusal(400, `args is over ${MAX_ARGS_BYTES} bytes of JSON`);
+  }
   const agent = call.body.agent === undefined || call.body.agent === null ? null : nameField(call.body, "agent");
 
   const member = call.caller.owner ? null : await deps.db.member(call.caller.id);
@@ -305,6 +317,10 @@ async function orderRoute(call: Call, deps: Deps) {
     exp,
   });
   if (outcome === "changed") throw new Refusal(403, "your rule or the device changed a moment ago: nothing was ordered");
+  if (outcome === "too_many") {
+    const text = `you placed ${ORDERS_PER_MINUTE} orders in the last minute, the most the hub takes: try again in a minute`;
+    throw new Refusal(429, text);
+  }
   call.note.push(`order=${orderId} device=${device.name} kind=${kind}`);
   return { order_id: orderId, exp, host_key: device.nodeKey, last_seen: device.lastSeen };
 }
@@ -358,16 +374,16 @@ async function deviceAddRoute(call: Call, deps: Deps) {
 }
 
 /**
- * The unused invites of the name go first, so none joins under it later; deleting the device's Auth user deletes its
- * row and its orders and ends its sessions.
+ * The unused invites of the name go first, so none joins under it later, also of a device that has not joined yet;
+ * deleting the device's Auth user deletes its row and its orders and ends its sessions.
  */
 async function deviceRemoveRoute(call: Call, deps: Deps) {
   const name = nameField(call.body, "name");
+  const voided = await deps.db.voidInvites(name);
   const device = await deps.db.device(name);
-  if (device === null) throw new Refusal(404, `no device ${name}`);
-  await deps.db.voidInvites(name);
-  await deps.auth.deleteUser(device.userId);
-  await deps.db.audit(call.caller.id, "device_remove", { name, user_id: device.userId });
+  if (device === null && voided === 0) throw new Refusal(404, `no device ${name}`);
+  if (device !== null) await deps.auth.deleteUser(device.userId);
+  await deps.db.audit(call.caller.id, "device_remove", { name, user_id: device === null ? null : device.userId });
   call.note.push(`device=${name}`);
   return { removed: name };
 }
@@ -401,6 +417,9 @@ async function joinRoute(call: Call, deps: Deps) {
 async function memberAddRoute(call: Call, deps: Deps) {
   const email = emailField(call.body);
   const name = nameField(call.body, "name");
+  if (name === OWNER_SUB) {
+    throw new Refusal(400, `name ${OWNER_SUB} is the sender of the owner's orders: give the member another name`);
+  }
   check(devicesProblem(call.body.devices));
   check(kindsProblem(call.body.kinds));
   const devices = call.body.devices as string[];

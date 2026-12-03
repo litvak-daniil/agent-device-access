@@ -1,6 +1,7 @@
 // The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes that keep the
-// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql and 20261203120000_hub_review_fixes.sql
-// (supabase/tests/hub_test.sql checks the real ones on Postgres). Run: node --test supabase/functions/hub/*.test.ts
+// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql, 20261203120000_hub_review_fixes.sql and
+// 20261203140000_hub_limits.sql (supabase/tests/hub_test.sql checks the real ones on Postgres). Run:
+// node --test supabase/functions/hub/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -63,7 +64,7 @@ function world(options: { ownerFactor?: boolean } = {}) {
   const orders: NewOrder[] = [];
   const audit: Array<{ actor: string; action: string; detail: Record<string, unknown> }> = [];
   const logs: string[] = [];
-  const state = { orderChanged: false, random: 0, created: 0 };
+  const state = { orderChanged: false, tooMany: false, random: 0, created: 0 };
   const clock = { nowMs: NOW_MS };
 
   const db: Db = {
@@ -99,6 +100,7 @@ function world(options: { ownerFactor?: boolean } = {}) {
     },
     async addOrder(order) {
       if (state.orderChanged) return "changed";
+      if (state.tooMany) return "too_many";
       orders.push(order);
       return "granted";
     },
@@ -109,7 +111,14 @@ function world(options: { ownerFactor?: boolean } = {}) {
       return "added";
     },
     async voidInvites(name) {
-      for (const [hash, invite] of invites) if (invite.name === name && !invite.used) invites.delete(hash);
+      let voided = 0;
+      for (const [hash, invite] of invites) {
+        if (invite.name === name && !invite.used) {
+          invites.delete(hash);
+          voided += 1;
+        }
+      }
+      return voided;
     },
     async join(tokenSha256, userId, nodeKey) {
       const invite = invites.get(tokenSha256);
@@ -175,7 +184,10 @@ async function send(
   const headers: Record<string, string> = { apikey: "sb_publishable_test" };
   if (options.token !== undefined) headers.Authorization = `Bearer ${options.token}`;
   const body = options.raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    headers["Content-Length"] = String(utf8(body).length);
+  }
   const response = await handle(new Request(`http://edge.example.invalid/hub${route}`, { method, headers, body }), w.deps);
   return { status: response.status, body: await response.json() };
 }
@@ -248,6 +260,7 @@ test("an order outside the rule, the device's kinds or the hub is refused and au
     [BOB, { device: "nas", kind: "exec", args: {} }, 404, "no device nas"],
     [BOB, { device: "jetson", kind: "rm", args: {} }, 400, "kind is not one of echo sleep info exec"],
     [BOB, { device: "jetson", kind: "exec", args: [] }, 400, "args is not a JSON object"],
+    [BOB, { device: "jetson", kind: "exec", args: { cmd: "x".repeat(16375) } }, 400, "args is over 16384 bytes of JSON"],
     [BOB, { device: "jetson", kind: "exec", args: {}, agent: "a b" }, 400, "agent is not a name of 1-64 letters, digits, _ or -"],
   ];
   for (const [user, body, status, error] of cases) {
@@ -264,6 +277,24 @@ test("an order whose rule or device changed after the read is refused", async ()
   w.state.orderChanged = true;
   const answer = await send(w, "POST", "/order", { token: token(ANNA), body: { device: "jetson", kind: "echo", args: {} } });
   assert.deepEqual(answer, { status: 403, body: { error: "your rule or the device changed a moment ago: nothing was ordered" } });
+});
+
+test("args of 16384 bytes of JSON make an order", async () => {
+  const w = world();
+  const args = { cmd: "x".repeat(16374) };
+  assert.equal(utf8(JSON.stringify(args)).length, 16384);
+  const answer = await send(w, "POST", "/order", { token: token(BOB), body: { device: "jetson", kind: "exec", args } });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+});
+
+test("an order over the caller's 60 a minute is refused with 429 and audited", async () => {
+  const w = world();
+  w.state.tooMany = true;
+  const answer = await send(w, "POST", "/order", { token: token(ANNA), body: { device: "jetson", kind: "echo", args: {} } });
+  const error = "you placed 60 orders in the last minute, the most the hub takes: try again in a minute";
+  assert.deepEqual(answer, { status: 429, body: { error } });
+  assert.equal(w.orders.length, 0);
+  assert.deepEqual(w.audit, [{ actor: ANNA, action: "refuse", detail: { route: "/order", status: 429, reason: error } }]);
 });
 
 // ---- the caller
@@ -299,6 +330,21 @@ test("no token, a token Auth refuses, an unknown route, a wrong method, a bad bo
     status: 400,
     body: { error: "the body is not a JSON object" },
   });
+});
+
+test("a body without a Content-Length, or with one over 64 KiB, is refused before it is read", async () => {
+  const join = JSON.stringify({ token: b64(new Uint8Array(32)), node_key: b64(new Uint8Array(32)) });
+  const big = JSON.stringify({ token: "x".repeat(65537 - 12) });
+  assert.equal(utf8(big).length, 65537);
+  for (const [body, length] of [[join, null], [big, "65537"]]) {
+    const w = world();
+    const headers: Record<string, string> = { apikey: "sb_publishable_test", "Content-Type": "application/json" };
+    if (length !== null) headers["Content-Length"] = length;
+    const request = new Request("http://edge.example.invalid/hub/join", { method: "POST", headers, body });
+    const response = await handle(request, w.deps);
+    assert.deepEqual([response.status, await response.json()], [400, { error: "the body needs a Content-Length of at most 65536 bytes" }]);
+    assert.equal(request.bodyUsed, false, `the body of ${length ?? "no"} Content-Length is not read`);
+  }
 });
 
 test("a missing secret answers 500 with its name; an upstream failure 500 without its cause", async () => {
@@ -445,6 +491,25 @@ test("/devices/remove deletes the device's Auth user and audits it", async () =>
   });
 });
 
+test("/devices/remove of a device that has not joined voids its invite; with no invite either it answers 404", async () => {
+  const w = world();
+  const invite = await opened((await addDevice(w)).body.invite);
+  assert.deepEqual(await send(w, "POST", "/devices/remove", { token: token(OWNER), body: { name: "nas" } }), {
+    status: 200,
+    body: { removed: "nas" },
+  });
+  assert.equal(w.invites.size, 0);
+  assert.deepEqual(w.audit, [{ actor: OWNER, action: "device_remove", detail: { name: "nas", user_id: null } }]);
+  assert.deepEqual(await send(w, "POST", "/join", { body: { token: invite.token, node_key: b64(new Uint8Array(32).fill(0x33)) } }), {
+    status: 401,
+    body: { error: "the invite is unknown, used or expired: ask the owner for a new one" },
+  });
+  assert.deepEqual(await send(w, "POST", "/devices/remove", { token: token(OWNER), body: { name: "nas" } }), {
+    status: 404,
+    body: { error: "no device nas" },
+  });
+});
+
 test("a new invite for a name voids the earlier unused one", async () => {
   const w = world();
   const nodeKey = b64(new Uint8Array(32).fill(0x33));
@@ -528,11 +593,13 @@ test("/members/add refuses a taken name (undoing the user it made) and bad field
     [{ devices: [] }, "devices names no device"],
     [{ kinds: ["sudo"] }, 'the unknown kind "sudo"'],
     [{ password: "short" }, "password is not 8 to 72 bytes"],
+    [{ name: "owner" }, "name owner is the sender of the owner's orders: give the member another name"],
   ];
   for (const [change, error] of cases) {
     const body = { email: "new@example.invalid", name: "new", devices: ["*"], kinds: ["info"], ...change };
     assert.deepEqual(await send(w, "POST", "/members/add", { token: token(OWNER), body }), { status: 400, body: { error } });
   }
+  assert.equal(w.users.size, users, "a refused add makes no login");
 });
 
 test("/members/remove deletes the member's Auth user; never an owner's", async () => {

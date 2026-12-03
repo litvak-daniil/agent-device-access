@@ -1,14 +1,14 @@
 -- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"), as the
--- migrations 20261203000000_hub.sql and 20261203120000_hub_review_fixes.sql leave them: pgTAP scenarios that
--- `supabase test db` runs in this one transaction and rolls back. A caller is played by `set local role` and the
--- claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as the function hub's
--- service role calls them.
+-- migrations 20261203000000_hub.sql, 20261203120000_hub_review_fixes.sql and 20261203140000_hub_limits.sql leave them:
+-- pgTAP scenarios that `supabase test db` runs in this one transaction and rolls back. A caller is played by
+-- `set local role` and the claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as
+-- the function hub's service role calls them.
 -- Run: supabase start, supabase db reset, supabase test db (supabase/README.md).
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(108);
+select plan(118);
 
 -- ---- the users: an owner, members anna and bob, eve (no member), the devices sql-jetson and sql-pi
 
@@ -325,9 +325,18 @@ select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('
           'taken', 'no invite while sql-new exists');
 select is((select count(*)::integer from public.hub_invites where token_sha256 = repeat('9', 64)), 1,
           'an invite refused as taken voids nothing');
-select lives_ok($$select public.hub_invites_void('sql-new')$$, 'hub_invites_void runs');
+select is(public.hub_invites_void('sql-new'), 1, 'hub_invites_void deletes the unused invite and counts it');
 select is((select array_agg(token_sha256 order by token_sha256) from public.hub_invites where name = 'sql-new'),
           array[repeat('b', 64), repeat('e', 64)], 'hub_invites_void deleted the unused invite and kept the used ones');
+select is(public.hub_invites_void('sql-new'), 0, 'a second hub_invites_void finds none');
+
+-- A device removed before it joined: its invite is voided and no longer joins.
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('3', 64), 'sql-pending', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'an invite for sql-pending');
+select is(public.hub_invites_void('sql-pending'), 1, 'hub_invites_void counts the invite of a device not joined');
+select is(public.hub_join(repeat('3', 64), '00000000-0000-4000-8000-0000000000e0', rpad('pending', 43, 'k')), 'unknown',
+          'the voided invite of a device not joined does not join');
 
 -- ---- 8. members
 
@@ -367,6 +376,9 @@ select throws_ok($$select public.hub_member_of_email('sql-dup@example.invalid')$
 select is((select array_agg(tablename::text) from pg_catalog.pg_publication_tables
            where pubname = 'supabase_realtime' and schemaname = 'public' and tablename like 'hub\_%'),
           array['hub_orders'], 'hub_orders, and no other hub table, is in the publication supabase_realtime');
+select is((select array[pubinsert, pubupdate, pubdelete] from pg_catalog.pg_publication
+           where pubname = 'supabase_realtime'),
+          array[true, true, false], 'no delete of hub_orders reaches Realtime, which checks no policy on it');
 select is((select array_agg(schedule || ' ' || command) from cron.job where jobname = 'hub-orders-retention'),
           array['17 3 * * * select public.hub_retention()'], 'one job, once a day, runs hub_retention');
 
@@ -412,6 +424,24 @@ select is(public.node_take('v-test') -> 'orders',
           'the third take takes the last');
 select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'a fourth take takes none');
 reset role;
+
+-- ---- 11. at most 60 orders per caller in the last minute
+
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp)
+select md5('carl-' || i), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000c0',
+       'sql-carl', 'echo', 'blob', now() + interval '300 seconds'
+from generate_series(1, 59) as i;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('e', 32), 'sql-jetson', 'echo'),
+          'granted', 'carl''s 60th order of the minute is granted');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('f', 32), 'sql-jetson', 'echo'),
+          'too_many', 'his 61st is refused');
+select is((select count(*)::integer from public.hub_orders where order_id = repeat('f', 32)), 0,
+          'an order refused as too many is not stored');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('0', 32), 'sql-jetson', 'echo'),
+          'granted', 'another caller''s orders are counted apart');
+update public.hub_orders set created_at = now() - interval '61 seconds' where order_id = md5('carl-1');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('8', 32), 'sql-jetson', 'echo'),
+          'granted', 'an order older than a minute is not counted');
 
 select * from finish();
 rollback;
