@@ -1,6 +1,5 @@
-// The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes that keep the
-// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql, 20261203120000_hub_review_fixes.sql and
-// 20261203140000_hub_limits.sql (supabase/tests/hub_test.sql checks the real ones on Postgres). Run:
+// The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes of the SQL
+// functions in supabase/migrations, which supabase/tests/hub_test.sql checks on Postgres. Run:
 // node --test supabase/functions/hub/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -511,8 +510,8 @@ test("/devices/remove of a device that has not joined voids its invite; with no 
 });
 
 test("/devices/remove voids the unused invites of the name, so an older invite cannot join under it later", async () => {
-  // Two invites of nas both unused, as before 20261203120000_hub_review_fixes.sql (or two adds at once): the second
-  // joins, the owner removes nas, and the holder of the first tries to join as nas with a key of his own.
+  // Two unused invites of nas (the first, voided by the second add, is put back): the second joins, the owner removes
+  // nas, and the holder of the first tries to join as nas with a key of his own.
   const w = world();
   const first = await opened((await addDevice(w)).body.invite);
   const firstHash = await sha256Hex(first.token);
@@ -621,8 +620,6 @@ test("GET /members lists the members by name, with their logins' emails and the 
     { email: "bob@example.invalid", name: "bob", devices: ["*"], kinds: ["exec"], added_at: 2 },
   ]);
 });
-
-// A member whose login changed its email in Auth: the member's row still has the email he was added with.
 
 test("/members/add narrows a member whose login changed its email, by either email, without a new login", async () => {
   const w = world();

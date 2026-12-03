@@ -1,6 +1,5 @@
--- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"), as the
--- migrations 20261203000000_hub.sql, 20261203120000_hub_review_fixes.sql and 20261203140000_hub_limits.sql leave them:
--- pgTAP scenarios that `supabase test db` runs in this one transaction and rolls back. A caller is played by
+-- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"): pgTAP
+-- scenarios that `supabase test db` runs in this one transaction and rolls back. A caller is played by
 -- `set local role` and the claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as
 -- the function hub's service role calls them.
 -- Run: supabase start, supabase db reset, supabase test db (CONTRIBUTING.md).
@@ -10,7 +9,7 @@ set local search_path = extensions, public;
 
 select plan(117);
 
--- ---- the users: an owner, members anna and bob, eve (no member), the devices sql-jetson and sql-pi
+-- ---- the users, devices and members the scenarios start from
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-00000000000a', 'sql-owner@example.invalid'),
@@ -149,7 +148,6 @@ select ok(not has_function_privilege('service_role', 'public.hub_retention()', '
 
 -- ---- 3. node_take
 
--- o6: an order of sql-jetson whose exp passed before the take.
 select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('6', 32), 'sql-jetson', 'echo', -10),
           'granted', 'an order that expires before the take is stored');
 
@@ -243,7 +241,6 @@ select ok((select rung_at is not null from public.hub_orders where order_id = re
 select ok((select rung_at is null from public.hub_orders where order_id = repeat('3', 32)),
           'a taken order is not rung');
 
--- A ring less than 5 s after the last one changes nothing and writes no audit row.
 create temp table first_ring as select rung_at from public.hub_orders where order_id = repeat('2', 32);
 select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
 set local role authenticated;
@@ -302,7 +299,6 @@ select is(public.hub_join(repeat('d', 64), '00000000-0000-4000-8000-0000000000e0
 select is(public.hub_join(repeat('e', 64), '00000000-0000-4000-8000-0000000000e0', rpad('dup', 43, 'k')), 'taken',
           'a second invite of a name that joined meanwhile is refused');
 
--- A new invite for a name voids the earlier unused ones.
 select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('1', 64), 'sql-void', '{echo}',
                                 extract(epoch from now())::double precision + 3600),
           'added', 'an invite for sql-void');
@@ -316,8 +312,7 @@ select is(public.hub_join(repeat('1', 64), '00000000-0000-4000-8000-0000000000d4
 select is(public.hub_join(repeat('2', 64), '00000000-0000-4000-8000-0000000000d4', rpad('void', 43, 'k')), 'joined',
           'the newest invite joins');
 
--- Removing a device voids the unused invites of its name: one left from before 20261203120000_hub_review_fixes.sql,
--- or from two adds at once.
+-- An unused invite of a joined name is inserted directly: hub_invite_add refuses that name.
 insert into public.hub_invites (token_sha256, name, kinds, created_by, exp) values
   (repeat('9', 64), 'sql-new', '{echo}', '00000000-0000-4000-8000-00000000000a', now() + interval '1 hour');
 select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('f', 64), 'sql-new', '{echo}',
@@ -330,7 +325,6 @@ select is((select array_agg(token_sha256 order by token_sha256) from public.hub_
           array[repeat('b', 64), repeat('e', 64)], 'hub_invites_void deleted the unused invite and kept the used ones');
 select is(public.hub_invites_void('sql-new'), 0, 'a second hub_invites_void finds none');
 
--- A device removed before it joined: its invite is voided and no longer joins.
 select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('3', 64), 'sql-pending', '{echo}',
                                 extract(epoch from now())::double precision + 3600),
           'added', 'an invite for sql-pending');
@@ -379,7 +373,6 @@ select is((select array_agg(tablename::text) from pg_catalog.pg_publication_tabl
 select is((select array_agg(schedule || ' ' || command) from cron.job where jobname = 'hub-orders-retention'),
           array['17 3 * * * select public.hub_retention()'], 'one job, once a day, runs hub_retention');
 
--- hub_retention: an order created 8 days ago, and audit rows 91 and 89 days old.
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at) values
   (repeat('a', 32), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a1',
    'sql-anna', 'echo', 'blob-old', now() - interval '8 days' + interval '300 seconds', now() - interval '8 days');
