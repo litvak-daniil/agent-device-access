@@ -17,6 +17,8 @@ var (
 	ringAfter   = 5 * time.Second  // not taken this long after /order answered: ring the device's doorbell
 	ringEvery   = 30 * time.Second // and again while it stays new
 	answerGrace = 30 * time.Second // a taken order's answer may come until exp + timeout_s + answerGrace
+	// After any close of the socket, the next attempt waits this long (CONTRACT.md, "Realtime"); a join resets it.
+	reconnectBackoff = []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second}
 )
 
 // placed is POST /order's reply; LastSeen is 0 when the device was never seen.
@@ -32,7 +34,7 @@ type placed struct {
 const maxOrderLife = time.Hour
 
 // orderWait follows one order from its row in hub_orders to its answer. Its socket's frames are only doorbells: it
-// acts on the row it then reads.
+// acts on the row it then reads. A closed socket is opened again with backoff until the wait ends; ch is nil meanwhile.
 //
 // Its deadlines are on the local clock and do not depend on it agreeing with the hub's: exp is the moment /order
 // answered plus the order's life, exp - issued_at of the signed order, both of the hub's clock.
@@ -48,7 +50,8 @@ type orderWait struct {
 	placedAt    time.Time // when /order answered, on the local clock
 	exp         time.Time // the order's exp on the local clock; zero until the first read of its row
 	status      string
-	reconnected bool
+	failures    int       // closes of the socket since it last joined
+	reconnectAt time.Time // when ch is nil: the next attempt to open the socket
 }
 
 // order asks the hub to sign an order and waits for the device's answer, which it takes only when the device's node
@@ -87,13 +90,11 @@ func (e *env) order(device, kind string, args map[string]any, agent string, time
 	if _, err := wire.PublicKey(w.placed.HostKey); err != nil {
 		return wire.Answer{}, fmt.Errorf("the hub's reply to /order names the node key %q of %s: %w", w.placed.HostKey, device, err)
 	}
-	// The first read gives the order's life, so the deadlines; reconnect reads too.
 	if listenErr != nil {
-		err = w.reconnect(listenErr)
-	} else {
-		err = w.read()
+		w.lost()
 	}
-	if err != nil {
+	// The first read gives the order's life, so the deadlines.
+	if err := w.read(); err != nil {
 		return wire.Answer{}, err
 	}
 	return w.wait()
@@ -140,10 +141,17 @@ func (w *orderWait) wait() (wire.Answer, error) {
 			ringAt, rung = now.Add(ringEvery), true
 		case !now.Before(refreshAt):
 			err = w.refresh()
-		case w.status == "new":
-			err = w.next(earliest(end, refreshAt, ringAt))
+		case w.ch == nil && !now.Before(w.reconnectAt):
+			err = w.reconnect()
 		default:
-			err = w.next(earliest(end, refreshAt))
+			wake := earliest(end, refreshAt)
+			if w.status == "new" {
+				wake = earliest(wake, ringAt)
+			}
+			if w.ch == nil {
+				wake = earliest(wake, w.reconnectAt)
+			}
+			err = w.next(wake)
 		}
 		if err != nil {
 			return wire.Answer{}, err
@@ -160,10 +168,14 @@ func earliest(first time.Time, others ...time.Time) time.Time {
 	return first
 }
 
-// next handles the next event of the socket, or returns at wake.
+// next handles the next event of the socket, or returns at wake; with the socket closed it only waits.
 func (w *orderWait) next(wake time.Time) error {
 	ctx, cancel := context.WithDeadline(w.ctx, wake)
 	defer cancel()
+	if w.ch == nil {
+		<-ctx.Done()
+		return nil
+	}
 	event, err := w.ch.Next(ctx)
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil
@@ -172,6 +184,8 @@ func (w *orderWait) next(wake time.Time) error {
 		return err
 	}
 	switch event.Kind {
+	case hub.Joined:
+		w.failures = 0
 	case hub.Subscribed:
 		return w.read()
 	case hub.Changed:
@@ -182,24 +196,43 @@ func (w *orderWait) next(wake time.Time) error {
 			return w.read()
 		}
 	case hub.Closed:
-		return w.reconnect(event.Err)
+		w.lost()
 	}
 	return nil
 }
 
-// reconnect opens the socket once more after it closed, and reads the row: a change may have come meanwhile.
-func (w *orderWait) reconnect(why error) error {
-	if w.reconnected {
-		return fmt.Errorf("the hub's realtime closed twice (%v); order %s may still run on %s", why, w.placed.OrderID, w.device)
-	}
-	w.reconnected = true
+// lost closes what is left of the socket and sets the next attempt to open it, after the backoff of this many closes.
+// The wait goes on without a reason: the row is read after each attempt and before the wait gives up, and says what
+// still fails.
+func (w *orderWait) lost() {
 	if w.ch != nil {
 		w.ch.Close()
+		w.ch = nil
 	}
+	w.reconnectAt = time.Now().Add(reconnectBackoff[min(w.failures, len(reconnectBackoff)-1)])
+	w.failures++
+}
+
+// reconnect opens the socket again and reads the row, which may have changed while no frame could come. A socket that
+// does not open is tried again after the next backoff, and so is a read that does not reach the hub.
+func (w *orderWait) reconnect() error {
 	if err := w.listen(); err != nil {
-		return fmt.Errorf("the hub's realtime closed (%v) and does not open again (%w); order %s may still run on %s", why, err, w.placed.OrderID, w.device)
+		w.lost()
 	}
-	return w.read()
+	rows, err := w.fetch()
+	switch {
+	case err != nil && retryable(err):
+		return nil
+	case err != nil:
+		return refused(err)
+	}
+	return w.apply(rows)
+}
+
+// retryable is a failure to reach the hub, or its 5xx or 429: trying again later may help. A refusal is final.
+func retryable(err error) bool {
+	var refusal *hub.Error
+	return !errors.As(err, &refusal) || refusal.Status >= 500 || refusal.Status == http.StatusTooManyRequests
 }
 
 // refresh renews the session before its access token expires and gives the socket the new one, as Realtime closes a
@@ -210,8 +243,10 @@ func (w *orderWait) refresh() error {
 		return err
 	}
 	w.s = s
-	if err := w.ch.SetToken(s.AccessToken); err != nil {
-		return w.reconnect(err)
+	if w.ch != nil {
+		if err := w.ch.SetToken(s.AccessToken); err != nil {
+			w.lost()
+		}
 	}
 	return nil
 }
@@ -232,15 +267,29 @@ func (w *orderWait) ring(say bool) error {
 	return nil
 }
 
-// read reads the order's row; its signed order must name the device and the node key /order answered.
+// read reads the order's row and takes its status.
 func (w *orderWait) read() error {
-	var rows []struct {
-		Status string `json:"status"`
-		Signed string `json:"signed"`
-	}
-	if err := w.c.Select(w.ctx, w.s.AccessToken, "hub_orders", "order_id=eq."+w.placed.OrderID+"&select=status,signed", &rows); err != nil {
+	rows, err := w.fetch()
+	if err != nil {
 		return refused(err)
 	}
+	return w.apply(rows)
+}
+
+type orderRow struct {
+	Status string `json:"status"`
+	Signed string `json:"signed"`
+}
+
+func (w *orderWait) fetch() ([]orderRow, error) {
+	var rows []orderRow
+	err := w.c.Select(w.ctx, w.s.AccessToken, "hub_orders", "order_id=eq."+w.placed.OrderID+"&select=status,signed", &rows)
+	return rows, err
+}
+
+// apply takes the status of the row read; its signed order must name the device, the node key and the exp /order
+// answered.
+func (w *orderWait) apply(rows []orderRow) error {
 	if len(rows) != 1 {
 		return fmt.Errorf("the hub shows no order %s any more: the device or your login was removed meanwhile", w.placed.OrderID)
 	}

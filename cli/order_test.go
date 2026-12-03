@@ -246,6 +246,57 @@ func TestTheWaitSurvivesOneClosedSocket(t *testing.T) {
 	}
 }
 
+// CONTRACT.md "Realtime": after any close the CLI reconnects with backoff, and reads the row after each reconnect.
+func TestTheWaitReconnectsAfterEveryCloseAndReadsTheRowEachTime(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.subscribe = false }) // no read follows a subscription: only the reconnects and the frames read
+	f.device(func(f *fakeHub, id string) {
+		f.setStatus(id, "taken")
+		for range 3 {
+			f.closeSockets()
+			f.waitJoined()
+		}
+		f.answer(id, f.node, accepted("after three closes\n", 0))
+		f.change(id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "after three closes\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if joins, reads := f.count("JOIN "), f.count("GET /rest/v1/hub_orders?"); joins != 4 || reads < 5 {
+		t.Errorf("%d joins and %d reads of the row; want 4 joins, and a read after /order, after each reconnect and on the change", joins, reads)
+	}
+}
+
+// With Realtime down for the whole wait, the reads after the attempts to reconnect find the answer before the deadline.
+func TestAWaitWithoutRealtimeFindsTheAnswerByTheReadsAfterItsAttempts(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() {
+		f.noSocket = true
+		f.onOrder = func(f *fakeHub, id string) {
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				f.answer(id, f.node, accepted("no doorbell\n", 0))
+			}()
+		}
+	})
+	start := time.Now()
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "no doorbell\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the answer came after %s: the reads after the attempts did not find it", took)
+	}
+	if f.count("JOIN ") != 0 {
+		t.Error("a socket joined while Realtime was down")
+	}
+}
+
 func TestTheWaitRefreshesTheSessionAndGivesTheSocketItsToken(t *testing.T) {
 	f := newFakeHub(t)
 	f.with(func() { f.life = refreshBefore + 2*time.Second })
