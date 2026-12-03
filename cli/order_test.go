@@ -297,6 +297,65 @@ func TestAWaitWithoutRealtimeFindsTheAnswerByTheReadsAfterItsAttempts(t *testing
 	}
 }
 
+// waitFor polls until condition holds, for the device's steps.
+func waitFor(t *testing.T, condition func() bool) {
+	for deadline := time.Now().Add(5 * time.Second); !condition(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Error("not within 5 s")
+			return
+		}
+	}
+}
+
+func TestAReadThatDoesNotReachTheHubIsTriedAgain(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.subscribe = false }) // only the change frames lead to the reads
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("GET /rest/v1/hub_orders?") > 0 }) // the read that gives the deadlines
+		f.with(func() { f.down["GET /rest/v1/hub_orders"] = 2 })
+		takeAndAnswer(f.node, accepted("after two 503\n", 0))(f, id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "after two 503\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestARingThatDoesNotReachTheHubIsRungAgain(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.down["POST /rest/v1/rpc/order_ring"] = 1 })
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("POST /rest/v1/rpc/order_ring") > 1 })
+		takeAndAnswer(f.node, accepted("rung twice\n", 0))(f, id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "rung twice\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestAWaitWhoseReadsNeverReachTheHubSaysSoAtItsDeadline(t *testing.T) {
+	shortDelays(t)
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.orderLife = 300 * time.Millisecond })
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("GET /rest/v1/hub_orders?") > 0 })
+		f.with(func() { f.down["GET /rest/v1/hub_orders"] = 1000 })
+		f.setStatus(id, "taken")
+		f.change(id)
+	})
+	code, _, stderr := runMain("exec", testDevice, "--timeout-s", "1", "--", "true")
+	if code != 1 || !strings.Contains(stderr, "the hub could not be reached to read order ") || !strings.Contains(stderr, "503") {
+		t.Fatalf("exec exit %d, stderr %q", code, stderr)
+	}
+}
+
 func TestTheWaitRefreshesTheSessionAndGivesTheSocketItsToken(t *testing.T) {
 	f := newFakeHub(t)
 	f.with(func() { f.life = refreshBefore + 2*time.Second })

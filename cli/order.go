@@ -52,6 +52,9 @@ type orderWait struct {
 	status      string
 	failures    int       // closes of the socket since it last joined
 	reconnectAt time.Time // when ch is nil: the next attempt to open the socket
+	readErr     error     // the last read's failure to reach the hub; nil once a read reached it
+	readFails   int
+	readAgainAt time.Time // when readErr is set: the next read
 }
 
 // order asks the hub to sign an order and waits for the device's answer, which it takes only when the device's node
@@ -129,13 +132,18 @@ func (w *orderWait) wait() (wire.Answer, error) {
 		switch {
 		case !now.Before(end):
 			before := w.status
-			if err = w.read(); err == nil && w.status == before {
+			if err = w.read(); err == nil && w.readErr != nil {
+				return wire.Answer{}, fmt.Errorf("the hub could not be reached to read order %s by its deadline: %w", w.placed.OrderID, w.readErr)
+			}
+			if err == nil && w.status == before {
 				if before == "new" {
 					return wire.Answer{}, w.expired()
 				}
 				return wire.Answer{}, fmt.Errorf("taken, no answer: %s took order %s and sent no answer within %s of its expiry",
 					w.device, w.placed.OrderID, durationText(w.timeout+answerGrace))
 			}
+		case w.readErr != nil && !now.Before(w.readAgainAt):
+			err = w.read()
 		case w.status == "new" && !now.Before(ringAt):
 			err = w.ring(!rung)
 			ringAt, rung = now.Add(ringEvery), true
@@ -150,6 +158,9 @@ func (w *orderWait) wait() (wire.Answer, error) {
 			}
 			if w.ch == nil {
 				wake = earliest(wake, w.reconnectAt)
+			}
+			if w.readErr != nil {
+				wake = earliest(wake, w.readAgainAt)
 			}
 			err = w.next(wake)
 		}
@@ -218,19 +229,12 @@ func (w *orderWait) lost() {
 }
 
 // reconnect opens the socket again and reads the row, which may have changed while no frame could come. A socket that
-// does not open is tried again after the next backoff, and so is a read that does not reach the hub.
+// does not open is tried again after the next backoff.
 func (w *orderWait) reconnect() error {
 	if err := w.listen(); err != nil {
 		w.lost()
 	}
-	rows, err := w.fetch()
-	switch {
-	case err != nil && retryable(err):
-		return nil
-	case err != nil:
-		return refused(err)
-	}
-	return w.apply(rows)
+	return w.read()
 }
 
 // retryable is a failure to reach the hub, or its 5xx or 429: trying again later may help. A refusal is final.
@@ -255,10 +259,15 @@ func (w *orderWait) refresh() error {
 	return nil
 }
 
-// ring rings the device's doorbell again; order_ring answers the order's status.
+// ring rings the device's doorbell again; order_ring answers the order's status. A ring that does not reach the hub
+// waits for the next.
 func (w *orderWait) ring(say bool) error {
 	var status string
-	if err := w.c.RPC(w.ctx, w.s.AccessToken, "order_ring", map[string]string{"p_order_id": w.placed.OrderID}, &status); err != nil {
+	err := w.c.RPC(w.ctx, w.s.AccessToken, "order_ring", map[string]string{"p_order_id": w.placed.OrderID}, &status)
+	if err != nil && retryable(err) {
+		return nil
+	}
+	if err != nil {
 		return refused(err)
 	}
 	if status != "new" {
@@ -271,12 +280,19 @@ func (w *orderWait) ring(say bool) error {
 	return nil
 }
 
-// read reads the order's row and takes its status.
+// read reads the order's row and takes its status. Once the deadlines are known, a read that does not reach the hub is
+// tried again after a backoff, until the wait ends.
 func (w *orderWait) read() error {
 	rows, err := w.fetch()
+	if err != nil && retryable(err) && !w.exp.IsZero() {
+		w.readErr, w.readAgainAt = err, time.Now().Add(reconnectBackoff[min(w.readFails, len(reconnectBackoff)-1)])
+		w.readFails++
+		return nil
+	}
 	if err != nil {
 		return refused(err)
 	}
+	w.readErr, w.readFails = nil, 0
 	return w.apply(rows)
 }
 
