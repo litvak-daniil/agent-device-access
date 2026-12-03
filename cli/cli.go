@@ -1,5 +1,5 @@
 // Package cli is the command line of the owner, a member and the device (CONTRACT.md, "The CLI").
-// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 for any failure of its own, as ssh does.
+// Exit codes: 0 done, 1 error, 2 usage; exec ends with the device's code, or 255 for any other failure, as ssh does.
 package cli
 
 import (
