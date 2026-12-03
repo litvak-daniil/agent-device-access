@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(117);
+select plan(132);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -432,6 +432,72 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', 
 update public.hub_orders set created_at = now() - interval '61 seconds' where order_id = md5('carl-1');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('8', 32), 'sql-jetson', 'echo'),
           'granted', 'an order older than a minute is not counted');
+
+-- ---- 12. a narrowed rule deletes the member's new orders it does not cover; taken orders and others' orders stay
+
+insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000f0', 'sql-fred@example.invalid');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000f0',
+                                'sql-fred@example.invalid', 'sql-fred', '{*}', '{echo,exec}'), 'added', 'fred is added');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000f0', 'sql-fred', md5('fred-keep'), 'sql-jetson', 'echo')
+          || pg_temp.order_add('00000000-0000-4000-8000-0000000000f0', 'sql-fred', md5('fred-kind'), 'sql-jetson', 'exec')
+          || pg_temp.order_add('00000000-0000-4000-8000-0000000000f0', 'sql-fred', md5('fred-device'), 'sql-void', 'echo')
+          || pg_temp.order_add('00000000-0000-4000-8000-0000000000f0', 'sql-fred', md5('fred-taken'), 'sql-jetson', 'exec')
+          || pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-void'), 'sql-void', 'echo'),
+          'grantedgrantedgrantedgrantedgranted', 'four orders of fred and one of the owner');
+update public.hub_orders set status = 'taken', taken_at = now() where order_id = md5('fred-taken');
+
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000f0',
+                                'sql-fred@example.invalid', 'sql-fred', '{sql-jetson}', '{echo}'), 'updated',
+          'the owner narrows fred to echo on sql-jetson');
+select is((select array_agg(order_id || ' ' || status order by order_id) from public.hub_orders
+           where asked_by = '00000000-0000-4000-8000-0000000000f0'),
+          (select array_agg(id || ' ' || status order by id)
+           from (values (md5('fred-keep'), 'new'), (md5('fred-taken'), 'taken')) as kept (id, status)),
+          'the new orders of another kind or device are deleted; the covered one and the taken one stay');
+select is((select count(*)::integer from public.hub_orders where order_id = md5('owner-void')), 1,
+          'the owner''s order on a device fred lost stays');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000f0',
+                                'sql-fred@example.invalid', 'sql-fred', '{*}', '{echo,exec}'), 'updated',
+          'the owner widens fred again');
+select is((select count(*)::integer from public.hub_orders where asked_by = '00000000-0000-4000-8000-0000000000f0'), 2,
+          'a wider rule deletes nothing');
+select is((select array_agg(detail ->> 'orders_deleted' order by id) from public.hub_audit
+           where action = 'member_add' and detail ->> 'user_id' = '00000000-0000-4000-8000-0000000000f0'),
+          array['0', '2', '0'], 'each member_add audit row counts the orders it deleted');
+
+-- ---- 13. at most 60 refusal rows per actor per minute, whoever writes them
+
+insert into public.hub_audit (actor, action, detail)
+select '00000000-0000-4000-8000-0000000000e0', 'refuse', jsonb_build_object('n', i) from generate_series(1, 61) as i;
+select is((select count(*)::integer from public.hub_audit
+           where actor = '00000000-0000-4000-8000-0000000000e0' and action = 'refuse'), 60,
+          'of 61 refusal rows of eve in a minute, 60 are written');
+set local role service_role;
+select lives_ok($$insert into public.hub_audit (actor, action, detail)
+                  values ('00000000-0000-4000-8000-0000000000e0', 'refuse', '{"n": 62}')$$,
+                'the service role''s insert of the 62nd refusal row succeeds');
+reset role;
+select is((select count(*)::integer from public.hub_audit
+           where actor = '00000000-0000-4000-8000-0000000000e0' and action = 'refuse'), 60,
+          'and writes no row');
+insert into public.hub_audit (actor, action) values
+  ('00000000-0000-4000-8000-0000000000a1', 'refuse'), ('00000000-0000-4000-8000-0000000000e0', 'ring');
+select is((select count(*)::integer from public.hub_audit
+           where actor = '00000000-0000-4000-8000-0000000000a1' and action = 'refuse'), 1,
+          'another actor''s refusals are counted apart');
+select is((select count(*)::integer from public.hub_audit
+           where actor = '00000000-0000-4000-8000-0000000000e0' and action = 'ring'), 1,
+          'other actions of eve are not bounded');
+update public.hub_audit set at = now() - interval '61 seconds'
+where id = (select min(id) from public.hub_audit where actor = '00000000-0000-4000-8000-0000000000e0' and action = 'refuse');
+insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000e0', 'refuse');
+select is((select count(*)::integer from public.hub_audit
+           where actor = '00000000-0000-4000-8000-0000000000e0' and action = 'refuse'), 61,
+          'a refusal row older than a minute is not counted');
+select ok(not has_function_privilege('service_role', 'public.hub_audit_refusal_bound()', 'execute')
+          and not has_function_privilege('authenticated', 'public.hub_audit_refusal_bound()', 'execute')
+          and not has_function_privilege('anon', 'public.hub_audit_refusal_bound()', 'execute'),
+          'the trigger function is executable by no API role');
 
 select * from finish();
 rollback;

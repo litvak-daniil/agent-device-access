@@ -170,7 +170,8 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
     return await route.run(call, deps);
   } catch (error) {
     if (error instanceof Refusal && caller !== NO_CALLER) {
-      // Best effort: a failed audit write goes to the log line, the refusal still goes out.
+      // Best effort: a failed audit write goes to the log line, the refusal still goes out. The trigger
+      // hub_audit_refusal_bound (20261203160000_hub_recheck_fixes.sql) drops the rows past 60 per caller per minute.
       await deps.db.audit(caller.id, "refuse", { route: path, status: error.status, reason: error.message })
         .catch((auditError) => line.note.push(`audit-write-failed: ${errorText(auditError)}`));
     }
@@ -417,8 +418,8 @@ async function joinRoute(call: Call, deps: Deps) {
 async function memberAddRoute(call: Call, deps: Deps) {
   const email = emailField(call.body);
   const name = nameField(call.body, "name");
-  if (name === OWNER_SUB) {
-    throw new Refusal(400, `name ${OWNER_SUB} is the sender of the owner's orders: give the member another name`);
+  if (name.toLowerCase() === OWNER_SUB) {
+    throw new Refusal(400, `name ${OWNER_SUB}, in any case, is the sender of the owner's orders: give the member another name`);
   }
   check(devicesProblem(call.body.devices));
   check(kindsProblem(call.body.kinds));

@@ -19,7 +19,8 @@ it did not get from the function is refused by the device.
    a verified TOTP factor, every route of his needs a session with `aal2`.
 2. **Member**: an Auth user with a row in `hub_members`: a person (Google, GitHub, or email and password) or an agent
    (email and password, given to it in two environment variables). A member holds no key. The member's **name** (1–64
-   of `A-Z a-z 0-9 _ -`, never `owner`) is the `sub` of the member's orders; the owner's orders carry `sub` `owner`.
+   of `A-Z a-z 0-9 _ -`, never `owner` in any case) is the `sub` of the member's orders; the owner's orders carry
+   `sub` `owner`.
 3. **Device**: an Auth user the function creates at join, email `device-<name>-<8 random hex>@devices.invalid`, a
    random password of 32 bytes (b64). It keeps that login and its **node key** (an Ed25519 seed it makes itself) in
    its state directory. It signs every answer.
@@ -104,7 +105,8 @@ the content, of a deleted `hub_orders` row.
    `hub_orders` shows it. Not in the publication.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
    output). One row per order granted or refused, take, answer, ring, device added, joined or removed, member added or
-   removed. Function and RPCs only.
+   removed. Function and RPCs only. The trigger `hub_audit_refusal_bound` writes at most 60 refusal rows per actor per
+   minute and drops the rest; the caller is refused the same either way. A refusal without a session writes no row.
 7. Retention: the `pg_cron` job `hub-orders-retention` deletes, once a day, the orders (and so their answers) created
    more than 7 days ago and the audit rows older than 90 days.
 
@@ -153,9 +155,10 @@ cause`). A `POST` without a `Content-Length` of at most 65536 bytes is refused w
    confirmed) and its `hub_devices` row inserted, all before the reply.
 6. `POST /members/add` (owner) `{"email","name","devices","kinds","password"?}` → `{"user_id","email","name","password"?}`:
    the member is the one whose login has that email now, else the one added with it (any case); he gets the new
-   rule, no new login. Otherwise it creates the Auth user (email confirmed) when the email has none, with `password`
-   or a random one returned once, and adds the row. 409 when a member was added with the email and another login has
-   it now; 400 for the name `owner`.
+   rule, no new login, and his orders still `new` that it does not cover (the device or the kind) are deleted in the
+   same transaction; his `taken` orders stay. Otherwise it creates the Auth user (email confirmed) when the email has
+   none, with `password` or a random one returned once, and adds the row. 409 when a member was added with the email
+   and another login has it now; 400 for the name `owner` in any case.
 7. `POST /members/remove` (owner) `{"email"}` → `{"removed": "<email>"}`: finds the member as `/members/add` does and
    deletes his row and Auth user, which deletes the member's orders.
 8. `GET /members` (owner) → `[{"email","name","devices","kinds","added_at","added_email"?}]`, by name: `email` is the

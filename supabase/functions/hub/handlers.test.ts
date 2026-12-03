@@ -331,6 +331,22 @@ test("no token, a token Auth refuses, an unknown route, a wrong method, a bad bo
   });
 });
 
+// Only a caller with a session writes refusal rows, which hub_audit bounds per caller; one without has no row to write.
+test("a refusal without a session, a route or a method writes no audit row", async () => {
+  const w = world();
+  const unknownToken = b64(new Uint8Array(32));
+  const refusals: Array<[number, Promise<{ status: number }>]> = [
+    [401, send(w, "POST", "/order", { body: { device: "jetson", kind: "echo", args: {} } })],
+    [401, send(w, "POST", "/order", { token: token("00000000-0000-4000-8000-00000000ffff"), body: {} })],
+    [401, send(w, "POST", "/join", { body: { token: unknownToken, node_key: unknownToken } })],
+    [400, send(w, "POST", "/join", { body: { token: "short", node_key: unknownToken } })],
+    [404, send(w, "GET", "/unknown", { token: token(BOB) })],
+    [405, send(w, "GET", "/order", { token: token(BOB) })],
+  ];
+  for (const [status, answer] of refusals) assert.equal((await answer).status, status);
+  assert.deepEqual(w.audit, []);
+});
+
 test("a body without a Content-Length, or with one over 64 KiB, is refused before it is read", async () => {
   const join = JSON.stringify({ token: b64(new Uint8Array(32)), node_key: b64(new Uint8Array(32)) });
   const big = JSON.stringify({ token: "x".repeat(65537 - 12) });
@@ -579,13 +595,17 @@ test("/members/add refuses a taken name (undoing the user it made) and bad field
     [{ devices: [] }, "devices names no device"],
     [{ kinds: ["sudo"] }, 'the unknown kind "sudo"'],
     [{ password: "short" }, "password is not 8 to 72 bytes"],
-    [{ name: "owner" }, "name owner is the sender of the owner's orders: give the member another name"],
+    ...["owner", "Owner", "OWNER", "oWnEr"].map((name): [Record<string, unknown>, string] => [
+      { name },
+      "name owner, in any case, is the sender of the owner's orders: give the member another name",
+    ]),
   ];
   for (const [change, error] of cases) {
     const body = { email: "new@example.invalid", name: "new", devices: ["*"], kinds: ["info"], ...change };
     assert.deepEqual(await send(w, "POST", "/members/add", { token: token(OWNER), body }), { status: 400, body: { error } });
   }
   assert.equal(w.users.size, users, "a refused add makes no login");
+  assert.ok(![...w.members.values()].some((member) => member.name.toLowerCase() === "owner"), "no member is named owner");
 });
 
 test("/members/remove deletes the member's Auth user; never an owner's", async () => {

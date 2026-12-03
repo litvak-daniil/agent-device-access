@@ -285,7 +285,7 @@ type orderRow struct {
 // answered.
 func (w *orderWait) checkRow(rows []orderRow) error {
 	if len(rows) != 1 {
-		return fmt.Errorf("the hub shows no order %s any more: the device or your login was removed meanwhile", w.placed.OrderID)
+		return fmt.Errorf("the hub shows no order %s any more: the device or your login was removed, or your rule narrowed, meanwhile", w.placed.OrderID)
 	}
 	var order wire.Order
 	if wire.Peek(rows[0].Signed, &order) != nil || order.OrderID != w.placed.OrderID || order.Host != w.device ||
