@@ -151,7 +151,7 @@ func (r *upgradeRig) rollback(to string, wait time.Duration) error {
 		r.t.Fatalf("the rollback would install %s, which holds %q, not %q", source, got, to)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: to}
-	return r.run.rollback(wait)
+	return r.run.rollback(source, wait)
 }
 
 func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t *testing.T) {
@@ -255,6 +255,19 @@ func TestAnUpgradeAfterACutUpgradeKeepsTheBinaryToRollBackTo(t *testing.T) {
 	}
 	if source, err := rollbackSource(); err != nil || source != previousPath() {
 		t.Fatalf("the rollback would install %q (%v), not %s", source, err, previousPath())
+	}
+}
+
+// Rollback chose swap and named its version before it waited for the lock; a run that held the lock took swap away.
+func TestARollbackWhoseSourceAnotherRunTookChangesNothing(t *testing.T) {
+	r := newUpgradeRig(t)
+	write(t, previousPath(), "v-new", 0o755)
+	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-old"}
+	if err := r.run.rollback(swapPath(), time.Second); !errors.Is(err, ErrRolledBack) || !strings.Contains(r.run.status.Detail, "nothing was changed") {
+		t.Fatalf("the rollback ended with %v, %+v", err, r.run.status)
+	}
+	if got, previous := r.file(r.binary), r.file(previousPath()); got != "v-old" || previous != "v-new" {
+		t.Fatalf("the binary is %q and the previous one %q, want v-old and v-new untouched", got, previous)
 	}
 }
 
