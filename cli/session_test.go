@@ -97,6 +97,33 @@ func TestAnAgentsLoginFromTheEnvironmentIsKeptApartFromThePersonsAndReused(t *te
 	}
 }
 
+// Kept, the person's session would land in the agent's store item, and the next command would replace it with a login
+// of DEVICE_ACCESS_PASSWORD.
+func TestLoginRefusesInAShellThatLogsInAsAnAgent(t *testing.T) {
+	f := newFakeHub(t)
+	t.Setenv(hubEnv, "")
+	t.Setenv(emailEnv, "bot@example.invalid")
+	t.Setenv(passwordEnv, testPassword)
+	useStdin(t, testEmail+"\n"+testPassword+"\n")
+	code, _, stderr := runMain("login", "--password", f.url+"/#"+testKey)
+	if code != 1 || !strings.HasSuffix(stderr, "device-access: DEVICE_ACCESS_EMAIL is set: this shell logs in as bot@example.invalid, "+
+		"an agent's login, without login; to log in as yourself, unset DEVICE_ACCESS_EMAIL and DEVICE_ACCESS_PASSWORD\n") {
+		t.Fatalf("login with DEVICE_ACCESS_EMAIL set exit %d: %s", code, stderr)
+	}
+	store, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []string{linkAccount, sessionAccount, sessionItem()} {
+		if _, found, err := store.Read(item); found || err != nil {
+			t.Errorf("the store item %s: found %t, %v", item, found, err)
+		}
+	}
+	if calls := f.called(); len(calls) != 0 {
+		t.Errorf("the hub was called: %v", calls)
+	}
+}
+
 func TestASessionNearItsEndIsRefreshedAndKept(t *testing.T) {
 	f := newFakeHub(t)
 	f.with(func() { f.life, f.me = time.Minute, memberMe })

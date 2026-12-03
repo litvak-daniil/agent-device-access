@@ -297,7 +297,7 @@ Every replaced file is written as a temp file, fsynced, renamed, and the directo
 2. The session comes from the store (`login`: browser for Google or GitHub, or `--password`; `mfa enroll` adds TOTP).
    With `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD` set, the CLI logs in with them when the store holds no
    session for that email, and keeps the session in the store item `session-<hex SHA-256 of the lowercased email>`,
-   never in the `session` of `login`.
+   never in the `session` of `login`; `login` refuses while `DEVICE_ACCESS_EMAIL` is set and changes nothing.
 3. Exit codes: 0 done; 1 a device-access error; 2 a usage error, and for `upgrade` also an old install that did not
    come back after a failed upgrade; for `exec`, the device's exit code, or 255 for every other failure but a usage
    error, as `ssh` does.

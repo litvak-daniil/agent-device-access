@@ -212,7 +212,8 @@ any change; 2: the old install did not come back either.
 
 1. `DEVICE_ACCESS_HUB`: the hub link. It wins over the link `login` kept; `login` with another link refuses.
 2. `DEVICE_ACCESS_EMAIL`, `DEVICE_ACCESS_PASSWORD`: an agent's login, both or neither. When the store holds no usable
-   session for that email, the CLI logs in with them and keeps the session in an item of its own (below).
+   session for that email, the CLI logs in with them and keeps the session in an item of its own (below). `login`
+   refuses while `DEVICE_ACCESS_EMAIL` is set: unset both to log in as yourself.
 3. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain) or `file`. Unset: the Keychain on macOS, files
    elsewhere.
 4. `DEVICE_ACCESS_KEYCHAIN_SERVICE`: the Keychain service, default `device-access`.
