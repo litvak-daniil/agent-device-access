@@ -299,6 +299,11 @@ func runMFA(e *env, args []string) error {
 	if len(args) != 1 || args[0] != "enroll" {
 		return errUsage
 	}
+	// The hub asks a login with a verified factor for a session that used it, which a password login never is.
+	if email := os.Getenv(emailEnv); email != "" {
+		return fmt.Errorf("%s is set: this shell logs in as %s, an agent's login, whose password cannot pass a second factor; to enroll one on your own login, unset %s and %s",
+			emailEnv, email, emailEnv, passwordEnv)
+	}
 	c, s, err := e.connect()
 	if err != nil {
 		return err

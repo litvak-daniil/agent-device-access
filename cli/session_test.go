@@ -224,6 +224,29 @@ func TestMFAEnrollKeepsTheSessionThatUsedTheFactor(t *testing.T) {
 	}
 }
 
+// Enrolled, the factor would be on the agent's login, and the hub would refuse every session DEVICE_ACCESS_PASSWORD gives.
+func TestMFARefusesInAShellThatLogsInAsAnAgent(t *testing.T) {
+	f := newFakeHub(t)
+	t.Setenv(emailEnv, "bot@example.invalid")
+	t.Setenv(passwordEnv, testPassword)
+	useStdin(t, testTOTPCode+"\n")
+	code, stdout, stderr := runMain("mfa", "enroll")
+	if code != 1 || stdout != "" || !strings.HasSuffix(stderr, "device-access: DEVICE_ACCESS_EMAIL is set: this shell logs in as bot@example.invalid, "+
+		"an agent's login, whose password cannot pass a second factor; to enroll one on your own login, unset DEVICE_ACCESS_EMAIL and DEVICE_ACCESS_PASSWORD\n") {
+		t.Fatalf("mfa enroll with DEVICE_ACCESS_EMAIL set exit %d, stdout %q: %s", code, stdout, stderr)
+	}
+	store, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.Read(sessionItem()); found || err != nil {
+		t.Errorf("the agent's store item: found %t, %v", found, err)
+	}
+	if calls := f.called(); len(calls) != 0 {
+		t.Errorf("the hub was called: %v", calls)
+	}
+}
+
 func TestLogoutEndsTheSessionAndKeepsTheLink(t *testing.T) {
 	f := newFakeHub(t)
 	f.loggedIn(t)
