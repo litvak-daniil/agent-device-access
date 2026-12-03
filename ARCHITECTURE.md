@@ -18,7 +18,8 @@ a file or a declaration that is not there.
    `golang.org/x/sys/windows`.
 5. `wire`: signed blobs and the payloads (order, answer, invite), names, kinds and the hub URL's checks. Imports no
    package of this module.
-6. `internal/atomicfile` (a file replaced whole and fsynced), `internal/filelock` (one upgrade at a time).
+6. `internal/atomicfile` (a file replaced whole and fsynced; on Windows a replace or read that an open handle
+   refuses is tried again for up to 2 s), `internal/filelock` (one upgrade at a time).
 7. [`supabase/migrations`](supabase/migrations): a new project applies every file, in order. The `*_hub*` files make
    the `hub_*` tables and their row level security, the RPCs `node_take`, `node_answer` and `order_ring`, the
    function's SQL helpers (`hub_order_add`, `hub_invite_add`, `hub_join`, `hub_member_add`), the Realtime publication

@@ -32,7 +32,7 @@ func Write(path string, data []byte, mode os.FileMode) error {
 	return SyncDir(filepath.Dir(path))
 }
 
-// ReadFile is os.ReadFile for a file that a Write of another process may replace meanwhile. A missing file is not
+// ReadFile is os.ReadFile for a file that a concurrent Write may replace meanwhile. A missing file is not
 // tried again: it may not exist.
 func ReadFile(path string) ([]byte, error) {
 	var data []byte
