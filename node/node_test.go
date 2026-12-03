@@ -297,6 +297,32 @@ func TestAnOrderACrashCutIsAnsweredInterruptedAtTheStart(t *testing.T) {
 	}
 }
 
+// Node checks 0-1 keep no answer; the refusal the hub did not get before a restart is the one sent after it.
+func TestARefusalOfChecks0And1UndeliveredBeforeARestartIsSentAfterIt(t *testing.T) {
+	for reason, row := range map[string]takenOrder{
+		"bad order":           signedRaw(ownerPriv, `{"order_id":"`+testID("o")+`","kind":"echo","kind":"exec"}`),
+		"bad order signature": signed(t, seed(64), order("o", nil)),
+	} {
+		t.Run(reason, func(t *testing.T) {
+			r := newRig(t)
+			refused, err := r.node.process(context.Background(), row) // node_answer did not take it: running.json stays
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer := openAnswer(t, refused); answer.Decision != "refused" || answer.Reason != reason {
+				t.Fatalf("before the restart: %+v", answer)
+			}
+			r.open()
+			if len(r.node.unsent) != 1 || r.node.unsent[0].orderID != row.OrderID {
+				t.Fatalf("unsent %+v", r.node.unsent)
+			}
+			if again := r.node.unsent[0].answer; again != refused {
+				t.Fatalf("after the restart the node sends %+v, not the refusal %+v", openAnswer(t, again), openAnswer(t, refused))
+			}
+		})
+	}
+}
+
 func TestAnswersAnHourPastTheLatestHubTimeAreDroppedAtTheStart(t *testing.T) {
 	r := newRig(t)
 	now := unixSeconds(time.Now()) + 7200 // the hub's latest time, 2 h ahead of the local one

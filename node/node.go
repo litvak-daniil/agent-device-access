@@ -121,8 +121,9 @@ func (n *Node) pruneAnswers() error {
 	return n.store.writeAnswers(n.answers)
 }
 
-// A leftover running.json is an order whose answer was not delivered: its stored answer goes out again, else a restart
-// cut it, and it is answered "interrupted" and never run again.
+// A leftover running.json is an order whose answer was not delivered: its stored answer goes out again; Node checks 0-1,
+// whose answer is not stored, refuse it again with the same answer; else a restart cut it, and it is answered
+// "interrupted" and never run again.
 func (n *Node) recoverRunning() error {
 	row, found, err := n.store.loadRunning()
 	if err != nil || !found {
@@ -132,7 +133,9 @@ func (n *Node) recoverRunning() error {
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: id, Host: n.cfg.Name, Decision: "interrupted",
 		Reason: "node restarted while running"}
 	var order *wire.Order
-	if opened, err := wire.OpenOrder(n.owner, row.Signed); err == nil {
+	if opened, refusal := n.checkSigned(row.Signed); refusal != "" {
+		answer.Decision, answer.Reason = "refused", refusal
+	} else {
 		order, answer.Sender = &opened, &opened.Sub
 		if stored, done := n.answers[opened.OrderID]; done {
 			n.unsent = append(n.unsent, delivery{row.OrderID, stored.Answer})
@@ -153,15 +156,11 @@ func (n *Node) process(ctx context.Context, row takenOrder) (string, error) {
 	if err := n.store.saveRunning(row); err != nil {
 		return "", err
 	}
-	id, kind, ok := wire.PeekOrder(row.Signed)
+	id, kind, _ := wire.PeekOrder(row.Signed)
 	answer := wire.Answer{V: wire.Version, Typ: "answer", OrderID: id, Host: n.cfg.Name, Decision: "refused"}
-	if !ok {
-		answer.Reason = "bad order"
-		return n.finish(answer, kind, nil)
-	}
-	order, err := wire.OpenOrder(n.owner, row.Signed)
-	if err != nil {
-		answer.Reason = "bad order signature"
+	order, refusal := n.checkSigned(row.Signed)
+	if refusal != "" {
+		answer.Reason = refusal
 		return n.finish(answer, kind, nil)
 	}
 	answer.Sender = &order.Sub
@@ -176,6 +175,18 @@ func (n *Node) process(ctx context.Context, row takenOrder) (string, error) {
 	result := n.execute(ctx, order)
 	answer.Decision, answer.Reason, answer.Output, answer.ExitCode = result.decision, result.reason, result.output, result.exitCode
 	return n.finish(answer, kind, &order)
+}
+
+// checkSigned is Node checks 0-1: the order opened with the owner key, or the reason they refuse it with.
+func (n *Node) checkSigned(signed string) (wire.Order, string) {
+	if _, _, ok := wire.PeekOrder(signed); !ok {
+		return wire.Order{}, "bad order"
+	}
+	order, err := wire.OpenOrder(n.owner, signed)
+	if err != nil {
+		return wire.Order{}, "bad order signature"
+	}
+	return order, ""
 }
 
 // check is Node checks 2-4.

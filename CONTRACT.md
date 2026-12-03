@@ -244,8 +244,9 @@ When the wall and monotonic clocks drift apart by more than 10 s (a sleep), the 
 1. Configuration: `<dir>/node.json` `{"name","owner_key","hub","hub_key","kinds","health_addr"}`, written by `join`.
    `<dir>` is `/var/lib/device-access` on Linux unless `--dir` names another; `run` reads nothing else.
 2. On start: load the node key, the answers and the journal; for a leftover `running.json`, send its stored answer
-   again, else answer it `interrupted`, reason `node restarted while running`; log in (the stored session, refreshed;
-   else the password); open Realtime and take as in "An order's life" 3.
+   again; an order Node checks 0–1 refuse, whose answer is not stored, gets the same refusal again; else answer it
+   `interrupted`, reason `node restarted while running`; log in (the stored session, refreshed; else the password);
+   open Realtime and take as in "An order's life" 3.
 3. The session: refreshed 5 minutes before its access token expires; the new session is written to `login.json`
    before it is used; a refresh that fails, or a 401 from `node_take`, falls back to the password; a password the hub
    refuses is logged as `the hub refused this device's login (removed?)` and tried again every 10 minutes.

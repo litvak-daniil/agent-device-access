@@ -112,8 +112,8 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
 3. **The device takes** one order, the oldest new one, with the hub's time, and takes again after each answer.
    [`Node.work`](node/loop.go), [`Node.take`](node/loop.go), [`hubClock.observe`](node/clock.go); SQL `node_take`.
 4. **The checks**, in the contract's order; the first failure refuses. [`Node.process`](node/node.go),
-   [`wire.PeekOrder`](wire/peek_order.go), [`wire.OpenOrder`](wire/payloads.go), [`Node.check`](node/node.go),
-   [`hubClock.now`](node/clock.go).
+   [`Node.checkSigned`](node/node.go), [`wire.PeekOrder`](wire/peek_order.go), [`wire.OpenOrder`](wire/payloads.go),
+   [`Node.check`](node/node.go), [`hubClock.now`](node/clock.go).
 5. **Run**: `running.json` first, then the kind; `exec` in its own process group (a job object on Windows), killed at
    the timeout or a SIGTERM, its output's tail kept. [`Store.saveRunning`](node/state.go),
    [`Node.execute`](node/node.go), [`node.runExec`](node/exec.go), [`node.runShell`](node/exec_unix.go),
