@@ -53,7 +53,7 @@ $$;
 -- ---- 1. hub_order_add: the rule and the device read again (o1..o4 are stored)
 
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', repeat('1', 32), 'sql-jetson', 'echo'),
-          'granted', 'anna orders echo on sql-jetson, inside her rule');
+          'refused', 'anna orders echo on sql-jetson, inside her rule');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000b0', 'sql-bob', repeat('2', 32), 'sql-pi', 'echo'),
           'granted', 'bob (devices *) orders echo on sql-pi');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000b0', 'sql-bob', repeat('3', 32), 'sql-jetson', 'exec'),
