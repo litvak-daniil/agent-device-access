@@ -188,7 +188,8 @@ exit 1 when one failed, naming the command that shows the log.
 ### `uninstall [--purge]`
 
 Removes the service, the binary, `node.json` and `login.json`. The state directory with the node key, the answers and
-the journal stays; `--purge` removes it too, with the upgrade's directory and the binary it keeps there.
+the journal stays; `--purge` removes it too, with the upgrade's directory and the binary it keeps there, and the copies
+of the state that v0.12.0's `update` left in `<state dir>.prev` and `<state dir>.swap`.
 
 ### `upgrade --binary PATH [--wait 2m] [--detach]`; `upgrade --rollback [--wait 2m] [--detach]`
 

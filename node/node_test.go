@@ -214,6 +214,14 @@ func TestEachCheckRefusesWithItsReason(t *testing.T) {
 	}
 }
 
+func TestAKindTheDeviceDoesNotAllowIsRefused(t *testing.T) {
+	r := newRig(t)
+	r.node.cfg.Kinds = []string{"info"}
+	if answer := r.answer(signed(t, ownerPriv, order("o", nil))); answer.Reason != "kind not allowed on this host" {
+		t.Fatalf("an echo on a device that allows info: %+v", answer)
+	}
+}
+
 func TestEchoSleepAndInfoRun(t *testing.T) {
 	r := newRig(t)
 	if answer := r.answer(signed(t, ownerPriv, order("echo", nil))); answer.Decision != "accepted" || answer.Output != "hi" ||

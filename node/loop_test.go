@@ -352,6 +352,28 @@ func TestOrdersAreCheckedAgainstTheHubsClock(t *testing.T) {
 	expectAnswer(t, h, ahead, "accepted", "hi")
 }
 
+func TestAReplayedOrderDoesNotRunAgainAfterARestart(t *testing.T) {
+	h := newFakeHub(t)
+	h.hubAhead = -2 * time.Hour
+	r := prepareNode(t, h, joinedLogin)
+	ran := filepath.Join(t.TempDir(), "ran")
+	row := signed(t, ownerPriv, order("replayed", func(o *wire.Order) {
+		o.IssuedAt, o.Exp = o.IssuedAt-7200, o.Exp-7200
+		cmd, _ := json.Marshal("echo ran >> " + ran)
+		o.Kind, o.Args = "exec", map[string]json.RawMessage{"cmd": cmd}
+	}))
+	h.add(row)
+	stop := r.serve()
+	expectAnswer(t, h, row, "accepted", "")
+	stop()
+	h.add(row)
+	r.serve()
+	expectAnswer(t, h, row, "accepted", "")
+	if raw, _ := os.ReadFile(ran); strings.Count(string(raw), "ran") != 1 {
+		t.Fatalf("the order ran %d times", strings.Count(string(raw), "ran"))
+	}
+}
+
 // A take reported a time 2 h ahead; after a restart node_take reports the real time, and an order made by it is late.
 func TestOrdersAreNeverCheckedAgainstAnEarlierTimeThanATookReported(t *testing.T) {
 	h := newFakeHub(t)

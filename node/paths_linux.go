@@ -13,5 +13,5 @@ var installed = installPaths{
 	binary: installedBinary, stateDir: installStateDir,
 	removed: []string{installedBinary, installedBinary + ".new",
 		filepath.Join(installStateDir, configFile), filepath.Join(installStateDir, loginFile)},
-	purged: []string{installStateDir, installStateDir + ".upgrade"},
+	purged: append([]string{installStateDir}, upgradeDirs(installStateDir)...),
 }

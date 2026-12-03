@@ -30,7 +30,7 @@ func TestTheLinuxPaths(t *testing.T) {
 	if installed.binary != "/usr/local/bin/device-access" || installed.stateDir != "/var/lib/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
-	purged := "/var/lib/device-access|/var/lib/device-access.upgrade"
+	purged := "/var/lib/device-access|/var/lib/device-access.upgrade|/var/lib/device-access.prev|/var/lib/device-access.swap"
 	if got := strings.Join(installed.purged, "|"); got != purged {
 		t.Fatalf("--purge removes %s", got)
 	}

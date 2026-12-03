@@ -52,7 +52,8 @@ func TestTheMacOSPaths(t *testing.T) {
 	if installed.binary != "/Library/PrivilegedHelperTools/device-access" || installed.stateDir != "/var/db/device-access" {
 		t.Fatalf("installed %+v", installed)
 	}
-	purged := []string{"/var/db/device-access", "/var/log/device-access.log", "/var/db/device-access.upgrade"}
+	purged := []string{"/var/db/device-access", "/var/log/device-access.log", "/var/db/device-access.upgrade",
+		"/var/db/device-access.prev", "/var/db/device-access.swap"}
 	if !slices.Equal(installed.purged, purged) {
 		t.Fatalf("--purge removes %v", installed.purged)
 	}

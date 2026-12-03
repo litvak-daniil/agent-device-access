@@ -34,6 +34,11 @@ type installPaths struct {
 
 func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
 
+// The upgrade's directory, and .prev and .swap, where v0.12.0 kept copies of the whole state, its login included.
+func upgradeDirs(stateDir string) []string {
+	return []string{stateDir + ".upgrade", stateDir + ".prev", stateDir + ".swap"}
+}
+
 type JoinOptions struct {
 	Dir        string
 	NoService  bool
