@@ -7,7 +7,7 @@ project_id = "agent-device-access"
 
 [auth]
 enabled = true
-# The CLI's login (design §3.2.5) is the only client: Auth redirects back to its fixed local port.
+# The CLI's login is the only client: Auth redirects back to its fixed local port.
 site_url = "http://127.0.0.1:53682/callback"
 additional_redirect_urls = ["http://127.0.0.1:53682/callback"]
 # No public sign-up, by email or by OAuth: the owner creates every user (`device-access member add <email>`, through
