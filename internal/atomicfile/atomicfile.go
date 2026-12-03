@@ -2,6 +2,7 @@
 package atomicfile
 
 import (
+	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -24,19 +25,31 @@ func Write(path string, data []byte, mode os.FileMode) error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := rename(tmp, path); err != nil {
+	if err := retry(func() error { return os.Rename(tmp, path) }, ephemeral); err != nil {
 		os.Remove(tmp)
 		return err
 	}
 	return SyncDir(filepath.Dir(path))
 }
 
-// rename tries again, with growing sleeps, while the error is one that another handle of the file causes.
-func rename(tmp, path string) error {
+// ReadFile is os.ReadFile for a file that a Write of another process may replace meanwhile. A missing file is not
+// tried again: it may not exist.
+func ReadFile(path string) ([]byte, error) {
+	var data []byte
+	err := retry(func() error {
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	}, func(err error) bool { return ephemeral(err) && !errors.Is(err, os.ErrNotExist) })
+	return data, err
+}
+
+// retry calls try again, with growing sleeps, while again says waiting may clear its error.
+func retry(try func() error, again func(error) bool) error {
 	start := time.Now()
 	for sleep := time.Millisecond; ; sleep += rand.N(sleep) {
-		err := os.Rename(tmp, path)
-		if err == nil || !ephemeral(err) || time.Since(start)+sleep >= retryFor {
+		err := try()
+		if err == nil || !again(err) || time.Since(start)+sleep >= retryFor {
 			return err
 		}
 		time.Sleep(sleep)
