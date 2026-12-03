@@ -151,7 +151,7 @@ func (r *upgradeRig) rollback(to string, wait time.Duration) error {
 		r.t.Fatalf("the rollback would install %s, which holds %q, not %q", source, got, to)
 	}
 	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: to}
-	return r.run.rollback(source, wait)
+	return r.run.rollback(wait)
 }
 
 func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t *testing.T) {
@@ -237,6 +237,24 @@ func TestARollbackAfterACutUpgradeReturnsToTheBinaryTheUpgradeReplaced(t *testin
 	}
 	if _, err := os.Lstat(swapPath()); !os.IsNotExist(err) {
 		t.Fatalf("the swap stays: %v", err)
+	}
+}
+
+// The binary a cut run left in swap is what upgrade --rollback returns to; an upgrade after the cut run keeps it.
+func TestAnUpgradeAfterACutUpgradeKeepsTheBinaryToRollBackTo(t *testing.T) {
+	r := newUpgradeRig(t)
+	write(t, previousPath(), "v-older", 0o755)
+	write(t, swapPath(), "v-old", 0o755)
+	write(t, r.binary, "v-new", 0o755)
+	r.startNode()
+	if err := r.run.upgrade(r.candidate("sick"), 300*time.Millisecond); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("the upgrade ended with %v, want rolled back", err)
+	}
+	if got, previous := r.file(r.binary), r.file(previousPath()); got != "v-new" || previous != "v-old" {
+		t.Fatalf("after the upgrade the binary is %q and the previous one %q, want v-new and v-old", got, previous)
+	}
+	if source, err := rollbackSource(); err != nil || source != previousPath() {
+		t.Fatalf("the rollback would install %q (%v), not %s", source, err, previousPath())
 	}
 }
 

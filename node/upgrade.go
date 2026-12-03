@@ -171,7 +171,7 @@ func Rollback(wait time.Duration, detach bool) error {
 	if detach {
 		return startDetached(status, "upgrade", "--rollback", "--wait", wait.String())
 	}
-	return supervise(status, func(r *upgradeRun) error { return r.rollback(source, wait) })
+	return supervise(status, func(r *upgradeRun) error { return r.rollback(wait) })
 }
 
 // A copy: a rollback replaces the installed binary, which Windows does not allow while it runs. The lock is held
@@ -334,28 +334,40 @@ func nowText() string { return time.Now().UTC().Format(time.RFC3339) }
 func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	r.settle()
 	node, before, err := r.readRunningNode()
+	if err == nil {
+		err = r.keepToRollBackTo()
+	}
 	if err != nil {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
 	return r.tryBinary(candidate, node, before, wait)
 }
 
-// rollback installs source, which rollbackSource chose; a binary in swap moves to previous first, since tryBinary
-// keeps the installed binary in swap.
-func (r *upgradeRun) rollback(source string, wait time.Duration) error {
+// rollback installs what rollbackSource chooses.
+func (r *upgradeRun) rollback(wait time.Duration) error {
 	r.settle()
 	node, before, err := r.readRunningNode()
+	if err == nil {
+		err = r.keepToRollBackTo()
+	}
 	if err != nil {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
-	previous := previousPath()
-	if source != previous {
-		if err := os.Rename(source, previous); err != nil {
-			return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
-		}
-		r.say("moved %s, the binary that ran before a run that did not end, to %s", source, previous)
+	return r.tryBinary(previousPath(), node, before, wait)
+}
+
+// keepToRollBackTo moves a binary that a run that did not end left in swap to previous, before tryBinary writes swap
+// anew: it ran before that run, so upgrade --rollback returns to it.
+func (r *upgradeRun) keepToRollBackTo() error {
+	source, err := rollbackSource()
+	if err != nil || source == previousPath() {
+		return err
 	}
-	return r.tryBinary(previous, node, before, wait)
+	if err := os.Rename(source, previousPath()); err != nil {
+		return err
+	}
+	r.say("moved %s, the binary that ran before a run that did not end, to %s", source, previousPath())
+	return nil
 }
 
 // rollbackSource is the binary upgrade --rollback installs: previous, unless a run that did not end left in swap a
