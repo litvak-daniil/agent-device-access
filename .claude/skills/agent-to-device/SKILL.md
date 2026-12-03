@@ -38,8 +38,8 @@ With them set, every command logs in by itself and keeps the session. You need n
 ## Order of work
 
 1. `device-access status`: who you are (your member name and kinds) and one line per device you may use. `not a
-   member of this hub` or a login error: ask the owner, do not guess. `last seen` is when the device last picked up an
-   order, not a heartbeat: an old time on an idle device is normal.
+   member of this hub` or a login error: ask the owner, do not guess. `last order taken` is when the device last picked
+   up an order, not a heartbeat: an old time on an idle device is normal.
 2. `device-access info <device>`: JSON with hostname, os, arch, kernel, uptime_s, load1, mem_total_mb,
    mem_available_mb, root_free_mb, node_version. Read it before running anything: a full disk or no free memory is
    often the answer.

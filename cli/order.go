@@ -19,7 +19,7 @@ var (
 	answerGrace = 30 * time.Second // a taken order's answer may come until exp + timeout_s + answerGrace
 )
 
-// placed is POST /order's reply; LastSeen is 0 when the device was never seen.
+// placed is POST /order's reply; LastSeen is 0 before the device's first take of orders.
 type placed struct {
 	OrderID  string  `json:"order_id"`
 	Exp      float64 `json:"exp"`
@@ -252,7 +252,7 @@ func (w *orderWait) ring(say bool) error {
 		return w.read()
 	}
 	if say {
-		w.e.out.say("%s has not taken the order yet (last seen %s); waiting until %s", w.device, seenText(w.placed.LastSeen),
+		w.e.out.say("%s has not taken the order yet (%s); waiting until %s", w.device, lastTakeText(w.placed.LastSeen),
 			w.exp.UTC().Format("15:04:05 UTC"))
 	}
 	return nil

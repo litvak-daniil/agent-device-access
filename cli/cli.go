@@ -27,7 +27,7 @@ everyone:
   mfa enroll                            add a second factor (TOTP)
   logout
   status                                who you are, your kinds and your devices
-  devices                               your devices, with their last seen
+  devices                               your devices, with when each last took an order
   info <device> [--agent NAME]
   exec <device> [--timeout-s 60] [--agent NAME] -- <command>
   version

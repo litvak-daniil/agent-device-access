@@ -70,7 +70,7 @@ func printDevices(e *env, devices []meDevice) {
 		if version == "" {
 			version = "-"
 		}
-		e.out.print(fmt.Sprintf("%s  last seen %s  node %s  kinds %s  node key %s", d.Name, seenText(d.LastSeen), version, strings.Join(d.Kinds, ","), d.NodeKey))
+		e.out.print(fmt.Sprintf("%s  %s  node %s  kinds %s  node key %s", d.Name, lastTakeText(d.LastSeen), version, strings.Join(d.Kinds, ","), d.NodeKey))
 	}
 }
 
@@ -116,13 +116,14 @@ func runExec(e *env, args []string) error {
 	return exitCode(*answer.ExitCode)
 }
 
-// seenText is "never" for 0, else the time and how long ago it was.
-func seenText(unix float64) string {
+// lastTakeText says a device's last_seen, its last take of orders (an order's arrival or its connection to the hub
+// opening again, never a timer): "no order taken yet" for 0, else "last order taken", the time and how long ago it was.
+func lastTakeText(unix float64) string {
 	if unix == 0 {
-		return "never"
+		return "no order taken yet"
 	}
 	at := time.Unix(int64(unix), 0)
-	return at.UTC().Format("2006-01-02 15:04:05 UTC") + " (" + durationText(time.Since(at).Round(time.Second)) + " ago)"
+	return "last order taken " + at.UTC().Format("2006-01-02 15:04:05 UTC") + " (" + durationText(time.Since(at).Round(time.Second)) + " ago)"
 }
 
 // durationText reads like "1 day", "23 hours 41 min", "10 min" or "30 s", not like Go's "23h41m0s".

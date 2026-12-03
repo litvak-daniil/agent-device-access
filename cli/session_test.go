@@ -56,9 +56,9 @@ func TestAnAgentsLoginFromTheEnvironmentIsKeptApartFromThePersonsAndReused(t *te
 		t.Setenv(emailEnv, email)
 		code, stdout, stderr := runMain("status")
 		want := "hub " + f.url + "\nbot@example.invalid: the member bot, kinds info\n" +
-			"jetson-1  last seen 2025-12-03 10:00:00 UTC ("
+			"jetson-1  last order taken 2025-12-03 10:00:00 UTC ("
 		if code != 0 || !strings.HasPrefix(stdout, want) ||
-			!strings.HasSuffix(stdout, " ago)  node v4.0.0  kinds info,exec  node key a2V5\npi-2  last seen never  node -  kinds info  node key a2V6\n") {
+			!strings.HasSuffix(stdout, " ago)  node v4.0.0  kinds info,exec  node key a2V5\npi-2  no order taken yet  node -  kinds info  node key a2V6\n") {
 			t.Fatalf("status exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	}
