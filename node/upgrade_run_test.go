@@ -140,6 +140,20 @@ func TestAnUpgradeThatDoesNotTakeKeepsTheAnswersOfTheNodeItTried(t *testing.T) {
 
 func (r *upgradeRig) status() string { return r.run.status.Status }
 
+// rollback rolls back to the binary Rollback picks, which must be the version to.
+func (r *upgradeRig) rollback(to string, wait time.Duration) error {
+	r.t.Helper()
+	source, err := rollbackSource()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if got := r.file(source); got != to {
+		r.t.Fatalf("the rollback would install %s, which holds %q, not %q", source, got, to)
+	}
+	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: to}
+	return r.run.rollback(source, wait)
+}
+
 func TestAnUpgradeThatCannotStopTheServiceAfterTheTrialDoesNotTouchTheInstall(t *testing.T) {
 	r := newUpgradeRig(t)
 	r.failStopFrom = 2 // the first stop is the upgrade's own
@@ -163,15 +177,13 @@ func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	if got := r.file(r.binary); got != "v-new" {
 		t.Fatalf("after the upgrade the binary is %q", got)
 	}
-	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-old"}
-	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
+	if err := r.rollback("v-old", time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the rollback: %v, status %q", err, r.status())
 	}
 	if got := r.file(r.binary); got != "v-old" {
 		t.Fatalf("after the rollback the binary is %q", got)
 	}
-	r.run.status = UpgradeStatus{Action: "rollback", Status: UpgradeRunning, To: "v-new"}
-	if err := r.run.rollback(time.Second); err != nil || r.status() != UpgradeOK {
+	if err := r.rollback("v-new", time.Second); err != nil || r.status() != UpgradeOK {
 		t.Fatalf("the second rollback: %v, status %q", err, r.status())
 	}
 	if got := r.file(r.binary); got != "v-new" {
@@ -186,5 +198,54 @@ func TestRollbackKeepsTheStateAndTheSecondOneReturns(t *testing.T) {
 	}
 	if _, err := os.Lstat(swapPath()); !os.IsNotExist(err) {
 		t.Fatalf("the swap stays: %v", err)
+	}
+}
+
+func TestAnUpgradeThatDoesNotTakeLeavesTheBinaryToRollBackTo(t *testing.T) {
+	r := newUpgradeRig(t)
+	write(t, previousPath(), "v-older", 0o755) // what the upgrade to v-old replaced
+	if err := r.run.upgrade(r.candidate("sick"), 300*time.Millisecond); !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("the upgrade ended with %v, want rolled back", err)
+	}
+	if got := r.file(r.binary); got != "v-old" {
+		t.Errorf("the binary is %q", got)
+	}
+	if got := r.file(previousPath()); got != "v-older" {
+		t.Errorf("after an upgrade that did not take the previous binary is %q, want v-older", got)
+	}
+	if _, err := os.Lstat(swapPath()); !os.IsNotExist(err) {
+		t.Errorf("the swap stays: %v", err)
+	}
+	if err := r.rollback("v-older", time.Second); err != nil || r.file(r.binary) != "v-older" || r.file(previousPath()) != "v-old" {
+		t.Fatalf("the rollback after it: %v, the binary %q, the previous one %q", err, r.file(r.binary), r.file(previousPath()))
+	}
+}
+
+// A run cut after it installed its binary (the supervisor killed, the power gone) leaves in swap the binary that ran
+// before it; previous still holds the one before that.
+func TestARollbackAfterACutUpgradeReturnsToTheBinaryTheUpgradeReplaced(t *testing.T) {
+	r := newUpgradeRig(t)
+	write(t, previousPath(), "v-older", 0o755)
+	write(t, swapPath(), "v-old", 0o755)
+	write(t, r.binary, "v-new", 0o755)
+	r.startNode()
+	if err := r.rollback("v-old", time.Second); err != nil || r.status() != UpgradeOK {
+		t.Fatalf("the rollback: %v, status %q", err, r.status())
+	}
+	if got, previous := r.file(r.binary), r.file(previousPath()); got != "v-old" || previous != "v-new" {
+		t.Fatalf("after the rollback the binary is %q and the previous one %q, want v-old and v-new", got, previous)
+	}
+	if _, err := os.Lstat(swapPath()); !os.IsNotExist(err) {
+		t.Fatalf("the swap stays: %v", err)
+	}
+}
+
+// A run cut before it installed its binary, or after it put it back, leaves in swap the binary that is installed.
+func TestASwapThatHoldsTheInstalledBinaryIsNotRolledBackTo(t *testing.T) {
+	newUpgradeRig(t) // installs v-old
+	write(t, previousPath(), "v-older", 0o755)
+	write(t, swapPath(), "v-old", 0o755)
+	if source, err := rollbackSource(); err != nil || source != previousPath() {
+		t.Fatalf("the rollback would install %q (%v), not %s", source, err, previousPath())
 	}
 }

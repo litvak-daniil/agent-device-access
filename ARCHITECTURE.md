@@ -148,9 +148,11 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    [`updater.update`](cli/update.go), [`updater.rollback`](cli/update.go), [`cli.startScript`](cli/update.go),
    [`updater.waitForOutcome`](cli/update.go).
 2. **`upgrade`** on the device runs outside the node's service, copies the installed binary aside, installs the new
-   one, and puts the copy back when the new node is not healthy. [`node.Upgrade`](node/upgrade.go),
-   [`node.Rollback`](node/upgrade.go), [`node.startDetached`](node/upgrade.go), [`upgradeRun.upgrade`](node/upgrade.go),
-   [`upgradeRun.rollback`](node/upgrade.go), [`upgradeRun.putBack`](node/upgrade.go),
+   one, and keeps the copy for `--rollback` once the new node is healthy, else puts it back. `--rollback` installs that
+   copy the same way. [`node.Upgrade`](node/upgrade.go), [`node.Rollback`](node/upgrade.go),
+   [`node.rollbackSource`](node/upgrade.go), [`node.startDetached`](node/upgrade.go),
+   [`upgradeRun.upgrade`](node/upgrade.go), [`upgradeRun.rollback`](node/upgrade.go),
+   [`upgradeRun.tryBinary`](node/upgrade.go), [`upgradeRun.putBack`](node/upgrade.go),
    [`upgradeRun.waitHealthy`](node/upgrade.go), [`installedNode.missing`](node/upgrade.go).
 
 ## Rules the code follows

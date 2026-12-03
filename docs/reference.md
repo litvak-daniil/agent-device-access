@@ -155,8 +155,8 @@ Updates the node on a device through `info` and `exec` orders, so your rule need
 2. One `exec` downloads the binary to a temp file, checks the sha256 and starts its `upgrade --binary <file> --detach`.
    Every 10 s `update` reads the upgrade's status on the device: `ok` exits 0; `rolled-back`, `rollback-failed` or the
    end of `--wait` exits 1 after the last 40 lines of the upgrade log.
-3. `--rollback` returns to the install before the last upgrade; a second `--rollback` returns to the newer one. It
-   takes no `--version`, `--download-url` or `--sha256`.
+3. `--rollback` returns to the install before the last upgrade that took; a second `--rollback` returns to the newer
+   one. It takes no `--version`, `--download-url` or `--sha256`.
 
 ## On the device
 
@@ -196,10 +196,15 @@ of the state that v0.12.0's `update` left in `<state dir>.prev` and `<state dir>
 ### `upgrade --binary PATH [--wait 2m] [--detach]`; `upgrade --rollback [--wait 2m] [--detach]`
 
 What `update` starts on the device. It checks the new binary, the install and the free space, then, outside the
-node's service, stops the node, copies the installed binary to `<state dir>.upgrade/previous`, installs the new binary
+node's service, stops the node, copies the installed binary to `<state dir>.upgrade/swap`, installs the new binary
 and starts it. Healthy within `--wait` (the service runs, `/health` answers with this node's name and key, `hub_up`):
-`ok`. Not: the copy comes back. Only the binary changes; the state directory and the service's definition stay. Exit 0: the new install runs; 1: it rolled back, or failed before
-any change; 2: the old install did not come back either.
+`ok`, and the copy becomes `<state dir>.upgrade/previous`, what `--rollback` installs. Not: the copy comes back and
+`previous` stays as it was. Only the binary changes; the state directory and the service's definition stay. Exit 0:
+the new install runs; 1: it rolled back, or failed before any change; 2: the old install did not come back either.
+
+`--rollback` does the same with `previous` in place of the new binary. When a run did not end (its process was
+killed, the power went) and left in `swap` a binary other than the installed one, the binary that ran before that run,
+`--rollback` installs that one instead.
 
 ## Exit codes
 

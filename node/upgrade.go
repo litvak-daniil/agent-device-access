@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -104,8 +105,8 @@ func DeviceFilesOf(goos string) (DeviceFiles, error) {
 func statusPath() string { return filepath.Join(installed.upgradeDir(), upgradeStatusFile) }
 func logPath() string    { return filepath.Join(installed.upgradeDir(), upgradeLogFile) }
 
-// The binary that runs a detached upgrade, the one the last upgrade or rollback replaced, and the one a rollback
-// replaces until the previous one is healthy.
+// The binary that runs a detached upgrade, the one the last upgrade or rollback replaced, and the one an upgrade or
+// rollback replaces, until the binary it installs is healthy.
 func supervisorPath() string { return upgradeBinary(supervisorFile) }
 func previousPath() string   { return upgradeBinary("previous") }
 func swapPath() string       { return upgradeBinary("swap") }
@@ -152,22 +153,25 @@ func Rollback(wait time.Duration, detach bool) error {
 	if err := findInstall(); err != nil {
 		return err
 	}
-	previous := previousPath()
-	if !exists(previous) {
-		return fmt.Errorf("nothing to roll back to: no %s, where an upgrade keeps the binary it replaces", previous)
-	}
-	version, err := binaryVersion(previous)
+	source, err := rollbackSource()
 	if err != nil {
 		return err
 	}
-	if err := checkSpace(previous); err != nil {
+	if !exists(source) {
+		return fmt.Errorf("nothing to roll back to: no %s, where an upgrade keeps the binary it replaces", source)
+	}
+	version, err := binaryVersion(source)
+	if err != nil {
+		return err
+	}
+	if err := checkSpace(source); err != nil {
 		return err
 	}
 	status := UpgradeStatus{Action: "rollback", To: version}
 	if detach {
 		return startDetached(status, "upgrade", "--rollback", "--wait", wait.String())
 	}
-	return supervise(status, func(r *upgradeRun) error { return r.rollback(wait) })
+	return supervise(status, func(r *upgradeRun) error { return r.rollback(source, wait) })
 }
 
 // A copy: a rollback replaces the installed binary, which Windows does not allow while it runs. The lock is held
@@ -327,49 +331,68 @@ func writeStatus(status UpgradeStatus) error { return writeJSONFile(statusPath()
 
 func nowText() string { return time.Now().UTC().Format(time.RFC3339) }
 
-// upgrade replaces only the binary; the service's definition stays as join wrote it, so the binary put back fits it.
 func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {
 	r.settle()
 	node, before, err := r.readRunningNode()
 	if err != nil {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
-	previous := previousPath()
-	if err := r.stopAndCopy(previous); err != nil {
-		return r.startAgain(node, before, wait, "nothing was changed: "+err.Error())
-	}
-	err = copyFile(candidate, installed.binary, 0o755)
-	if err == nil {
-		err = ops.restart()
-	}
-	if err != nil {
-		r.say("install %s as %s: %v", candidate, installed.binary, err)
-		return r.putBack(previous, node, before, wait)
-	}
-	r.say("installed %s as %s and restarted the service %s", candidate, installed.binary, serviceName)
-	if !r.waitHealthy(node, r.status.To, wait) {
-		return r.putBack(previous, node, before, wait)
-	}
-	return r.finish(UpgradeOK, fmt.Sprintf("node %s runs; node %s is kept as %s for upgrade --rollback", r.status.To, before, previous))
+	return r.tryBinary(candidate, node, before, wait)
 }
 
-func (r *upgradeRun) rollback(wait time.Duration) error {
+// rollback installs source, which rollbackSource chose; a binary in swap moves to previous first, since tryBinary
+// keeps the installed binary in swap.
+func (r *upgradeRun) rollback(source string, wait time.Duration) error {
 	r.settle()
-	previous, swap := previousPath(), swapPath()
 	node, before, err := r.readRunningNode()
 	if err != nil {
 		return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
 	}
+	previous := previousPath()
+	if source != previous {
+		if err := os.Rename(source, previous); err != nil {
+			return r.finish(UpgradeRolledBack, "nothing was changed: "+err.Error())
+		}
+		r.say("moved %s, the binary that ran before a run that did not end, to %s", source, previous)
+	}
+	return r.tryBinary(previous, node, before, wait)
+}
+
+// rollbackSource is the binary upgrade --rollback installs: previous, unless a run that did not end left in swap a
+// binary other than the installed one, the binary that ran before that run.
+func rollbackSource() (string, error) {
+	left, err := os.ReadFile(swapPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return previousPath(), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	current, err := os.ReadFile(installed.binary)
+	if err != nil {
+		return "", err
+	}
+	if bytes.Equal(left, current) {
+		return previousPath(), nil
+	}
+	return swapPath(), nil
+}
+
+// tryBinary installs binary and restarts the node. The binary it replaces waits in swap and becomes previous, what
+// upgrade --rollback returns to, only once the new node is healthy; else it is put back and previous stays as it was.
+// Only the binary changes: the service's definition stays as join wrote it, so the binary put back fits it.
+func (r *upgradeRun) tryBinary(binary string, node installedNode, before string, wait time.Duration) error {
+	previous, swap := previousPath(), swapPath()
 	if err := r.stopAndCopy(swap); err != nil {
 		return r.startAgain(node, before, wait, "nothing was changed: "+err.Error())
 	}
-	err = copyFile(previous, installed.binary, 0o755)
+	err := copyFile(binary, installed.binary, 0o755)
 	if err == nil {
-		r.say("put back %s as %s", previous, installed.binary)
+		r.say("installed %s as %s", binary, installed.binary)
 		err = ops.restart()
 	}
 	if err != nil {
-		r.say("roll back to %s: %v", previous, err)
+		r.say("install %s as %s and restart the service %s: %v", binary, installed.binary, serviceName, err)
 	} else if r.waitHealthy(node, r.status.To, wait) {
 		if err := os.Rename(swap, previous); err != nil {
 			return r.finish(UpgradeOK, fmt.Sprintf("node %s runs, but node %s stays in %s, not in %s: %v", r.status.To, before, swap, previous, err))
