@@ -1,5 +1,6 @@
--- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"): pgTAP scenarios
--- that `supabase test db` runs in this one transaction and rolls back. A caller is played by `set local role` and the
+-- The hub's tables, policies and RPCs on a real Postgres (CONTRACT.md "The hub's tables", "The RPCs"), as the
+-- migrations 20261203000000_hub.sql and 20261203120000_hub_review_fixes.sql leave them: pgTAP scenarios that
+-- `supabase test db` runs in this one transaction and rolls back. A caller is played by `set local role` and the
 -- claims auth.uid() reads. Setup steps run as postgres, the owner of the hub_* functions, as the function hub's
 -- service role calls them.
 -- Run: supabase start, supabase db reset, supabase test db (supabase/README.md).
@@ -7,7 +8,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(74);
+select plan(108);
 
 -- ---- the users: an owner, members anna and bob, eve (no member), the devices sql-jetson and sql-pi
 
@@ -19,7 +20,8 @@ insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-0000000000e0', 'sql-eve@example.invalid'),
   ('00000000-0000-4000-8000-0000000000d1', 'device-sql-jetson-00000001@devices.invalid'),
   ('00000000-0000-4000-8000-0000000000d2', 'device-sql-pi-00000002@devices.invalid'),
-  ('00000000-0000-4000-8000-0000000000d3', 'device-sql-new-00000003@devices.invalid');
+  ('00000000-0000-4000-8000-0000000000d3', 'device-sql-new-00000003@devices.invalid'),
+  ('00000000-0000-4000-8000-0000000000d4', 'device-sql-void-00000004@devices.invalid');
 
 insert into public.hub_devices (name, user_id, node_key, kinds, added_by) values
   ('sql-jetson', '00000000-0000-4000-8000-0000000000d1', rpad('jetson', 43, 'k'), '{echo,exec}',
@@ -136,6 +138,14 @@ select is(
      and not has_function_privilege('anon', p.oid, 'execute')
      and not has_function_privilege('service_role', p.oid, 'execute')),
   array['node_answer', 'node_take', 'order_ring'], 'the RPCs are executable by authenticated only');
+select ok(has_function_privilege('service_role', 'public.hub_member_of_email(text)', 'execute')
+          and has_function_privilege('service_role', 'public.hub_members_list()', 'execute')
+          and has_function_privilege('service_role', 'public.hub_invites_void(text)', 'execute'),
+          'the function hub''s new SQL functions are executable by the service role');
+select ok(not has_function_privilege('service_role', 'public.hub_retention()', 'execute')
+          and not has_function_privilege('authenticated', 'public.hub_retention()', 'execute')
+          and not has_function_privilege('anon', 'public.hub_retention()', 'execute'),
+          'hub_retention is executable by no API role, only by its owner, who runs the job');
 
 -- ---- 3. node_take
 
@@ -151,10 +161,12 @@ reset role;
 select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
 set local role authenticated;
 select is(public.node_take('v-test') -> 'orders',
-          jsonb_build_array(jsonb_build_object('order_id', repeat('1', 32), 'signed', 'blob-' || repeat('1', 32)),
-                            jsonb_build_object('order_id', repeat('3', 32), 'signed', 'blob-' || repeat('3', 32))),
-          'sql-jetson takes its new unexpired orders, with their blobs');
-select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'a second take returns nothing');
+          jsonb_build_array(jsonb_build_object('order_id', repeat('1', 32), 'signed', 'blob-' || repeat('1', 32))),
+          'sql-jetson takes one new unexpired order, with its blob');
+select is(public.node_take('v-test') -> 'orders',
+          jsonb_build_array(jsonb_build_object('order_id', repeat('3', 32), 'signed', 'blob-' || repeat('3', 32))),
+          'the next take takes the next order');
+select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'a take with no new order returns nothing');
 select is(jsonb_typeof(public.node_take('v-test') -> 'now'), 'number', 'node_take returns the hub''s time');
 reset role;
 
@@ -167,10 +179,13 @@ select is((select status from public.hub_orders where order_id = repeat('2', 32)
           'another device''s order stays new');
 select ok((select last_seen is not null and node_version = 'v-test' from public.hub_devices where name = 'sql-jetson'),
           'the take sets last_seen and node_version');
-select is((select detail from public.hub_audit where action = 'take' and actor = '00000000-0000-4000-8000-0000000000d1'),
-          jsonb_build_object('taken', jsonb_build_array(repeat('1', 32), repeat('3', 32)),
-                             'expired', jsonb_build_array(repeat('6', 32))),
-          'one audit row for the take that took or expired orders, none for the empty ones');
+select is((select jsonb_agg(detail order by id) from public.hub_audit
+           where action = 'take' and actor = '00000000-0000-4000-8000-0000000000d1'),
+          jsonb_build_array(
+            jsonb_build_object('taken', jsonb_build_array(repeat('1', 32)),
+                               'expired', jsonb_build_array(repeat('6', 32))),
+            jsonb_build_object('taken', jsonb_build_array(repeat('3', 32)), 'expired', '[]'::jsonb)),
+          'an audit row for each take that took or expired an order, none for the empty one');
 
 -- ---- 4. node_answer
 
@@ -228,6 +243,26 @@ select ok((select rung_at is not null from public.hub_orders where order_id = re
 select ok((select rung_at is null from public.hub_orders where order_id = repeat('3', 32)),
           'a taken order is not rung');
 
+-- A ring less than 5 s after the last one changes nothing and writes no audit row.
+create temp table first_ring as select rung_at from public.hub_orders where order_id = repeat('2', 32);
+select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
+set local role authenticated;
+select is(public.order_ring(repeat('2', 32)), 'new', 'a ring within 5 s of the last answers the status');
+reset role;
+select is((select rung_at from public.hub_orders where order_id = repeat('2', 32)), (select rung_at from first_ring),
+          'a ring within 5 s of the last leaves rung_at');
+select is((select count(*)::integer from public.hub_audit where action = 'ring' and detail ->> 'order_id' = repeat('2', 32)),
+          1, 'a ring within 5 s of the last writes no audit row');
+update public.hub_orders set rung_at = rung_at - interval '6 seconds' where order_id = repeat('2', 32);
+select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
+set local role authenticated;
+select is(public.order_ring(repeat('2', 32)), 'new', 'bob rings 6 s after the last ring');
+reset role;
+select ok((select o.rung_at > f.rung_at from public.hub_orders as o, first_ring as f where o.order_id = repeat('2', 32)),
+          'a ring 5 s or more after the last sets rung_at again');
+select is((select count(*)::integer from public.hub_audit where action = 'ring' and detail ->> 'order_id' = repeat('2', 32)),
+          2, 'a ring 5 s or more after the last has its audit row');
+
 -- ---- 6. deleted users take their rows and orders with them
 
 delete from auth.users where id = '00000000-0000-4000-8000-0000000000d2';
@@ -267,6 +302,33 @@ select is(public.hub_join(repeat('d', 64), '00000000-0000-4000-8000-0000000000e0
 select is(public.hub_join(repeat('e', 64), '00000000-0000-4000-8000-0000000000e0', rpad('dup', 43, 'k')), 'taken',
           'a second invite of a name that joined meanwhile is refused');
 
+-- A new invite for a name voids the earlier unused ones.
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('1', 64), 'sql-void', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'an invite for sql-void');
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('2', 64), 'sql-void', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'a second invite for sql-void');
+select is((select array_agg(token_sha256) from public.hub_invites where name = 'sql-void'), array[repeat('2', 64)],
+          'the second invite of a name deletes the first, unused one');
+select is(public.hub_join(repeat('1', 64), '00000000-0000-4000-8000-0000000000d4', rpad('void', 43, 'k')), 'unknown',
+          'the voided invite does not join');
+select is(public.hub_join(repeat('2', 64), '00000000-0000-4000-8000-0000000000d4', rpad('void', 43, 'k')), 'joined',
+          'the newest invite joins');
+
+-- Removing a device voids the unused invites of its name: one left from before 20261203120000_hub_review_fixes.sql,
+-- or from two adds at once.
+insert into public.hub_invites (token_sha256, name, kinds, created_by, exp) values
+  (repeat('9', 64), 'sql-new', '{echo}', '00000000-0000-4000-8000-00000000000a', now() + interval '1 hour');
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('f', 64), 'sql-new', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'taken', 'no invite while sql-new exists');
+select is((select count(*)::integer from public.hub_invites where token_sha256 = repeat('9', 64)), 1,
+          'an invite refused as taken voids nothing');
+select lives_ok($$select public.hub_invites_void('sql-new')$$, 'hub_invites_void runs');
+select is((select array_agg(token_sha256 order by token_sha256) from public.hub_invites where name = 'sql-new'),
+          array[repeat('b', 64), repeat('e', 64)], 'hub_invites_void deleted the unused invite and kept the used ones');
+
 -- ---- 8. members
 
 select is(public.hub_user_id('SQL-Carl@Example.Invalid'), '00000000-0000-4000-8000-0000000000c0'::uuid,
@@ -280,14 +342,76 @@ select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '0000000
                                 'sql-eve@example.invalid', 'sql-carl', '{*}', '{info}'), 'name_taken',
           'another user cannot take a member''s name');
 
+-- A member is found by his row: anna's login changes its email, then carl's login takes anna's old one.
+update auth.users set email = 'sql-anna-new@example.invalid' where id = '00000000-0000-4000-8000-0000000000a1';
+select is(public.hub_member_of_email('SQL-Anna@Example.Invalid'), '00000000-0000-4000-8000-0000000000a1'::uuid,
+          'the email anna was added with finds her after her login changed it, in any case');
+select is(public.hub_member_of_email('sql-anna-new@example.invalid'), '00000000-0000-4000-8000-0000000000a1'::uuid,
+          'the email her login has now finds her too');
+select is(public.hub_member_of_email('sql-eve@example.invalid'), null::uuid,
+          'the email of a user who is no member finds none');
+select is((select array_agg(name || ' ' || email || ' ' || login_email order by name) from public.hub_members_list()
+           where name like 'sql-%'),
+          array['sql-anna sql-anna@example.invalid sql-anna-new@example.invalid',
+                'sql-carl sql-carl@example.invalid sql-carl@example.invalid'],
+          'hub_members_list gives each member, by name, with the email added and the one his login has now');
+update auth.users set email = 'sql-anna@example.invalid' where id = '00000000-0000-4000-8000-0000000000c0';
+select is(public.hub_member_of_email('sql-anna@example.invalid'), '00000000-0000-4000-8000-0000000000c0'::uuid,
+          'the member whose login has the email now comes before the member added with it');
+update public.hub_members set email = 'sql-dup@example.invalid' where name like 'sql-%';
+select throws_ok($$select public.hub_member_of_email('sql-dup@example.invalid')$$, 'P0001',
+                 'hub_member_of_email: 2 members have that email', 'two members added with one email are an error');
+
 -- ---- 9. the doorbell and retention
 
 select is((select array_agg(tablename::text) from pg_catalog.pg_publication_tables
            where pubname = 'supabase_realtime' and schemaname = 'public' and tablename like 'hub\_%'),
           array['hub_orders'], 'hub_orders, and no other hub table, is in the publication supabase_realtime');
-select is((select schedule || ' ' || command from cron.job where jobname = 'hub-orders-retention'),
-          '17 3 * * * delete from public.hub_orders where created_at < now() - interval ''7 days''',
-          'once a day, the orders created more than 7 days ago are deleted');
+select is((select array_agg(schedule || ' ' || command) from cron.job where jobname = 'hub-orders-retention'),
+          array['17 3 * * * select public.hub_retention()'], 'one job, once a day, runs hub_retention');
+
+-- hub_retention: an order created 8 days ago, and audit rows 91 and 89 days old.
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at) values
+  (repeat('a', 32), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a1',
+   'sql-anna', 'echo', 'blob-old', now() - interval '8 days' + interval '300 seconds', now() - interval '8 days');
+insert into public.hub_audit (actor, action, at) values
+  ('00000000-0000-4000-8000-00000000000a', 'ring', now() - interval '91 days'),
+  ('00000000-0000-4000-8000-00000000000a', 'take', now() - interval '89 days');
+select lives_ok('select public.hub_retention()', 'hub_retention runs');
+select is((select count(*)::integer from public.hub_orders where order_id = repeat('a', 32)), 0,
+          'the order created 8 days ago is deleted');
+select is((select count(*)::integer from public.hub_orders where order_id = repeat('1', 32)), 1,
+          'an order created today stays');
+select is((select count(*)::integer from public.hub_audit where at < now() - interval '90 days'), 0,
+          'the audit rows older than 90 days are deleted');
+select is((select count(*)::integer from public.hub_audit where at = now() - interval '89 days'), 1,
+          'an audit row 89 days old stays');
+
+-- ---- 10. node_take: one order per call, the oldest first (by created_at, which here differs from the id order)
+
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('b', 32), 'sql-void', 'echo')
+          || pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('c', 32), 'sql-void', 'echo')
+          || pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, repeat('d', 32), 'sql-void', 'echo'),
+          'grantedgrantedgranted', 'three orders for sql-void');
+update public.hub_orders set created_at = now() - case order_id
+    when repeat('c', 32) then interval '3 seconds'
+    when repeat('d', 32) then interval '2 seconds'
+    else interval '1 second' end
+where device = '00000000-0000-4000-8000-0000000000d4';
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d4');
+set local role authenticated;
+select is(public.node_take('v-test') -> 'orders',
+          jsonb_build_array(jsonb_build_object('order_id', repeat('c', 32), 'signed', 'blob-' || repeat('c', 32))),
+          'the first take takes only the oldest order');
+select is(public.node_take('v-test') -> 'orders',
+          jsonb_build_array(jsonb_build_object('order_id', repeat('d', 32), 'signed', 'blob-' || repeat('d', 32))),
+          'the second take takes the next oldest');
+select is(public.node_take('v-test') -> 'orders',
+          jsonb_build_array(jsonb_build_object('order_id', repeat('b', 32), 'signed', 'blob-' || repeat('b', 32))),
+          'the third take takes the last');
+select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'a fourth take takes none');
+reset role;
 
 select * from finish();
 rollback;

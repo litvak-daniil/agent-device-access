@@ -4,7 +4,7 @@
 // this file in Node with a fake fetch.
 import { readConfig } from "./lib.ts";
 import type { Env } from "./lib.ts";
-import type { Auth, Db, Deps, Device, Member } from "./handlers.ts";
+import type { Auth, Db, Deps, Device, ListedMember, Member } from "./handlers.ts";
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -85,7 +85,10 @@ export function supabaseAuth(env: Env, fetchFn: Fetch): Auth {
   };
 }
 
-/** PostgREST: reads by GET, the audit row by POST, every other write through one SQL function (one transaction). */
+/**
+ * PostgREST: reads by GET, or through an SQL function where they need auth.users; the audit row by POST; every other
+ * write through one SQL function (one transaction).
+ */
 export function postgrestDb(env: Env, fetchFn: Fetch): Db {
   async function rest(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
     const answer = await upstream(env, fetchFn, method, `/rest/v1/${path}`, body);
@@ -108,7 +111,11 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       return rows.length === 0 ? null : memberOf(rows[0]);
     },
     async members() {
-      return (await rest("GET", `${MEMBER}&order=name.asc`) as MemberRow[]).map(memberOf);
+      const rows = await rest("POST", "rpc/hub_members_list", {}) as ListedMemberRow[];
+      return rows.map((row): ListedMember => ({ ...memberOf(row), loginEmail: row.login_email }));
+    },
+    async memberIdByEmail(email) {
+      return await rest("POST", "rpc/hub_member_of_email", { p_email: email }) as string | null;
     },
     async device(name) {
       const rows = await rest("GET", `${DEVICE}&name=${eq(name)}`) as DeviceRow[];
@@ -148,6 +155,9 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_exp: exp,
       }, ["added", "taken"]);
     },
+    async voidInvites(name) {
+      await rest("POST", "rpc/hub_invites_void", { p_name: name });
+    },
     async join(tokenSha256, userId, nodeKey) {
       return await rpc("hub_join", { p_token_sha256: tokenSha256, p_user_id: userId, p_node_key: nodeKey }, [
         "joined",
@@ -179,6 +189,7 @@ function seconds(timestamp: string): number {
 }
 
 type MemberRow = { user_id: string; email: string; name: string; devices: string[]; kinds: string[]; added_at: string };
+type ListedMemberRow = MemberRow & { login_email: string | null };
 
 function memberOf(row: MemberRow): Member {
   return {

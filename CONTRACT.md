@@ -81,9 +81,9 @@ it did not get from the function is refused by the device.
 All in the schema `public`, prefixed `hub_` so that they live next to v3's tables until those are dropped. Row level
 security is on for every table; `anon` has no right on any of them.
 
-1. `hub_members`: `user_id` (uuid, primary key, references `auth.users` on delete cascade), `email`, `name` (unique),
-   `devices` (text[], device names, or `{*}` for every device), `kinds` (text[]), `added_at`. Written by the function
-   only. No right for `authenticated`.
+1. `hub_members`: `user_id` (uuid, primary key, references `auth.users` on delete cascade), `email` (the one the
+   member was added with), `name` (unique), `devices` (text[], device names, or `{*}` for every device), `kinds`
+   (text[]), `added_at`. Written by the function only. No right for `authenticated`.
 2. `hub_devices`: `name` (primary key), `user_id` (uuid, unique, references `auth.users` on delete cascade), `node_key`,
    `kinds` (text[], what the device allows), `added_by`, `joined_at`, `last_seen`, `node_version`. Written by the
    function (join, remove) and by `node_take` (`last_seen`, `node_version`). No right for `authenticated`.
@@ -100,24 +100,25 @@ security is on for every table; `anon` has no right on any of them.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
    output). One row per order granted or refused, take, answer, ring, device added, joined or removed, member added or
    removed. Function and RPCs only.
-7. Retention: a `pg_cron` job deletes, once a day, the orders (and so their answers) created more than 7 days ago. The
-   audit stays.
+7. Retention: the `pg_cron` job `hub-orders-retention` deletes, once a day, the orders (and so their answers) created
+   more than 7 days ago and the audit rows older than 90 days.
 
 ## The RPCs (PostgREST, `POST /rest/v1/rpc/<name>`, the caller's session)
 
 Each is `security definer` with `search_path = ''`, executable by `authenticated` only, and checks `auth.uid()` first.
 
 1. `node_take(p_version text) returns jsonb`: for the device whose `user_id` is the caller (else it raises
-   `not a device`), in one transaction: its `new` orders whose `exp` has passed become `expired`; its other `new`
-   orders become `taken` with `taken_at`; `last_seen` and `node_version` are set. Returns
-   `{"now": <hub clock_timestamp() as Unix seconds>, "orders": [{"order_id", "signed"}, ...]}`, the taken orders by
-   `created_at`. Two concurrent takes never return the same order.
+   `not a device`), in one transaction: its `new` orders whose `exp` has passed become `expired`; the oldest of its
+   other `new` orders (by `created_at`, then `order_id`) becomes `taken` with `taken_at`, at most one per call;
+   `last_seen` and `node_version` are set. Returns
+   `{"now": <hub clock_timestamp() as Unix seconds>, "orders": [{"order_id", "signed"}]}`, a list of 0 or 1. Two
+   concurrent takes never return the same order.
 2. `node_answer(p_order_id text, p_signed text) returns void`: only for an order of the caller's device in status
    `taken` (else it raises `not a taken order of this device`), `p_signed` at most 256 KiB: inserts the answer and sets
    `answered`, `answered_at`.
 3. `order_ring(p_order_id text) returns text`: only for an order the caller asked (else it raises `not your order`):
-   when it is `new` and unexpired it sets `rung_at = now()`, which rings the device's doorbell again. Returns the
-   order's status.
+   when it is `new`, unexpired and not rung in the last 5 s, it sets `rung_at = now()`, which rings the device's
+   doorbell again; otherwise it changes nothing. Returns the order's status.
 
 ## The function `hub` (`/functions/v1/hub/<route>`)
 
@@ -129,23 +130,28 @@ route, device or member), 405 (a route called with another method), 409 (a name 
 
 1. `POST /order` (member or owner) `{"device","kind","args","agent"?}` → `{"order_id","exp","host_key","last_seen"}`.
    The caller's rule must name the device (or `*`) and the kind; the device must allow the kind; the owner may use
-   every device. Within one transaction it reads the rule and the device, inserts the signed order (status `new`) and
-   an audit row, so that a member removed a moment ago is refused at once.
+   every device. A member's rule is checked first, so a device it does not name gets the same 403 whether it exists
+   or not. Within one transaction it reads the rule and the device, inserts the signed order (status `new`) and an
+   audit row, so that a member removed a moment ago is refused at once.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own
-   URL. Refused with 409 while a device of that name exists. The invite lives 1 hour.
-4. `POST /devices/remove` (owner) `{"name"}` → `{"removed": "<name>"}`: deletes the device's Auth user, which deletes
-   its row and its orders and ends its sessions.
+   URL. Refused with 409 while a device of that name exists. The invite lives 1 hour; a new invite for the name
+   voids the earlier unused ones.
+4. `POST /devices/remove` (owner) `{"name"}` → `{"removed": "<name>"}`: voids the unused invites of the name, then
+   deletes the device's Auth user, which deletes its row and its orders and ends its sessions.
 5. `POST /join` (no session; the token is the credential) `{"token","node_key"}` → `{"name","email","password"}`:
    the token must be known, unused and unexpired; it is marked used, the device's Auth user is created (email
    confirmed) and its `hub_devices` row inserted, all before the reply.
 6. `POST /members/add` (owner) `{"email","name","devices","kinds","password"?}` → `{"user_id","email","name","password"?}`:
-   creates the Auth user (email confirmed) when the email has none, with `password` or a random one returned once;
-   upserts the member's row.
-7. `POST /members/remove` (owner) `{"email"}` → `{"removed": "<email>"}`: deletes the member's row and Auth user,
-   which deletes the member's orders.
-8. `GET /members` (owner) → `[{"email","name","devices","kinds","added_at"}]`.
+   the member is the one whose login has that email now, else the one added with it (any case); he gets the new
+   rule, no new login. Otherwise it creates the Auth user (email confirmed) when the email has none, with `password`
+   or a random one returned once, and adds the row. 409 when a member was added with the email and another login has
+   it now.
+7. `POST /members/remove` (owner) `{"email"}` → `{"removed": "<email>"}`: finds the member as `/members/add` does and
+   deletes his row and Auth user, which deletes the member's orders.
+8. `GET /members` (owner) → `[{"email","name","devices","kinds","added_at","added_email"?}]`, by name: `email` is the
+   one the member's login has now; `added_email`, the one he was added with, only when it differs.
 
 ## Realtime: the doorbell
 

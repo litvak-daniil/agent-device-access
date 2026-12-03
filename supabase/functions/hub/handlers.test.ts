@@ -1,12 +1,12 @@
 // The function hub's routes through handle(request, deps): Auth and the database are in-memory fakes that keep the
-// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql (supabase/tests/hub_test.sql checks the
-// real ones on Postgres). Run: node --test supabase/functions/hub/*.test.ts
+// semantics of the SQL functions in supabase/migrations/20261203000000_hub.sql and 20261203120000_hub_review_fixes.sql
+// (supabase/tests/hub_test.sql checks the real ones on Postgres). Run: node --test supabase/functions/hub/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { handle } from "./handlers.ts";
-import type { Auth, Db, Deps, Device, Member, NewOrder } from "./handlers.ts";
+import type { Auth, Db, Deps, Device, ListedMember, Member, NewOrder } from "./handlers.ts";
 import { b64, sha256Hex, unb64, utf8 } from "./lib.ts";
 
 const vectors = JSON.parse(readFileSync(new URL("./testdata/vectors.json", import.meta.url), "utf8"));
@@ -38,7 +38,10 @@ function token(userId: string, aal = "aal1"): string {
 type FakeUser = { email: string; password: string | null; verifiedFactor: boolean };
 type FakeInvite = { name: string; kinds: string[]; exp: number; used: boolean; by: string };
 
-/** Auth and the database in memory, with the owner, the members anna and bob, eve (no member) and two devices. */
+/**
+ * Auth and the database in memory, with the owner, the members anna and bob, eve (no member) and two devices. A user's
+ * email is the one his login has now; a member's, the one he was added with.
+ */
 function world(options: { ownerFactor?: boolean } = {}) {
   const users = new Map<string, FakeUser>([
     [OWNER, { email: "owner@example.invalid", password: null, verifiedFactor: options.ownerFactor ?? false }],
@@ -68,7 +71,17 @@ function world(options: { ownerFactor?: boolean } = {}) {
       return members.get(userId) ?? null;
     },
     async members() {
-      return [...members.values()].sort((a, b) => a.name.localeCompare(b.name));
+      return [...members.values()]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((member): ListedMember => ({ ...member, loginEmail: users.get(member.userId)?.email ?? null }));
+    },
+    async memberIdByEmail(email) {
+      const wanted = email.toLowerCase();
+      const all = [...members.values()];
+      const byLogin = all.filter((member) => users.get(member.userId)?.email.toLowerCase() === wanted);
+      const found = byLogin.length > 0 ? byLogin : all.filter((member) => member.email.toLowerCase() === wanted);
+      if (found.length > 1) throw new Error(`hub_member_of_email: ${found.length} members have that email`);
+      return found.length === 0 ? null : found[0].userId;
     },
     async device(name) {
       return devices.get(name) ?? null;
@@ -91,8 +104,12 @@ function world(options: { ownerFactor?: boolean } = {}) {
     },
     async addInvite(by, tokenSha256, name, kinds, exp) {
       if (devices.has(name)) return "taken";
+      await db.voidInvites(name);
       invites.set(tokenSha256, { name, kinds, exp, used: false, by });
       return "added";
+    },
+    async voidInvites(name) {
+      for (const [hash, invite] of invites) if (invite.name === name && !invite.used) invites.delete(hash);
     },
     async join(tokenSha256, userId, nodeKey) {
       const invite = invites.get(tokenSha256);
@@ -222,6 +239,8 @@ test("the owner orders on any device as sub owner; agent null is no agent", asyn
 test("an order outside the rule, the device's kinds or the hub is refused and audited", async () => {
   const cases: Array<[string, unknown, number, string]> = [
     [ANNA, { device: "pi", kind: "info", args: {} }, 403, "your rule does not name the device pi"],
+    [ANNA, { device: "nas", kind: "info", args: {} }, 403, "your rule does not name the device nas"],
+    [ANNA, { device: "nas", kind: "exec", args: {} }, 403, "your rule does not name the device nas"],
     [ANNA, { device: "jetson", kind: "exec", args: {} }, 403, "your rule does not allow exec"],
     [BOB, { device: "pi", kind: "exec", args: {} }, 403, "the device pi does not allow exec"],
     [OWNER, { device: "pi", kind: "exec", args: {} }, 403, "the device pi does not allow exec"],
@@ -426,6 +445,45 @@ test("/devices/remove deletes the device's Auth user and audits it", async () =>
   });
 });
 
+test("a new invite for a name voids the earlier unused one", async () => {
+  const w = world();
+  const nodeKey = b64(new Uint8Array(32).fill(0x33));
+  const first = await opened((await addDevice(w)).body.invite);
+  const second = await opened((await addDevice(w)).body.invite);
+  assert.deepEqual([...w.invites.keys()], [await sha256Hex(second.token)]);
+  assert.deepEqual(await send(w, "POST", "/join", { body: { token: first.token, node_key: nodeKey } }), {
+    status: 401,
+    body: { error: "the invite is unknown, used or expired: ask the owner for a new one" },
+  });
+  assert.equal((await send(w, "POST", "/join", { body: { token: second.token, node_key: nodeKey } })).status, 200);
+});
+
+test("/devices/remove voids the unused invites of the name, so an older invite cannot join under it later", async () => {
+  // Two invites of nas both unused, as before 20261203120000_hub_review_fixes.sql (or two adds at once): the second
+  // joins, the owner removes nas, and the holder of the first tries to join as nas with a key of his own.
+  const w = world();
+  const first = await opened((await addDevice(w)).body.invite);
+  const firstHash = await sha256Hex(first.token);
+  const firstRow = w.invites.get(firstHash)!;
+  const second = await opened((await addDevice(w)).body.invite);
+  w.invites.set(firstHash, firstRow);
+  const deviceKey = b64(new Uint8Array(32).fill(0x33));
+  assert.equal((await send(w, "POST", "/join", { body: { token: second.token, node_key: deviceKey } })).status, 200);
+  const nas = w.devices.get("nas")!;
+
+  assert.deepEqual(await send(w, "POST", "/devices/remove", { token: token(OWNER), body: { name: "nas" } }), {
+    status: 200,
+    body: { removed: "nas" },
+  });
+  assert.deepEqual(w.audit, [{ actor: OWNER, action: "device_remove", detail: { name: "nas", user_id: nas.userId } }]);
+  const intruderKey = b64(new Uint8Array(32).fill(0x44));
+  assert.deepEqual(await send(w, "POST", "/join", { body: { token: first.token, node_key: intruderKey } }), {
+    status: 401,
+    body: { error: "the invite is unknown, used or expired: ask the owner for a new one" },
+  });
+  assert.ok(!w.devices.has("nas"));
+});
+
 // ---- members
 
 test("/members/add makes a confirmed user with a random password returned once, then updates the rule", async () => {
@@ -494,12 +552,77 @@ test("/members/remove deletes the member's Auth user; never an owner's", async (
   assert.ok(w.users.has(OWNER));
 });
 
-test("GET /members lists the members by name", async () => {
+test("GET /members lists the members by name, with their logins' emails and the one added when it differs", async () => {
   const w = world();
+  w.users.get(ANNA)!.email = "anna.new@example.invalid";
   assert.deepEqual((await send(w, "GET", "/members", { token: token(OWNER) })).body, [
-    { email: "anna@example.invalid", name: "anna", devices: ["jetson"], kinds: ["echo", "info"], added_at: 1 },
+    {
+      email: "anna.new@example.invalid",
+      name: "anna",
+      devices: ["jetson"],
+      kinds: ["echo", "info"],
+      added_at: 1,
+      added_email: "anna@example.invalid",
+    },
     { email: "bob@example.invalid", name: "bob", devices: ["*"], kinds: ["exec"], added_at: 2 },
   ]);
+});
+
+// A member whose login changed its email in Auth: the member's row still has the email he was added with.
+
+test("/members/remove finds a member whose login changed its email, by the old email or the new one", async () => {
+  for (const email of ["anna@example.invalid", "Anna.New@example.invalid"]) {
+    const w = world();
+    w.users.get(ANNA)!.email = "anna.new@example.invalid";
+    assert.deepEqual(await send(w, "POST", "/members/remove", { token: token(OWNER), body: { email } }), {
+      status: 200,
+      body: { removed: email.toLowerCase() },
+    });
+    assert.ok(!w.users.has(ANNA) && !w.members.has(ANNA), email);
+    assert.deepEqual(w.audit, [{ actor: OWNER, action: "member_remove", detail: { user_id: ANNA, name: "anna" } }]);
+  }
+});
+
+test("/members/remove takes the member whose login has the email now before one who was added with it", async () => {
+  const w = world();
+  w.users.get(ANNA)!.email = "anna.new@example.invalid";
+  w.users.get(BOB)!.email = "anna@example.invalid";
+  assert.equal((await send(w, "POST", "/members/remove", { token: token(OWNER), body: { email: "anna@example.invalid" } })).status, 200);
+  assert.ok(!w.members.has(BOB) && w.members.has(ANNA));
+});
+
+test("/members/add narrows a member whose login changed its email, by either email, without a new login", async () => {
+  const w = world();
+  w.users.get(ANNA)!.email = "anna.new@example.invalid";
+  const users = w.users.size;
+  const body = { email: "anna@example.invalid", name: "anna", devices: ["jetson"], kinds: ["info"] };
+  assert.deepEqual(await send(w, "POST", "/members/add", { token: token(OWNER), body }), {
+    status: 200,
+    body: { user_id: ANNA, email: "anna@example.invalid", name: "anna" },
+  });
+  assert.equal(w.users.size, users, "no login is made");
+  assert.deepEqual(w.members.get(ANNA), { userId: ANNA, email: "anna@example.invalid", name: "anna", devices: ["jetson"], kinds: ["info"], addedAt: 3 });
+
+  const renewed = await send(w, "POST", "/members/add", { token: token(OWNER), body: { ...body, email: "anna.new@example.invalid" } });
+  assert.deepEqual(renewed.body, { user_id: ANNA, email: "anna.new@example.invalid", name: "anna" });
+  assert.equal(w.members.get(ANNA)!.email, "anna.new@example.invalid", "the row now has the login's email");
+  assert.equal(w.users.size, users);
+});
+
+test("/members/add refuses the email a member was added with when another login has it now", async () => {
+  const w = world();
+  w.users.get(ANNA)!.email = "anna.new@example.invalid";
+  w.users.get(EVE)!.email = "anna@example.invalid";
+  const answer = await send(w, "POST", "/members/add", {
+    token: token(OWNER),
+    body: { email: "anna@example.invalid", name: "eve", devices: ["*"], kinds: ["exec"] },
+  });
+  assert.deepEqual(answer, {
+    status: 409,
+    body: { error: "the member anna was added with that email, which another login has now: use the email member list shows for anna" },
+  });
+  assert.ok(!w.members.has(EVE));
+  assert.deepEqual(w.members.get(ANNA)!.kinds, ["echo", "info"]);
 });
 
 // ---- the log

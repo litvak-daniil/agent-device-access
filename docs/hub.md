@@ -14,8 +14,9 @@ changes and asks first.
    whoever controls the project can run any command on every device. Under Project Settings, API Keys, check that a
    publishable key and a secret key named `default` exist; the function uses `default`.
 2. `supabase login`, then `supabase link --project-ref <ref>` (the ref is in `https://<ref>.supabase.co`).
-3. `supabase db push --remote` applies `supabase/migrations/20261203000000_hub.sql`: the tables, the RPCs
-   `node_take`, `node_answer` and `order_ring`, the Realtime publication and the daily retention job.
+3. `supabase db push --remote` applies `supabase/migrations/20261203000000_hub.sql` and
+   `20261203120000_hub_review_fixes.sql`: the tables, the RPCs `node_take`, `node_answer` and `order_ring`, the
+   Realtime publication and the daily retention job.
 4. Google login: create an OAuth client in the Google Cloud console (APIs & Services, Credentials, type Web
    application) with the redirect URI `https://<ref>.supabase.co/auth/v1/callback`, then export the two variables
    `config.toml` reads, the secret from a prompt:
@@ -35,7 +36,8 @@ changes and asks first.
 
    1. `OWNER_SEED`: the owner key, an Ed25519 seed of 32 bytes, base64url without padding. It is never logged or
       returned, and exists nowhere else; whoever reads it can sign orders every device runs. Losing it means every
-      device must join again.
+      device must join again. On a project that still runs v3's function `issuer`, keep it: the issuer reads the
+      same secret. Replace it only after `supabase functions delete issuer`, then join every device again.
    2. `HUB_OWNERS`: the owners' user ids, comma-separated.
    3. The platform adds `SUPABASE_URL` and `SUPABASE_SECRET_KEYS`. `supabase secrets list` shows names and digests
       only. A missing or malformed secret answers every call with 500 `hub misconfigured: <what>`.
@@ -66,14 +68,18 @@ read-only facts.
    link as `DEVICE_ACCESS_HUB`, as secrets of its environment. One member per agent lets you remove each alone.
 3. `device-access member remove <email>` deletes the rule, the login and the member's orders at once: the next order is
    refused even from a session that is still open. `member list` shows every rule.
+4. A member whose login's email changed is still found by the email you added them with; `member list` shows the
+   new one.
 
 ## Devices
 
 1. `device-access add <name>` prints the line to paste on the device; `device-access devices` then lists it. Each
-   device is a login of the hub, `device-<name>-<8 hex>@devices.invalid`, made when it joins.
+   device is a login of the hub, `device-<name>-<8 hex>@devices.invalid`, made when it joins. A new `add` of a name
+   voids the unused line of an earlier one.
 2. A device needs to reach `https://<ref>.supabase.co` on TCP 443: Auth, the database's REST API and the Realtime
    websocket. Nothing else, and nothing in.
-3. `device-access remove <name>` deletes its login and its orders; then run `sudo device-access uninstall` on it.
+3. `device-access remove <name>` deletes its login, its orders and the unused lines of its name; then run
+   `sudo device-access uninstall` on it.
 
 ## Audit and retention
 
@@ -81,7 +87,7 @@ read-only facts.
    a row of `hub_audit`. It never holds a secret, a command's text or an output. In the SQL editor:
    `select at, actor, action, detail from public.hub_audit order by at desc limit 50;`
 2. The job `hub-orders-retention` (`pg_cron`, `17 3 * * *`) deletes the orders created more than 7 days ago, and with
-   them their answers, which hold the commands' output. The audit stays until you delete it.
+   them their answers, which hold the commands' output, and the audit rows older than 90 days.
 3. The function logs one line per call (route, caller's id, `aal`, status, time) without tokens, passwords, blobs or
    emails: in the dashboard, Edge Functions, `hub`, Logs.
 
