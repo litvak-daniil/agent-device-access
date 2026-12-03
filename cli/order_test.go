@@ -349,6 +349,22 @@ func TestARingThatDoesNotReachTheHubIsRungAgain(t *testing.T) {
 	}
 }
 
+// Removing the member or the device deletes its orders: order_ring then answers 400 "not your order".
+func TestAnOrderDeletedWhileItWaitsSaysSo(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.subscribe = false })
+	f.device(func(f *fakeHub, id string) {
+		waitFor(t, func() bool { return f.count("GET /rest/v1/hub_orders?") > 0 })
+		f.with(func() { delete(f.orders, id) })
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != execFailed || stdout != "" || !strings.HasSuffix(stderr, " any more: the device or your login was removed meanwhile\n") {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
 func TestAWaitWhoseReadsNeverReachTheHubSaysSoAtItsDeadline(t *testing.T) {
 	shortDelays(t)
 	shortBackoff(t)
