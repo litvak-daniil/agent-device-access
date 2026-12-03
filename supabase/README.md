@@ -8,7 +8,8 @@ the owner key, and Realtime rings the device's doorbell.
    level security, the RPCs `node_take`, `node_answer` and `order_ring`, the function's SQL helpers (service role
    only), the Realtime publication of `hub_orders` and the daily `pg_cron` job that deletes orders older than 7 days.
    `20261203120000_hub_review_fixes.sql`: one order per `node_take`, members found by their row, stale invites
-   voided, a 5 s ring throttle, audit kept 90 days. The earlier files are v3's; they stay as they ran.
+   voided, a 5 s ring throttle, audit kept 90 days. `20261203140000_hub_limits.sql`: 60 orders per caller per minute
+   and the count of invites a removal voids. The earlier files are v3's; they stay as they ran.
 2. [`functions/hub/`](functions/hub): `index.ts` (the entry point, the only Deno code), `handlers.ts` (the routes),
    `deps.ts` (Auth and PostgREST over `fetch`), `lib.ts` (the signed order and invite, no I/O).
 3. [`config.toml`](config.toml): Auth (no public sign-up; Google; email and password; TOTP; the CLI's login redirect)

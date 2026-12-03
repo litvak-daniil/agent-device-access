@@ -7,9 +7,11 @@ import { readFileSync } from "node:fs";
 
 import { realDeps } from "./deps.ts";
 
-const HUB_MIGRATIONS = ["20261203000000_hub.sql", "20261203120000_hub_review_fixes.sql"].map((name) =>
-  readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8")
-);
+const HUB_MIGRATIONS = [
+  "20261203000000_hub.sql",
+  "20261203120000_hub_review_fixes.sql",
+  "20261203140000_hub_limits.sql",
+].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8"));
 const ENV = {
   SUPABASE_URL: "https://hub.example.invalid",
   SUPABASE_SECRET_KEYS: '{"default":"sb_secret_test"}',
@@ -103,7 +105,7 @@ test("PostgREST: the members with their logins' emails, and the member of an ema
       added_at: "2026-12-03T00:00:00+00:00",
     }]],
     [200, "u1"],
-    [204, undefined],
+    [200, 2],
   ]);
   assert.deepEqual(await deps.db.members(), [{
     userId: "u1",
@@ -115,7 +117,7 @@ test("PostgREST: the members with their logins' emails, and the member of an ema
     addedAt: 1796256000,
   }]);
   assert.equal(await deps.db.memberIdByEmail("b@example.invalid"), "u1");
-  await deps.db.voidInvites("nas");
+  assert.equal(await deps.db.voidInvites("nas"), 2);
   assert.deepEqual(sent.map((request) => `${request.method} ${request.url} ${JSON.stringify(request.body)}`), [
     "POST https://hub.example.invalid/rest/v1/rpc/hub_members_list {}",
     'POST https://hub.example.invalid/rest/v1/rpc/hub_member_of_email {"p_email":"b@example.invalid"}',
@@ -132,7 +134,7 @@ test("every SQL function deps.ts calls takes exactly the arguments it sends", as
     [200, "updated"],
     [200, []],
     [200, null],
-    [204, undefined],
+    [200, 0],
   ]);
   await deps.db.userIdByEmail("a@example.invalid");
   await deps.db.addOrder({ by: "u", member: null, orderId: "o", device: "d", nodeKey: "k", sub: "owner", kind: "info", signed: "s", exp: 1 });
@@ -154,7 +156,10 @@ test("every SQL function deps.ts calls takes exactly the arguments it sends", as
 });
 
 test("an unknown outcome or a failed call is an error, never taken for an outcome", async () => {
-  const { deps } = fake([[200, "maybe"], [409, { message: "conflict" }]]);
+  const { deps } = fake([[200, "too_many"], [200, "maybe"], [409, { message: "conflict" }], [204, undefined]]);
+  const order = { by: "u", member: null, orderId: "o", device: "d", nodeKey: "k", sub: "owner", kind: "info", signed: "s", exp: 1 };
+  assert.equal(await deps.db.addOrder(order), "too_many");
   await assert.rejects(deps.db.join("h", "u", "k"), /hub_join answered "maybe"/);
   await assert.rejects(deps.db.audit("u", "refuse", {}), /POST \/rest\/v1\/hub_audit answered 409/);
+  await assert.rejects(deps.db.voidInvites("d"), /hub_invites_void answered null/);
 });

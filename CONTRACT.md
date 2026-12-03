@@ -19,7 +19,7 @@ it did not get from the function is refused by the device.
    a verified TOTP factor, every route of his needs a session with `aal2`.
 2. **Member**: an Auth user with a row in `hub_members`: a person (Google, GitHub, or email and password) or an agent
    (email and password, given to it in two environment variables). A member holds no key. The member's **name** (1–64
-   of `A-Z a-z 0-9 _ -`) is the `sub` of the member's orders; the owner's orders carry `sub` `owner`.
+   of `A-Z a-z 0-9 _ -`, never `owner`) is the `sub` of the member's orders; the owner's orders carry `sub` `owner`.
 3. **Device**: an Auth user the function creates at join, email `device-<name>-<8 random hex>@devices.invalid`, a
    random password of 32 bytes (b64). It keeps that login and its **node key** (an Ed25519 seed it makes itself) in
    its state directory. It signs every answer.
@@ -81,7 +81,10 @@ it did not get from the function is refused by the device.
 ## The hub's tables
 
 All in the schema `public`, prefixed `hub_` so that they live next to v3's tables until those are dropped. Row level
-security is on for every table; `anon` has no right on any of them.
+security is on for every table and `anon` has no right on any of them. A Realtime channel joined without a session still
+gets a frame with an empty record for each insert, update and delete of `hub_orders`: it learns when orders move,
+nothing of them. Realtime checks no policy on a delete, so anyone logged in to the project may get the `order_id`, not
+the content, of a deleted `hub_orders` row.
 
 1. `hub_members`: `user_id` (uuid, primary key, references `auth.users` on delete cascade), `email` (the one the
    member was added with), `name` (unique), `devices` (text[], device names, or `{*}` for every device), `kinds`
@@ -127,21 +130,24 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
 Called with `apikey: <publishable key>` and, except for `/join`, `Authorization: Bearer <the caller's access token>`;
 `verify_jwt` is off and the function checks the caller with Auth (`GET /auth/v1/user`). JSON in, JSON out; an error is
 `{"error": "<one sentence>"}` with 400 (bad request), 401 (no or bad session), 403 (a rule refuses), 404 (no such
-route, device or member), 405 (a route called with another method), 409 (a name taken), 500 (`hub misconfigured:
-<what>` when a secret is missing or malformed, else `hub internal error; the function log has the cause`).
+route, device or member), 405 (a route called with another method), 409 (a name taken), 429 (too many orders), 500
+(`hub misconfigured: <what>` when a secret is missing or malformed, else `hub internal error; the function log has the
+cause`). A `POST` without a `Content-Length` of at most 65536 bytes is refused with 400 before its body is read.
 
 1. `POST /order` (member or owner) `{"device","kind","args","agent"?}` → `{"order_id","exp","host_key","last_seen"}`.
    The caller's rule must name the device (or `*`) and the kind; the device must allow the kind; the owner may use
    every device. A member's rule is checked first, so a device it does not name gets the same 403 whether it exists
-   or not. Within one transaction it reads the rule and the device, inserts the signed order (status `new`) and an
-   audit row, so that a member removed a moment ago is refused at once.
+   or not. `args` is at most 16384 bytes of JSON. Within one transaction it reads the rule and the device, inserts the
+   signed order (status `new`) and an audit row, so that a member removed a moment ago is refused at once; a caller
+   who has 60 orders created in the last minute gets 429 and nothing is stored.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own
    URL. Refused with 409 while a device of that name exists. The invite lives 1 hour; a new invite for the name
    voids the earlier unused ones.
 4. `POST /devices/remove` (owner) `{"name"}` → `{"removed": "<name>"}`: voids the unused invites of the name, then
-   deletes the device's Auth user, which deletes its row and its orders and ends its sessions.
+   deletes the device's Auth user, which deletes its row and its orders and ends its sessions. A device that has not
+   joined is removed by voiding its invite; 404 only when the name has neither a device nor an unused invite.
 5. `POST /join` (no session; the token is the credential) `{"token","node_key"}` → `{"name","email","password"}`:
    the token must be known, unused and unexpired; it is marked used, the device's Auth user is created (email
    confirmed) and its `hub_devices` row inserted, all before the reply.
@@ -149,7 +155,7 @@ route, device or member), 405 (a route called with another method), 409 (a name 
    the member is the one whose login has that email now, else the one added with it (any case); he gets the new
    rule, no new login. Otherwise it creates the Auth user (email confirmed) when the email has none, with `password`
    or a random one returned once, and adds the row. 409 when a member was added with the email and another login has
-   it now.
+   it now; 400 for the name `owner`.
 7. `POST /members/remove` (owner) `{"email"}` → `{"removed": "<email>"}`: finds the member as `/members/add` does and
    deletes his row and Auth user, which deletes the member's orders.
 8. `GET /members` (owner) → `[{"email","name","devices","kinds","added_at","added_email"?}]`, by name: `email` is the

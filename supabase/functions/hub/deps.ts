@@ -144,7 +144,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_kind: order.kind,
         p_signed: order.signed,
         p_exp: order.exp,
-      }, ["granted", "changed"]);
+      }, ["granted", "changed", "too_many"]);
     },
     async addInvite(by, tokenSha256, name, kinds, exp) {
       return await rpc("hub_invite_add", {
@@ -156,7 +156,9 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
       }, ["added", "taken"]);
     },
     async voidInvites(name) {
-      await rest("POST", "rpc/hub_invites_void", { p_name: name });
+      const voided = await rest("POST", "rpc/hub_invites_void", { p_name: name });
+      if (typeof voided !== "number") throw new Error(`hub_invites_void answered ${JSON.stringify(voided)}`);
+      return voided;
     },
     async join(tokenSha256, userId, nodeKey) {
       return await rpc("hub_join", { p_token_sha256: tokenSha256, p_user_id: userId, p_node_key: nodeKey }, [

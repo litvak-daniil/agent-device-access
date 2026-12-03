@@ -113,9 +113,9 @@ Asks the hub for an invite and prints one line to paste on the device. It does n
 
 ### `remove <device>`
 
-Deletes the device's login and its orders on the hub. The node keeps running and logs
-`the hub refused this device's login (removed?)` every 10 minutes until `sudo device-access uninstall` runs on it. The
-line of a new `add` joins it again with the node key it has.
+Deletes the device's login and its orders on the hub; before the device joined, it voids the line `add` printed. The
+node keeps running and logs `the hub refused this device's login (removed?)` every 10 minutes until
+`sudo device-access uninstall` runs on it. The line of a new `add` joins it again with the node key it has.
 
 ### `member add <email> --devices a,b|'*' [--kinds info,exec] [--name NAME] [--password-stdin]`
 
@@ -123,7 +123,7 @@ Writes the member's rule: the devices (`'*'` is every device, present and future
 Run again for the same email, it replaces the whole rule; a flag left out takes its default.
 
 1. `--name` is what devices see as the order's sender; default: the part of the email before `@`, any other character
-   than `A-Z a-z 0-9 _ -` made a `-`.
+   than `A-Z a-z 0-9 _ -` made a `-`. The hub refuses `owner`, the sender of your own orders.
 2. An email with no login on the hub gets one. Without `--password-stdin` the hub makes a random password and the CLI
    prints it once, as two lines an agent takes as its environment:
 
@@ -273,6 +273,8 @@ The state directory (0700) holds:
    What that means: [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md).
 2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest, which expire after 300 s.
 3. A device that is offline for the 300 s of an order's life misses it: nothing queues longer.
-4. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
+4. The hub takes at most 60 orders a minute from one login (then 429) and at most 16384 bytes of arguments as JSON
+   per order, an `exec` command of about 16 KB (then 400).
+5. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
    (`join --no-service`, then `run`).
-5. Pre-1.0, wire contract v4, no outside security audit.
+6. Pre-1.0, wire contract v4, no outside security audit.
