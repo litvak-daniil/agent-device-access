@@ -67,8 +67,7 @@ class Fleet:
         return done
 
     def log_in(self) -> None:
-        stdin = f"{self.settings.owner_email}\n{self.settings.owner_password}\n"
-        self._owner("login", "--password", self.settings.link, stdin=stdin)
+        self._owner("login", "--password", self.settings.link, stdin=self.settings.owner_login_stdin(self.transcript))
 
     def build_image(self) -> str:
         """The node's image for Docker's own platform, tagged with the binary's sha256: a rebuild is a new tag."""

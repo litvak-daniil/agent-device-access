@@ -1,9 +1,13 @@
 """One run of the flow tests against one hub: the owner's CLI, and the devices and members the run adds through it,
 removed again when the run ends."""
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import secrets
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +19,15 @@ HUB_ENV = "DEVICE_ACCESS_TEST_HUB"
 OWNER_FILE_ENV = "DEVICE_ACCESS_TEST_OWNER_FILE"
 # The one line add prints is not run here: join gets the invite in it straight. Nothing listens on port 9.
 STAND_IN_DOWNLOAD = "http://127.0.0.1:9/device-access"
+TOTP_STEP_S = 30
+
+
+def totp_code(secret: str, at: float) -> str:
+    """RFC 6238 with SHA-1, 30 s steps and 6 digits: the code Supabase Auth checks for a TOTP factor."""
+    key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, int(at // TOTP_STEP_S).to_bytes(8), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    return f"{(int.from_bytes(digest[offset : offset + 4]) & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
 @dataclass(frozen=True)
@@ -24,6 +37,7 @@ class HubSettings:
     link: str
     owner_email: str
     owner_password: str
+    owner_totp_secret: str | None  # an owner with a verified TOTP factor logs in with a code too
 
     @property
     def url(self) -> str:
@@ -35,11 +49,19 @@ class HubSettings:
         if link == "" or owner_file == "":
             raise RuntimeError(
                 f"set {HUB_ENV} to the hub link (http://127.0.0.1:54321#<publishable key> for the local stack) and "
-                f"{OWNER_FILE_ENV} to a JSON file with the owner's email and password (supabase/tests/hub_live.py "
-                "writes <state dir>/owner.json); tests/flow/conftest.py says how to run"
+                f"{OWNER_FILE_ENV} to a JSON file with the owner's email, password and, for an owner with a second "
+                "factor, totp_secret (supabase/tests/hub_live.py writes <state dir>/owner.json); "
+                "tests/flow/conftest.py says how to run"
             )
         owner = json.loads(Path(owner_file).read_text())
-        return cls(link=link, owner_email=owner["email"], owner_password=owner["password"])
+        return cls(link, owner["email"], owner["password"], owner.get("totp_secret"))
+
+    def owner_login_stdin(self, transcript: Transcript) -> str:
+        """The lines login --password reads: the email, the password and, with a second factor, a code."""
+        lines = [self.owner_email, self.owner_password]
+        if self.owner_totp_secret is not None:
+            lines.append(transcript.hide(totp_code(self.owner_totp_secret, time.time())))
+        return "".join(f"{line}\n" for line in lines)
 
 
 @dataclass
@@ -67,7 +89,7 @@ class HubFlow:
         return f"e2e-{self.tag}-{short}"
 
     def log_in_owner(self) -> None:
-        stdin = f"{self.settings.owner_email}\n{self.settings.owner_password}\n"
+        stdin = self.settings.owner_login_stdin(self.transcript)
         done = self.owner.run("login", "--password", self.settings.link, stdin=stdin)
         assert done.returncode == 0, done.stderr
 
