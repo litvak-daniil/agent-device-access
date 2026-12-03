@@ -15,13 +15,15 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The flow tests need a running hub (tests/flow/conftest.py says how): `-m hub` (a couple of minutes on this machine),
-# `-m slow` (an order expires: 5 minutes), `-m refresh` (sessions of 6 minutes), `-m vm` (the Lima VM as a device).
-addopts = "-m 'not hub and not slow and not refresh and not vm'"
+# `-m slow` (an order expires: 5 minutes), `-m refresh` (sessions of 6 minutes), `-m vm` (the Lima VM as a device),
+# `-m cut` (a relay cuts the node's link to the local hub).
+addopts = "-m 'not hub and not slow and not refresh and not vm and not cut'"
 markers = [
     "hub: the flow on this machine against the hub of DEVICE_ACCESS_TEST_HUB; uv run pytest -m hub tests/flow",
     "slow: an order nobody takes rings and expires after its 300 s; uv run pytest -m slow tests/flow",
     "refresh: a node and a CLI across session refreshes, on a hub whose sessions last 6 minutes; uv run pytest -m refresh tests/flow",
     "vm: a Linux device in the Lima VM device-access-test joins with the line add prints, as a service; uv run pytest -m vm tests/flow",
+    "cut: the node's link to a local hub (http://host:port) is cut by a TCP relay; uv run pytest -m cut tests/flow",
 ]
 
 [tool.ruff]

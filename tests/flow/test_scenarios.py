@@ -238,7 +238,7 @@ def cuttable_link(flow: HubFlow) -> Iterator[CuttableLink]:
     link.close()
 
 
-@pytest.mark.hub
+@pytest.mark.cut
 def test_an_answer_the_hub_did_not_get_before_the_node_was_killed_is_delivered_after_the_restart(
     flow: HubFlow, cuttable_link: CuttableLink
 ) -> None:

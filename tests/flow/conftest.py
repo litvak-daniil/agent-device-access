@@ -10,6 +10,7 @@ makes the owner and starts `supabase functions serve` with his key), from the re
     uv run pytest -m slow tests/flow       # an order nobody takes expires: 5 minutes
     uv run pytest -m refresh tests/flow    # needs the stack started with short sessions: test_refresh.py says how
     uv run pytest -m vm tests/flow         # a Linux device with the service in the Lima VM: test_vm.py says how
+    uv run pytest -m cut tests/flow        # the local stack only: a relay cuts the node's link to the hub
 
 Each run writes its transcript to tests/flow/transcripts/<UTC date>/, headed by the command that replays it; the
 summary at the end names the file.
