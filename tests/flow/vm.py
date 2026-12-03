@@ -3,6 +3,7 @@ the `ssh -R` tunnel that lets the VM reach that loopback."""
 
 import functools
 import http.server
+import json
 import subprocess
 import threading
 import urllib.parse
@@ -15,6 +16,13 @@ VM = "device-access-test"
 LIMA_SSH_CONFIG = Path.home() / ".lima" / VM / "ssh.config"
 VM_START_S = 300.0
 TUNNEL_UP_S = 30.0
+# Lima forwards each port a guest process listens on to this machine's loopback: the tunnel's 127.0.0.1:<hub port> in
+# the VM would be forwarded back here, in front of the hub, and every request would loop. This rule forwards nothing.
+FORWARD_NOTHING = {"guestIP": "0.0.0.0", "guestIPMustBeZero": False, "guestPortRange": [1, 65535], "ignore": True}
+FORWARD_NOTHING_SET = (
+    '.portForwards = [{"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "guestPortRange": [1, 65535], '
+    '"proto": "any", "ignore": true}]'
+)
 # What join without --no-service and the node write on Linux (node/paths_linux.go).
 INSTALLED_PATHS = [
     "/usr/local/bin/device-access",
@@ -31,17 +39,18 @@ class LinuxVM:
         command = ["limactl", "shell", "--workdir", "/", VM, "sh", "-c", script]
         return self.transcript.run([f"[vm {VM}]", script], command, env=clean_environment(), timeout_s=timeout_s)
 
-    def status(self) -> str:
-        listed = subprocess.run(
-            ["limactl", "list", "--format", "{{.Status}}", VM], capture_output=True, text=True, check=False
-        )
-        return listed.stdout.strip()
-
     def start(self) -> None:
-        status = self.status()
-        if status == "":
+        listed = subprocess.run(["limactl", "list", "--json", VM], capture_output=True, text=True, check=False)
+        if listed.stdout.strip() == "":
             raise RuntimeError(f"the Lima VM {VM} does not exist; test_vm.py says how to create it")
-        if status != "Running":
+        instance = json.loads(listed.stdout)
+        forwards = instance["config"].get("portForwards") or []
+        if not any(rule.items() >= FORWARD_NOTHING.items() for rule in forwards):
+            raise RuntimeError(
+                f"the Lima VM {VM} forwards its ports to this machine, which loops the tunnel to the hub; "
+                f"run: limactl stop {VM}; limactl edit {VM} --tty=false --set '{FORWARD_NOTHING_SET}'"
+            )
+        if instance["status"] != "Running":
             started = self.transcript.run(
                 ["limactl", "start", VM],
                 ["limactl", "start", "--tty=false", VM],

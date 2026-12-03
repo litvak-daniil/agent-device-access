@@ -4,11 +4,12 @@ uninstalls clean.
 
 The VM, created once:
     limactl create --name=device-access-test --cpus=2 --memory=2 --disk=10 --mount-none --containerd=none \\
-      --tty=false template:ubuntu-26.04
-The test starts it and stops it again. It serves the binary from this machine's loopback and reaches it from the VM
-through `ssh -R`; a hub on this machine's loopback (the local stack) goes through the same tunnel, a hosted hub
-(https://<ref>.supabase.co) the VM reaches itself. The hub and the owner come from the same variables as the other flow
-tests (conftest.py).
+      --tty=false --set '.portForwards = [{"guestIP": "0.0.0.0", "guestIPMustBeZero": false, \\
+      "guestPortRange": [1, 65535], "proto": "any", "ignore": true}]' template:ubuntu-26.04
+The VM forwards none of its ports (vm.py, FORWARD_NOTHING). The test starts it and stops it again. It serves the binary
+from this machine's loopback and reaches it from the VM through `ssh -R`; a hub on this machine's loopback (the local
+stack) goes through the same tunnel, a hosted hub (https://<ref>.supabase.co) the VM reaches itself. The hub and the
+owner come from the same variables as the other flow tests (conftest.py).
 """
 
 from collections.abc import Iterator
