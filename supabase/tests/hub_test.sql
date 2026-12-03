@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(160);
+select plan(164);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -375,15 +375,17 @@ select is((select array_agg(schedule || ' ' || command) from cron.job where jobn
 
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at) values
   (repeat('a', 32), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a1',
-   'sql-anna', 'echo', 'blob-old', now() - interval '8 days' + interval '300 seconds', now() - interval '8 days');
+   'sql-anna', 'echo', 'blob-old', now() - interval '49 hours' + interval '300 seconds', now() - interval '49 hours'),
+  (md5('anna-47h'), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a1',
+   'sql-anna', 'echo', 'blob-47h', now() - interval '47 hours' + interval '300 seconds', now() - interval '47 hours');
 insert into public.hub_audit (actor, action, at) values
   ('00000000-0000-4000-8000-00000000000a', 'ring', now() - interval '91 days'),
   ('00000000-0000-4000-8000-00000000000a', 'take', now() - interval '89 days');
 select lives_ok('select public.hub_retention()', 'hub_retention runs');
 select is((select count(*)::integer from public.hub_orders where order_id = repeat('a', 32)), 0,
-          'the order created 8 days ago is deleted');
-select is((select count(*)::integer from public.hub_orders where order_id = repeat('1', 32)), 1,
-          'an order created today stays');
+          'the order created 49 hours ago is deleted');
+select is((select count(*)::integer from public.hub_orders where order_id in (repeat('1', 32), md5('anna-47h'))), 2,
+          'an order created 47 hours ago stays, and one created today');
 select is((select count(*)::integer from public.hub_audit where at < now() - interval '90 days'), 0,
           'the audit rows older than 90 days are deleted');
 select is((select count(*)::integer from public.hub_audit where at = now() - interval '89 days'), 1,
@@ -555,17 +557,19 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('o
 select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-501'), 'sql-jetson', 'echo'),
           'day_orders_full', 'the owner''s 501st is refused too');
 
--- ---- 15. at most 4 MiB (4194304 bytes) of signed orders with their answers per caller in the last 24 hours, the
--- owner too; an order that can still be answered counts 256 KiB (262144 bytes) for its answer. pg_temp.order_add
--- signs 37 bytes ('blob-' and 32 hex), so a new order counts 37 + 262144. hank's day holds hank-1, new and open.
+-- ---- 15. at most 12 MiB (12582912 bytes) of signed orders with their answers per caller in the last 24 hours, the
+-- owner too; an order whose answer is still due counts 256 KiB (262144 bytes) for it: new before its exp, or taken
+-- less than 630 s ago. pg_temp.order_add signs 37 bytes ('blob-' and 32 hex), so a new order counts 37 + 262144.
+-- hank's day holds hank-1, new and open.
 
-insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status)
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status,
+                               taken_at)
 values (md5('hank-big'), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a3',
-        'sql-hank', 'echo', repeat('x', 4194304 - 3 * 262144 - 2 * 37 + 1),
-        now() - interval '1 hour' + interval '300 seconds', now() - interval '1 hour', 'taken');
+        'sql-hank', 'echo', repeat('x', 12582912 - 3 * 262144 - 2 * 37 + 1), now(), now() - interval '5 minutes', 'taken',
+        now() - interval '4 minutes');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-2'), 'sql-jetson', 'echo'),
-          'day_bytes_full', 'one byte past 4 MiB is refused, each open order (new, or taken without an answer) and '
-                            || 'this one counting 256 KiB for its answer');
+          'day_bytes_full', 'one byte past 12 MiB is refused, each order whose answer is due (new, or taken 4 minutes '
+                            || 'ago) and this one counting 256 KiB for it');
 select is((select count(*)::integer from public.hub_orders where order_id = md5('hank-2')), 0,
           'an order refused for the day''s bytes is not stored');
 update public.hub_orders set status = 'answered', answered_at = now() where order_id = md5('hank-big');
@@ -583,12 +587,40 @@ update public.hub_orders set created_at = now() - interval '24 hours 1 second' w
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-4'), 'sql-jetson', 'echo'),
           'granted', 'an order older than 24 hours is not counted, nor its answer');
 
+-- A device that took 47 of ivy's orders and died: 47 × (4 + 262144) bytes, and her next order's 37 + 262144 would
+-- pass 12 MiB by 225 bytes while their answers are due.
+insert into auth.users (id, email) values ('00000000-0000-4000-8000-0000000000a5', 'sql-ivy@example.invalid');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a5', 'sql-ivy@example.invalid', 'sql-ivy', '{*}', '{echo}');
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status,
+                               taken_at)
+select md5('ivy-taken-' || i), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson',
+       '00000000-0000-4000-8000-0000000000a5', 'sql-ivy', 'echo', 'blob', now() - interval '340 seconds',
+       now() - interval '640 seconds', 'taken', now() - interval '629 seconds'
+from generate_series(1, 47) as i;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-1'), 'sql-jetson', 'echo'),
+          'day_bytes_full', '47 orders taken 629 s ago without an answer still reserve 256 KiB each');
+update public.hub_orders set taken_at = now() - interval '631 seconds' where asked_by = '00000000-0000-4000-8000-0000000000a5';
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-1'), 'sql-jetson', 'echo'),
+          'granted', 'past 630 s after their take they reserve nothing: a device that died does not block the login');
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d1');
+set local role authenticated;
+select lives_ok(format($$select public.node_answer(%L, repeat('a', 262144))$$, md5('ivy-taken-1')),
+                'node_answer still takes an answer past its due time');
+reset role;
+update public.hub_orders set status = 'answered', answered_at = now()
+where order_id in (select md5('ivy-taken-' || i) from generate_series(2, 46) as i);
+insert into public.hub_answers (order_id, signed) select md5('ivy-taken-' || i), repeat('a', 262144)
+from generate_series(2, 46) as i;
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a5', 'sql-ivy', md5('ivy-2'), 'sql-jetson', 'echo'),
+          'day_bytes_full', 'and an answer that comes late counts by its size');
+
 update public.hub_orders set created_at = now() - interval '25 hours'
 where asked_by = '00000000-0000-4000-8000-00000000000a';
 select is(public.hub_order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-big'), 'sql-jetson',
-                               rpad('jetson', 43, 'k'), 'owner', 'echo', repeat('x', 4194304 - 262144),
+                               rpad('jetson', 43, 'k'), 'owner', 'echo', repeat('x', 12582912 - 262144),
                                extract(epoch from now())::double precision + 300),
-          'granted', 'the owner''s order that with its 256 KiB for the answer comes to 4 MiB is granted');
+          'granted', 'the owner''s order that with its 256 KiB for the answer comes to 12 MiB is granted');
 select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-next'), 'sql-jetson', 'echo'),
           'day_bytes_full', 'the owner''s next is refused');
 

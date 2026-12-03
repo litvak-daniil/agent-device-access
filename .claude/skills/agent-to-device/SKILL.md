@@ -94,10 +94,13 @@ Every message of `device-access` itself starts with `device-access:` on stderr. 
 6. 255 and `the hub refused: <reason>`: your rule (`your rule does not name the device ...`, `your rule does not allow
    exec`, `the device ... does not allow exec`, `you are not a member of this hub`). Nothing was sent. Tell the owner;
    do not look for another way in.
-7. 255 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
-8. 255 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
+7. 255 and `the hub answered 429: ...`: a limit the hub keeps for your login; nothing was sent. `... in the last
+   minute ...`: wait a minute, then send it again. `... in the last 24 hours ...`: your login's daily share is used
+   up; stop and tell the owner, and never send it again in a loop.
+8. 255 and `the hub answered 404: no device <device>`: no device of that name; `status` lists yours.
+9. 255 and `the hub refused the login of <email> with DEVICE_ACCESS_PASSWORD`, `DEVICE_ACCESS_EMAIL and
    DEVICE_ACCESS_PASSWORD go together`, or `no hub link`: the environment is wrong or your login was removed. Ask the
    owner.
-9. 255 and `is not signed by <device>'s node key` or `does not name <device> and the node key`: the answer cannot be
-   relied on. Stop and tell the owner; do not repeat a changing command.
-10. 2: a usage error; the list of commands is on stderr.
+10. 255 and `is not signed by <device>'s node key` or `does not name <device> and the node key`: the answer cannot be
+    relied on. Stop and tell the owner; do not repeat a changing command.
+11. 2: a usage error; the list of commands is on stderr.

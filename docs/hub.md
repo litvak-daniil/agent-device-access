@@ -84,7 +84,7 @@ What the hub keeps, and for how long:
 [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-the-hub-keeps).
 
 1. `hub_audit`, in the SQL editor: `select at, actor, action, detail from public.hub_audit order by at desc limit 50;`
-2. The job `hub-orders-retention` (`pg_cron`, `17 3 * * *`) deletes the orders, with their answers, after 7 days and
+2. The job `hub-orders-retention` (`pg_cron`, `17 3 * * *`) deletes the orders, with their answers, after 2 days and
    the audit rows after 90.
 3. The function's log, one line per call: in the dashboard, Edge Functions, `hub`, Logs.
 
@@ -99,14 +99,17 @@ Supabase's [pricing page](https://supabase.com/pricing), read on 2026-12-03, quo
 3. Edge Function invocations: "500,000 included". One per order, `add`, `status` and member command.
 4. Realtime messages: "2 Million included". An order makes a few: new, taken and answered, to the device and to the
    member.
-5. "500 MB database size". An answer holds up to 30 KiB of output, kept 7 days.
+5. "500 MB database size". An answer holds up to 30 KiB of output, kept 2 days. At their full daily shares 4 logins
+   that order fit, 408–428 MB in the worst case; 5 do not
+   ([SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md#what-the-hub-keeps), 5).
 6. "50,000 monthly active users". Every device is a user.
 
 ## Updating the hub
 
 A release that changes the hub says so in
-[CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md): `supabase db push
---remote` for a new migration, then `supabase functions deploy hub`.
+[CHANGELOG.md](https://github.com/litvak-daniil/agent-device-access/blob/main/CHANGELOG.md), with the order of its
+steps: `supabase db push --remote` for a new migration, `supabase functions deploy hub` for the function. Follow the
+order the entry gives; for the day's share (`20261203180000_hub_day_budget.sql`) the function goes first.
 
 A CLI that says `the hub's sessions last less than the 5 min the CLI refreshes them before their end` needs the
 project's JWT expiry raised above 300 s.

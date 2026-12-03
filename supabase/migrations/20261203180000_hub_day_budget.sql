@@ -2,12 +2,13 @@
 -- 20261203160000_hub_recheck_fixes.sql: a Free-plan project turns read-only past 500 MB of database (SECURITY.md
 -- "What the hub keeps" 5). Every statement can run again.
 -- 1. hub_order_add: 'day_orders_full' when the caller's orders of the last 24 hours number 500; 'day_bytes_full' when
---    their signed orders with their answers, and this order, would come to over 4 MiB, an order that can still be
---    answered counting 256 KiB for its answer. Nothing is stored for either.
+--    their signed orders with their answers, and this order, would come to over 12 MiB, an order whose answer is
+--    still due counting 256 KiB for it. Nothing is stored for either.
 -- 2. hub_audit keeps at most 250 refusal rows per actor in the last 24 hours, besides the 60 a minute.
 -- 3. order_ring writes no audit row. node_take writes one only for a take that took or expired an order, so an order
 --    makes at most three rows: order, take, answer.
--- 4. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
+-- 4. hub_retention keeps the orders, and so their answers, 2 days; the audit rows stay 90 days.
+-- 5. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
 --    hub_orders_asked_by: the other reads by asked_by (the delete cascading from auth.users, the policy
 --    hub_orders_of_caller, hub_member_add's delete) use its first column.
 --
@@ -16,11 +17,13 @@
 --    outcomes there.
 -- 2. The old function on this migration takes 'day_orders_full' and 'day_bytes_full' for unknown outcomes and answers
 --    500 instead of 429 to a caller past his day; nothing is stored either way. The bound on refusal rows and the
---    index work with either function, and so does order_ring: the function does not read its audit rows.
--- Undo: hub_order_add of 20261203140000_hub_limits.sql, hub_audit_refusal_bound of 20261203160000 and order_ring of
--- 20261203120000_hub_review_fixes.sql run again; the index may stay.
+--    index work with either function, and so do order_ring (the CLI calls it) and hub_retention (pg_cron calls it):
+--    the function calls neither.
+-- Undo: hub_order_add of 20261203140000_hub_limits.sql, hub_audit_refusal_bound of 20261203160000, order_ring and
+-- hub_retention of 20261203120000_hub_review_fixes.sql run again; the index may stay. The orders the shorter
+-- retention deleted stay deleted.
 
--- ---- 4. one index for the caller's counts
+-- ---- 5. one index for the caller's counts
 
 create index if not exists hub_orders_asked_by_created_at on public.hub_orders (asked_by, created_at);
 drop index if exists public.hub_orders_asked_by;
@@ -34,20 +37,26 @@ create or replace function public.hub_order_add(
 language plpgsql set search_path = '' as $$
 declare
   c_day_orders constant integer := 500;
-  c_day_bytes constant bigint := 4194304; -- 4 MiB
+  c_day_bytes constant bigint := 12582912; -- 12 MiB
   c_answer_reserve constant bigint := 262144; -- the largest answer node_answer takes, 256 KiB
+  -- How long after its take a taken order's answer is due: exec's largest timeout_s (600, node/exec.go
+  -- execMaxTimeoutS) and the CLI's answer grace (30 s, cli/order.go answerGrace). Only sleep runs longer (up to
+  -- 3600 s), and its answer is one short line.
+  c_answer_due constant interval := interval '630 seconds';
   v_day_orders bigint;
   v_day_bytes bigint;
   v_device public.hub_devices;
   v_member public.hub_members;
 begin
   perform pg_advisory_xact_lock(hashtextextended('hub_order_add:' || p_by, 0));
-  -- An order without its answer reserves c_answer_reserve while it can still be answered: taken (node_answer takes
-  -- the answer of a taken order at any time), or new before its exp (node_take expires a new order past its exp
-  -- before it takes one). octet_length of a stored text reads its size from the TOAST header, without decompressing.
+  -- An order without its answer reserves c_answer_reserve while its answer is due: new before its exp (node_take
+  -- expires a new order past its exp before it takes one), or taken less than c_answer_due ago. node_answer takes a
+  -- later answer too, and then it counts by its size. octet_length of a stored text reads its size from the TOAST
+  -- header, without decompressing.
   select count(*), coalesce(sum(octet_length(o.signed) + case
            when a.order_id is not null then octet_length(a.signed)
-           when o.status = 'taken' or (o.status = 'new' and o.exp > now()) then c_answer_reserve
+           when o.status = 'new' and o.exp > now() then c_answer_reserve
+           when o.status = 'taken' and o.taken_at > now() - c_answer_due then c_answer_reserve
            else 0
          end), 0)
   into v_day_orders, v_day_bytes
@@ -131,4 +140,12 @@ begin
   end if;
   return v_status;
 end
+$$;
+
+-- ---- 4. retention, once a day: orders (and so their answers) older than 2 days, audit rows older than 90 days
+
+create or replace function public.hub_retention() returns void
+language sql set search_path = '' as $$
+  delete from public.hub_orders where created_at < now() - interval '2 days';
+  delete from public.hub_audit where at < now() - interval '90 days';
 $$;

@@ -74,7 +74,7 @@ export type Db = {
    * "changed": the member, his rule or the device changed since the handler read them; "too_many": the caller stored
    * ORDERS_PER_MINUTE orders in the last minute; "day_orders_full": ORDERS_PER_DAY in the last 24 hours;
    * "day_bytes_full": his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY,
-   * an order that can still be answered counting 256 KiB for its answer.
+   * an order whose answer is due counting ANSWER_RESERVE_BYTES for it.
    * Nothing stored for any of them.
    */
   addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many" | "day_orders_full" | "day_bytes_full">;
@@ -118,7 +118,8 @@ const MAX_ARGS_BYTES = 16 * 1024;
 const ORDERS_PER_MINUTE = 60; // hub_order_add's limit, supabase/migrations/20261203140000_hub_limits.sql
 // hub_order_add's limits per caller in the last 24 hours, supabase/migrations/20261203180000_hub_day_budget.sql
 const ORDERS_PER_DAY = 500;
-const ORDER_BYTES_PER_DAY = 4 * 1024 * 1024; // signed orders with their answers, 256 KiB for each answer still to come
+const ORDER_BYTES_PER_DAY = 12 * 1024 * 1024; // signed orders with their answers
+const ANSWER_RESERVE_BYTES = 256 * 1024; // what an order counts while its answer is due
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
@@ -181,7 +182,7 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
     if (error instanceof Refusal && caller !== NO_CALLER) {
       // Best effort: a failed audit write goes to the log line, the refusal still goes out. The trigger
       // hub_audit_refusal_bound (20261203180000_hub_day_budget.sql) drops the rows past 60 per caller in the last
-      // minute or 500 in the last 24 hours.
+      // minute or 250 in the last 24 hours.
       await deps.db.audit(caller.id, "refuse", { route: path, status: error.status, reason: error.message })
         .catch((auditError) => line.note.push(`audit-write-failed: ${errorText(auditError)}`));
     }
@@ -333,14 +334,15 @@ async function orderRoute(call: Call, deps: Deps) {
     throw new Refusal(429, text);
   }
   if (outcome === "day_orders_full") {
-    const text = `you placed ${ORDERS_PER_DAY} orders in the last 24 hours, the most the hub takes from one login: ` +
-      "try again later";
+    const text = `you placed ${ORDERS_PER_DAY} orders in the last 24 hours, the most the hub takes from one login; ` +
+      "the share frees as those orders pass 24 hours: try again later";
     throw new Refusal(429, text);
   }
   if (outcome === "day_bytes_full") {
-    const text = "with this order, your orders of the last 24 hours and their answers, 256 KiB counted for each answer " +
-      `still to come, would pass ${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login: ` +
-      "try again later";
+    const text = "with this order, your orders of the last 24 hours and their answers would pass " +
+      `${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login; an order still waiting for ` +
+      `its answer counts ${ANSWER_RESERVE_BYTES / 1024} KiB until it is answered, so waiting for those answers frees ` +
+      "room, and the share frees as the orders pass 24 hours: try again later";
     throw new Refusal(429, text);
   }
   call.note.push(`order=${orderId} device=${device.name} kind=${kind}`);

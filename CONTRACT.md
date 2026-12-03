@@ -111,7 +111,7 @@ the content, of a deleted `hub_orders` row.
    writes at most 60 refusal rows per actor in the last minute and 250 in the last 24 hours, and drops the rest; the
    caller is refused the same either way. A refusal without a session writes no row.
 7. Retention: the `pg_cron` job `hub-orders-retention` deletes, once a day, the orders (and so their answers) created
-   more than 7 days ago and the audit rows older than 90 days.
+   more than 2 days ago and the audit rows older than 90 days.
 
 ## The RPCs (PostgREST, `POST /rest/v1/rpc/<name>`, the caller's session)
 
@@ -145,11 +145,12 @@ of at most 65536 bytes is refused with 400 before its body is read.
    every device. A member's rule is checked first, so a device it does not name gets the same 403 whether it exists
    or not. `args` is at most 16384 bytes of JSON. Within one transaction it reads the rule and the device, inserts the
    signed order (status `new`) and an audit row, so that a member removed a moment ago is refused at once. Each
-   caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 500 orders, and at most 4 MiB
-   (4194304 bytes) of signed orders with their answers, this order's blob included. An order without an answer that
-   can still get one (`taken`, or `new` before its `exp`) counts 262144 bytes, `node_answer`'s largest, in place of
-   its answer, and so does this order. A caller past either gets 429 whose message names that share; else one who
-   has 60 orders created in the last minute gets 429. Nothing is stored for any of them.
+   caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 500 orders, and at most 12 MiB
+   (12582912 bytes) of signed orders with their answers, this order's blob included. An order without an answer counts
+   262144 bytes, `node_answer`'s largest, in place of it while its answer is due: `new` before its `exp`, or `taken`
+   less than 630 s ago (exec's longest `timeout_s`, 600, and the CLI's 30 s of grace); this order counts it too. An
+   answer that comes later is taken all the same and counts by its size. A caller past either gets 429 whose message
+   names that share; else one who has 60 orders created in the last minute gets 429. Nothing is stored for any of them.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own
