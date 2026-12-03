@@ -149,11 +149,11 @@ Calls to the function go through [`env.function`](cli/session.go) and [`Client.F
    sha256 and starts `upgrade --detach`; further `exec`s read the status. [`cli.runUpdate`](cli/update.go),
    [`updater.update`](cli/update.go), [`updater.rollback`](cli/update.go), [`cli.startScript`](cli/update.go),
    [`updater.waitForOutcome`](cli/update.go).
-2. **`upgrade`** on the device runs outside the node's service, snapshots the install, installs the new binary, and
-   restores the snapshot when the new node is not healthy. [`node.Upgrade`](node/upgrade.go),
+2. **`upgrade`** on the device runs outside the node's service, copies the installed binary aside, installs the new
+   one, and puts the copy back when the new node is not healthy. [`node.Upgrade`](node/upgrade.go),
    [`node.Rollback`](node/upgrade.go), [`node.startDetached`](node/upgrade.go), [`upgradeRun.upgrade`](node/upgrade.go),
-   [`upgradeRun.waitHealthy`](node/upgrade.go), [`installedNode.missing`](node/upgrade.go),
-   [`node.takeSnapshot`](node/snapshot.go), [`node.restoreSnapshot`](node/snapshot.go).
+   [`upgradeRun.rollback`](node/upgrade.go), [`upgradeRun.putBack`](node/upgrade.go),
+   [`upgradeRun.waitHealthy`](node/upgrade.go), [`installedNode.missing`](node/upgrade.go).
 
 ## Rules the code follows
 

@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -30,29 +30,9 @@ type installPaths struct {
 	binary          string
 	stateDir        string
 	removed, purged []string
-	// owned is what an upgrade snapshots and a restore puts back.
-	owned []string
 }
 
-// Beside the state directory, never inside it: a restore replaces the state directory, and these must outlive it.
-func (p installPaths) prevDir() string    { return p.stateDir + ".prev" }
-func (p installPaths) swapDir() string    { return p.stateDir + ".swap" }
 func (p installPaths) upgradeDir() string { return p.stateDir + ".upgrade" }
-
-// uninstalled is what uninstall removes. A snapshot keeps owned[i] as <snapshot>/<i>: the state's copy holds login.json.
-func (p installPaths) uninstalled(purge bool) []string {
-	state := strconv.Itoa(slices.Index(p.owned, p.stateDir))
-	paths := append(slices.Clone(p.removed), filepath.Join(p.prevDir(), state, loginFile), filepath.Join(p.swapDir(), state, loginFile))
-	if purge {
-		paths = append(paths, p.purged...)
-	}
-	return paths
-}
-
-func upgradeDirs(stateDir string) []string {
-	p := installPaths{stateDir: stateDir}
-	return []string{p.prevDir(), p.swapDir(), p.upgradeDir()}
-}
 
 type JoinOptions struct {
 	Dir        string
@@ -186,7 +166,11 @@ func Uninstall(purge bool, print func(string)) error {
 	if err != nil {
 		return err
 	}
-	for _, path := range installed.uninstalled(purge) {
+	paths := installed.removed
+	if purge {
+		paths = append(slices.Clone(paths), installed.purged...)
+	}
+	for _, path := range paths {
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -234,6 +218,18 @@ func installBinary(target string, replace func(staged, target string) error) err
 		return err
 	}
 	return nil
+}
+
+// Through atomicfile: a crash leaves target as it was or whole, never cut.
+func copyFile(source, target string, mode fs.FileMode) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	return atomicfile.Write(target, data, mode)
 }
 
 // Windows cannot overwrite a running binary: it moves aside to .old and comes back if the swap fails.
