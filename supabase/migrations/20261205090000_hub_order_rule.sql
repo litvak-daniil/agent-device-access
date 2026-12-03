@@ -106,24 +106,23 @@ language plpgsql security definer set search_path = '' as $$
 declare
   c_late_answer_bytes constant integer := 1024;
   v_device uuid := auth.uid();
-  v_status text;
   v_exp timestamptz;
   v_taken_at timestamptz;
 begin
-  select status, exp, taken_at into v_status, v_exp, v_taken_at from public.hub_orders
+  -- One update claims the order: of two answers at once the second finds no taken order; a refusal below undoes it.
+  update public.hub_orders set status = 'answered', answered_at = clock_timestamp()
   where order_id = p_order_id and device = v_device and status = 'taken'
-  for update;
+  returning exp, taken_at into v_exp, v_taken_at;
   if not found then
     raise exception 'not a taken order of this device';
   end if;
   if p_signed is null or octet_length(p_signed) > public.hub_answer_max_bytes() then
     raise exception 'the answer is empty or over 256 KiB';
   end if;
-  if public.hub_order_state(v_status, v_exp, v_taken_at, now()) = 'overdue'
+  if public.hub_order_state('taken', v_exp, v_taken_at, now()) = 'overdue'
      and octet_length(p_signed) > c_late_answer_bytes then
     raise exception 'the answer came after its due time and is over 1024 bytes';
   end if;
-  update public.hub_orders set status = 'answered', answered_at = clock_timestamp() where order_id = p_order_id;
   insert into public.hub_answers (order_id, signed) values (p_order_id, p_signed);
   insert into public.hub_audit (actor, action, detail)
   values (v_device, 'answer', jsonb_build_object('order_id', p_order_id));
