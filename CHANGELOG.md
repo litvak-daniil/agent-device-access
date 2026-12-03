@@ -2,7 +2,7 @@
 
 The version of the project; the wire contract has its own number (`CONTRACT.md`, the payload field `v`).
 
-## Unreleased (0.13.0)
+## 0.13.0 (2026-12-03)
 
 Wire contract v4, a breaking change: a v4 binary and a v3 device, CLI or project do not work together.
 

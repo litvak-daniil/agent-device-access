@@ -1,6 +1,6 @@
 # agent-device-access contract v4: one Supabase project, the hub
 
-Status: v4, being built on the branch `hub-v4`; v3 is in git history. Everything here is bytes on the wire, rows in
+Status: v4, since release v0.13.0; v3 is in git history. Everything here is bytes on the wire, rows in
 the hub and files on disk.
 
 The **hub** is one Supabase project. Auth logs in the owner, the members (people and agents) and the devices.
