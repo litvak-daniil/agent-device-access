@@ -8,7 +8,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(118);
+select plan(117);
 
 -- ---- the users: an owner, members anna and bob, eve (no member), the devices sql-jetson and sql-pi
 
@@ -376,9 +376,6 @@ select throws_ok($$select public.hub_member_of_email('sql-dup@example.invalid')$
 select is((select array_agg(tablename::text) from pg_catalog.pg_publication_tables
            where pubname = 'supabase_realtime' and schemaname = 'public' and tablename like 'hub\_%'),
           array['hub_orders'], 'hub_orders, and no other hub table, is in the publication supabase_realtime');
-select is((select array[pubinsert, pubupdate, pubdelete] from pg_catalog.pg_publication
-           where pubname = 'supabase_realtime'),
-          array[true, true, false], 'no delete of hub_orders reaches Realtime, which checks no policy on it');
 select is((select array_agg(schedule || ' ' || command) from cron.job where jobname = 'hub-orders-retention'),
           array['17 3 * * * select public.hub_retention()'], 'one job, once a day, runs hub_retention');
 

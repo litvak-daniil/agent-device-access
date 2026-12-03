@@ -1,5 +1,5 @@
--- Limits of the hub, after 20261203120000_hub_review_fixes.sql: 60 orders per caller per minute, the invites a device
--- removal voids, and no Realtime frame for a deleted order. Every statement can run again.
+-- Limits of the hub, after 20261203120000_hub_review_fixes.sql: 60 orders per caller per minute and the invites a
+-- device removal voids. Every statement can run again.
 
 -- POST /order: as before, and 'too_many' when the caller's orders of the last minute number 60 (the lock: one count per
 -- caller at a time).
@@ -47,19 +47,3 @@ language sql set search_path = '' as $$
 $$;
 revoke execute on function public.hub_invites_void(text) from public, anon, authenticated;
 grant execute on function public.hub_invites_void(text) to service_role;
-
--- Realtime checks no policy on a delete, so every logged-in user would get the order_id of each order deleted.
--- publish is a setting of the whole publication: stop when it carries a table besides hub_orders.
-do $$
-declare
-  v_others text;
-begin
-  select string_agg(format('%I.%I', schemaname, tablename), ', ') into v_others
-  from pg_catalog.pg_publication_tables
-  where pubname = 'supabase_realtime' and (schemaname, tablename) <> ('public', 'hub_orders');
-  if v_others is not null then
-    raise exception 'supabase_realtime also publishes %, whose deletes would stop reaching Realtime too', v_others;
-  end if;
-end
-$$;
-alter publication supabase_realtime set (publish = 'insert, update');

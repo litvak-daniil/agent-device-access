@@ -83,7 +83,8 @@ it did not get from the function is refused by the device.
 All in the schema `public`, prefixed `hub_` so that they live next to v3's tables until those are dropped. Row level
 security is on for every table and `anon` has no right on any of them. A Realtime channel joined without a session still
 gets a frame for each insert and update of `hub_orders`, with an empty record and the error `Error 401: Unauthorized`:
-it learns when orders move, nothing of them.
+it learns when orders move, nothing of them. Realtime checks no policy on a delete, so anyone logged in to the project
+may get the `order_id`, not the content, of a deleted `hub_orders` row.
 
 1. `hub_members`: `user_id` (uuid, primary key, references `auth.users` on delete cascade), `email` (the one the
    member was added with), `name` (unique), `devices` (text[], device names, or `{*}` for every device), `kinds`
@@ -97,7 +98,7 @@ it learns when orders move, nothing of them.
    `signed` (the order blob), `status` (`new`, `taken`, `answered`, `expired`), `created_at`, `exp`, `taken_at`,
    `answered_at`, `rung_at`. Inserted by the function only. `authenticated` may `select`; the policy shows a row to
    its device (`device = auth.uid()`) and to its member (`asked_by = auth.uid()`). In the publication
-   `supabase_realtime`, which publishes inserts and updates only: Realtime checks no policy on a delete.
+   `supabase_realtime`.
 5. `hub_answers`: `order_id` (primary key, references `hub_orders` on delete cascade), `signed` (the answer blob),
    `created_at`. Inserted only by `node_answer`. `authenticated` may `select` the answer of an order the policy of
    `hub_orders` shows it. Not in the publication.
