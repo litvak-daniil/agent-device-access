@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -86,8 +87,12 @@ func TestTheUsageNamesExactlyTheFlagsOfTheDevicesCommands(t *testing.T) {
 			t.Errorf("the usage does not show the default %q", want)
 		}
 	}
-	if !strings.Contains(usage, node.DefaultDir) {
-		t.Errorf("the usage does not name this system's state directory %s", node.DefaultDir)
+	dir := node.DefaultDir
+	if runtime.GOOS == "windows" { // the usage writes it as %ProgramData%\device-access
+		dir = strings.Replace(dir, os.Getenv("ProgramData"), "%ProgramData%", 1)
+	}
+	if !strings.Contains(usage, dir) {
+		t.Errorf("the usage does not name this system's state directory %s", dir)
 	}
 }
 
