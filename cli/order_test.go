@@ -313,7 +313,8 @@ func TestARingThatDoesNotReachTheHubIsRungAgain(t *testing.T) {
 	}
 }
 
-// Removing the member or the device deletes its orders: order_ring then answers 400 "not your order".
+// Removing the member or the device, or narrowing the member's rule, deletes the order: order_ring then answers 400
+// "not your order".
 func TestAnOrderDeletedWhileItWaitsSaysSo(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)
@@ -324,7 +325,7 @@ func TestAnOrderDeletedWhileItWaitsSaysSo(t *testing.T) {
 		f.with(func() { delete(f.orders, id) })
 	})
 	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
-	if code != execFailed || stdout != "" || !strings.HasSuffix(stderr, " any more: the device or your login was removed meanwhile\n") {
+	if code != execFailed || stdout != "" || !strings.HasSuffix(stderr, " any more: the device or your login was removed, or your rule narrowed, meanwhile\n") {
 		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }

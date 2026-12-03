@@ -90,6 +90,9 @@ runs.
 2. `hub_audit`: who did what and when, never a secret, a command or an output; kept 90 days.
 3. Auth: the members' emails and, after a Google login, what Google returns about them.
 4. The function's log: route, caller's id, `aal` and status per call; no tokens, passwords, blobs or emails.
+5. Within the limits one login can still store about 60 × 1440 orders a day with `args` of up to 16 KiB each: about
+   1.4 GB of args a day (about 1.9 GB as signed orders, which carry them in base64), kept 7 days. The owner's answer
+   is `member remove`, which deletes its orders.
 
 ## Cryptography
 

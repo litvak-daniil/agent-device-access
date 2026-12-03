@@ -11,6 +11,7 @@ const HUB_MIGRATIONS = [
   "20261203000000_hub.sql",
   "20261203120000_hub_review_fixes.sql",
   "20261203140000_hub_limits.sql",
+  "20261203160000_hub_recheck_fixes.sql",
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8"));
 const ENV = {
   SUPABASE_URL: "https://hub.example.invalid",

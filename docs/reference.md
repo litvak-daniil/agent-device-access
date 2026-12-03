@@ -118,10 +118,11 @@ node keeps running and logs `the hub refused this device's login (removed?)` eve
 ### `member add <email> --devices a,b|'*' [--kinds info,exec] [--name NAME] [--password-stdin]`
 
 Writes the member's rule: the devices (`'*'` is every device, present and future) and the kinds (default `info,exec`).
-Run again for the same email, it replaces the whole rule; a flag left out takes its default.
+Run again for the same email, it replaces the whole rule and deletes the member's orders still waiting that the new
+rule does not cover; a flag left out takes its default.
 
 1. `--name` is what devices see as the order's sender; default: the part of the email before `@`, any other character
-   than `A-Z a-z 0-9 _ -` made a `-`. The hub refuses `owner`, the sender of your own orders.
+   than `A-Z a-z 0-9 _ -` made a `-`. The hub refuses `owner` in any case, the sender of your own orders.
 2. An email with no login on the hub gets one. Without `--password-stdin` the hub makes a random password and the CLI
    prints it once, as two lines an agent takes as its environment:
 
@@ -262,8 +263,8 @@ The state directory (0700) holds:
 4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
 5. `the hub refused the session ...: run device-access login`: the session ended; log in again.
 6. `... is not signed by <device>'s node key`: the answer is not taken. Tell the owner.
-7. The owner sees every order, refusal, take, answer and change in the hub's `hub_audit` table and the function's log
-   ([hub.md](hub.md#audit-and-retention)).
+7. The owner sees every order, refusal (up to 60 a minute per login), take, answer and change in the hub's
+   `hub_audit` table and the function's log ([hub.md](hub.md#audit-and-retention)).
 
 ## Known limits
 

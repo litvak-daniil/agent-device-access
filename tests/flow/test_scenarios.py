@@ -20,7 +20,7 @@ from tests.flow.test_hub import RESTART_ANSWER_S
 
 RING_EVERY_S = 30.0  # CONTRACT.md "An order's life" 5: while the order stays new, the CLI rings every 30 s
 TOLD_WITHIN_S = RING_AFTER_S + RING_EVERY_S + 10  # the CLI's next ring finds its order gone
-REMOVED_MEANWHILE = "any more: the device or your login was removed meanwhile"
+REMOVED_MEANWHILE = "any more: the device or your login was removed, or your rule narrowed, meanwhile"
 LOGIN_REFUSED = "the hub refused this device's login (removed?)"
 UNKNOWN_REFRESH = "ended-while-the-device-was-away"  # a refresh token the hub does not know
 BUSY_S = 15
