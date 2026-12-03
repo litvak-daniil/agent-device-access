@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	logTail       = "tail -n 50 " + logFile
+	logCommand    = "tail -n 50 " + logFile
 	launchdTarget = "system/" + serviceName
 	unloadWait    = 10 * time.Second
 )

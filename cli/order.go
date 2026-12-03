@@ -273,7 +273,7 @@ func (w *orderWait) read() error {
 		return refused(err)
 	}
 	w.readErr, w.readFails = nil, 0
-	return w.apply(rows)
+	return w.checkRow(rows)
 }
 
 type orderRow struct {
@@ -281,9 +281,9 @@ type orderRow struct {
 	Signed string `json:"signed"`
 }
 
-// apply takes the status of the row read; its signed order must name the device, the node key and the exp /order
+// checkRow takes the status of the row read; its signed order must name the device, the node key and the exp /order
 // answered.
-func (w *orderWait) apply(rows []orderRow) error {
+func (w *orderWait) checkRow(rows []orderRow) error {
 	if len(rows) != 1 {
 		return fmt.Errorf("the hub shows no order %s any more: the device or your login was removed meanwhile", w.placed.OrderID)
 	}

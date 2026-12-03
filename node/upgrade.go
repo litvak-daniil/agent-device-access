@@ -196,7 +196,7 @@ func startDetached(status UpgradeStatus, args ...string) error {
 	if err != nil {
 		return err
 	}
-	status.Status, status.Started = UpgradeRunning, now()
+	status.Status, status.Started = UpgradeRunning, nowText()
 	if err := writeStatus(status); err != nil {
 		return err
 	}
@@ -242,7 +242,7 @@ func supervise(status UpgradeStatus, work func(r *upgradeRun) error) error {
 	}
 	defer log.Close()
 	r := &upgradeRun{log: log, status: status}
-	r.status.Status, r.status.Started = UpgradeRunning, now()
+	r.status.Status, r.status.Started = UpgradeRunning, nowText()
 	r.say("%s to %s by %s %s (pid %d)", status.Action, status.To, os.Args[0], Version, os.Getpid())
 	if err := writeStatus(r.status); err != nil {
 		return err
@@ -302,13 +302,13 @@ type upgradeRun struct {
 
 // A line the log cannot take is printed only: an upgrade half done must go on to its end.
 func (r *upgradeRun) say(format string, args ...any) {
-	line := now() + " " + fmt.Sprintf(format, args...) + "\n"
+	line := nowText() + " " + fmt.Sprintf(format, args...) + "\n"
 	_, _ = r.log.WriteString(line)
 	fmt.Print(line)
 }
 
 func (r *upgradeRun) finish(status, detail string) error {
-	r.status.Status, r.status.Detail, r.status.Finished = status, detail, now()
+	r.status.Status, r.status.Detail, r.status.Finished = status, detail, nowText()
 	r.say("%s: %s", status, detail)
 	written := writeStatus(r.status)
 	if written != nil {
@@ -325,7 +325,7 @@ func (r *upgradeRun) finish(status, detail string) error {
 
 func writeStatus(status UpgradeStatus) error { return writeJSONFile(statusPath(), status) }
 
-func now() string { return time.Now().UTC().Format(time.RFC3339) }
+func nowText() string { return time.Now().UTC().Format(time.RFC3339) }
 
 // upgrade replaces only the binary; the service's definition stays as join wrote it, so the binary put back fits it.
 func (r *upgradeRun) upgrade(candidate string, wait time.Duration) error {

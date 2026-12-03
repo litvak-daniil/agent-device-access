@@ -47,7 +47,7 @@ func Check(dir string, print func(string)) error {
 	report(healthErr == nil && health.HubUp, "hub_up %v: the node's Realtime channel to the hub", health.HubUp)
 
 	if failed > 0 {
-		return fmt.Errorf("%d checks failed; see: %s", failed, logTail)
+		return fmt.Errorf("%d checks failed; see: %s", failed, logCommand)
 	}
 	return nil
 }

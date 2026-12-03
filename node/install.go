@@ -261,7 +261,7 @@ func waitForHealth(addr, name, nodeKey string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("the node is not healthy within %v (the last attempt: %v); see: %s", joinWaitLimit, last, logTail)
+	return fmt.Errorf("the node is not healthy within %v (the last attempt: %v); see: %s", joinWaitLimit, last, logCommand)
 }
 
 var healthClient = &http.Client{
