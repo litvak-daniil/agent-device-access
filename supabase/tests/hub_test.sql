@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(255);
+select plan(264);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -1123,6 +1123,43 @@ drop trigger hub_test_cascade_seen on public.hub_answers;
 select is((select username::text from cron.job where jobname = 'hub-orders-retention'),
           (select pg_get_userbyid(relowner)::text from pg_catalog.pg_class where oid = 'public.hub_orders'::regclass),
           'pg_cron runs hub_retention as the owner of hub_orders');
+
+-- ---- 22. only SQL functions write hub_orders and hub_answers: hub_order_add and hub_member_add run as their owner,
+-- and the service role may only read the two tables
+
+select is(
+  (select array_agg(p.proname::text order by p.proname) from pg_catalog.pg_proc as p
+   where p.oid in ('public.hub_order_add(uuid, text, text, text, text, text, text, text, double precision)'::regprocedure,
+                   'public.hub_member_add(uuid, uuid, text, text, text[], text[])'::regprocedure)
+     and p.prosecdef and p.proconfig = array['search_path=""']),
+  array['hub_member_add', 'hub_order_add'], 'hub_order_add and hub_member_add are security definer, search_path empty');
+select is(
+  (select array_agg(t || ' ' || p order by t, p)
+   from unnest(array['hub_orders', 'hub_answers']) as t, unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) as p
+   where has_table_privilege('service_role', 'public.' || t, p)),
+  null::text[], 'the service role may neither insert, update, delete nor truncate hub_orders or hub_answers');
+select is(
+  (select array_agg(c.relname || ' ' || a.privilege_type order by c.relname, a.privilege_type)
+   from pg_catalog.pg_class as c, aclexplode(c.relacl) as a
+   where c.oid in ('public.hub_orders'::regclass, 'public.hub_answers'::regclass)
+     and a.grantee = 'service_role'::regrole),
+  array['hub_answers SELECT', 'hub_orders SELECT'], 'it holds select on them, and nothing else');
+
+select set_config('request.jwt.claims', '{"role": "service_role"}', true);
+set local role service_role;
+select throws_ok($$insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp)
+                   values (md5('direct'), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson',
+                           '00000000-0000-4000-8000-0000000000aa', 'sql-max', 'echo', 'blob', now())$$,
+                 '42501', null, 'the service role cannot insert an order but through hub_order_add');
+select throws_ok($$update public.hub_orders set status = 'expired' where order_id = md5('none')$$, '42501', null,
+                 'nor update one');
+select throws_ok($$delete from public.hub_orders where order_id = md5('none')$$, '42501', null, 'nor delete one');
+select throws_ok($$insert into public.hub_answers (order_id, signed) values (md5('none'), 'answer')$$, '42501', null,
+                 'nor insert an answer');
+select throws_ok($$update public.hub_answers set signed = 'other' where order_id = md5('none')$$, '42501', null,
+                 'nor update one');
+select throws_ok($$delete from public.hub_answers where order_id = md5('none')$$, '42501', null, 'nor delete one');
+reset role;
 
 select * from finish();
 rollback;

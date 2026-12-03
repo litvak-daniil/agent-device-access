@@ -101,14 +101,15 @@ the content, of a deleted `hub_orders` row.
 4. `hub_orders`: `order_id` (text, 32 hex, primary key), `device` (uuid, the device's user id, references `auth.users`
    on delete cascade), `device_name`, `asked_by` (uuid, references `auth.users` on delete cascade), `sub`, `kind`,
    `signed` (the order blob), `status` (`new`, `taken`, `answered`, `expired`), `created_at`, `exp`, `taken_at`,
-   `answered_at`, `rung_at`. Inserted by the function only. `authenticated` may `select`; the policy shows a row to
-   its device (`device = auth.uid()`) and to its member (`asked_by = auth.uid()`), and the restrictive policy
-   `hub_orders_second_factor` only to a session that meets the second factor (Parties and keys 5). In the publication
-   `supabase_realtime`.
+   `answered_at`, `rung_at`. Inserted by the function only, through `hub_order_add`. The service role may only
+   `select`: a row changes only in an SQL function or in a delete that cascades from `auth.users`. `authenticated` may
+   `select`; the policy shows a row to its device (`device = auth.uid()`) and to its member (`asked_by = auth.uid()`),
+   and the restrictive policy `hub_orders_second_factor` only to a session that meets the second factor (Parties and
+   keys 5). In the publication `supabase_realtime`.
 5. `hub_answers`: `order_id` (primary key, references `hub_orders` on delete cascade), `signed` (the answer blob),
-   `created_at`. Inserted only by `node_answer`. `authenticated` may `select` the answer of an order the policy of
-   `hub_orders` shows it, and the restrictive policy `hub_answers_second_factor` only to a session that meets the
-   second factor. Not in the publication.
+   `created_at`. Inserted only by `node_answer`; the service role may only `select`. `authenticated` may `select` the
+   answer of an order the policy of `hub_orders` shows it, and the restrictive policy `hub_answers_second_factor` only
+   to a session that meets the second factor. Not in the publication.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
    output). One row per order granted or refused, take that took or expired an order, answer, device added, joined or
    removed, member added or removed; a ring writes none, so an order makes at most three rows (the action `ring` stays
