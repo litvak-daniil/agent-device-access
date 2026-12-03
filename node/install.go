@@ -202,15 +202,8 @@ func installBinary(target string, replace func(staged, target string) error) err
 	if self == target {
 		return nil
 	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
-	}
 	staged := target + ".new"
-	if err := atomicfile.Write(staged, data, 0o755); err != nil {
+	if err := copyFile(self, staged, 0o755); err != nil {
 		return err
 	}
 	if err := replace(staged, target); err != nil {

@@ -2,7 +2,6 @@ package node
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/litvak-daniil/agent-device-access/internal/atomicfile"
 	"github.com/litvak-daniil/agent-device-access/internal/filelock"
 )
 
@@ -325,13 +323,7 @@ func (r *upgradeRun) finish(status, detail string) error {
 	return written
 }
 
-func writeStatus(status UpgradeStatus) error {
-	raw, err := json.Marshal(status)
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(statusPath(), append(raw, '\n'), 0o600)
-}
+func writeStatus(status UpgradeStatus) error { return writeJSONFile(statusPath(), status) }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }
 
