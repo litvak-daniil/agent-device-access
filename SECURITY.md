@@ -90,9 +90,29 @@ runs.
 2. `hub_audit`: who did what and when, never a secret, a command or an output; kept 90 days.
 3. Auth: the members' emails and, after a Google login, what Google returns about them.
 4. The function's log: route, caller's id, `aal` and status per call; no tokens, passwords, blobs or emails.
-5. Within the limits one login can still store about 60 × 1440 orders a day with `args` of up to 16 KiB each: about
-   1.4 GB of args a day (about 1.9 GB as signed orders, which carry them in base64), kept 7 days. The owner's answer
-   is `member remove`, which deletes its orders.
+5. How much one login can make the hub keep. A Free-plan project turns read-only when its database passes 500 MB
+   ([Supabase](https://supabase.com/docs/guides/platform/database-size), "Free Plan behavior"). Each login, the
+   owner's too, gets in any 24 hours at most 1000 orders, 8 MiB of signed orders with their answers (counted when an
+   order is placed) and 500 refusal rows [CONTRACT "The function `hub`" 1, "The hub's tables" 6]. Orders stay up to 8
+   days and audit rows up to 91, since the job that deletes them runs once a day [CONTRACT "The hub's tables" 7].
+   1. Measured on the local stack (Postgres 17.12, 8 KiB pages, pglz): rows inserted into a temporary copy of the
+      table with its indexes, the growth of `pg_total_relation_size` divided by the rows, rolled back; 10000 rows of
+      each kind. An audit row with its indexes takes: an order 216 bytes (406 at names of 64 characters), a refusal
+      at most 367 (a member's longest reason), a take 183, an answer or a ring 160. An order with its answer takes 580
+      bytes more than its counted blobs when they are small, 10% more when they are large (TOAST).
+   2. Per login, at most: orders 8 × (1.1 × 8 MiB + 1000 × 580 B) ≈ 79 MB, and audit
+      91 × (1000 × (406 + 183 + 160) + 500 × 367) B ≈ 85 MB, the take and answer rows being the devices' for that
+      login's orders: about 164 MB a login. For n logins, n × 164 MB: 4 logins about 654 MB, over the 500 MB.
+   3. Outside the day's share, on top of 2: a caller may ring each of his orders not yet taken once every 5 s of its
+      300 s, 60 ring rows; the CLI rings 10 times. That is 91 × 1000 × 10 × 160 B ≈ 145 MB a login through the CLI,
+      up to 872 MB for a caller who rings through PostgREST himself.
+   4. Answers stored after the check: the orders placed in the 300 s before the share filled (at most 300, by the
+      60 a minute) may still be answered, each up to 256 KiB (an output of 30720 `<`, 6 bytes each in JSON, comes
+      close): up to 79 MB a day more, 693 MB over 8 days.
+   5. The owner's refusals on his own routes repeat up to 64 KiB of what he sent (`the unknown kind ...`): 67 KB a
+      row measured, up to 500 × 91 × 67 KB ≈ 3 GB.
+
+   The owner's answer is `member remove`, which deletes the member's orders; the audit rows stay their 91 days.
 
 ## Cryptography
 

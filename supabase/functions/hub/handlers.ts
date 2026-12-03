@@ -71,9 +71,11 @@ export type Db = {
   userIdByEmail(email: string): Promise<string | null>;
   /**
    * "changed": the member, his rule or the device changed since the handler read them; "too_many": the caller stored
-   * ORDERS_PER_MINUTE orders in the last minute. Nothing stored for either.
+   * ORDERS_PER_MINUTE orders in the last minute; "day_orders_full": ORDERS_PER_DAY in the last 24 hours;
+   * "day_bytes_full": his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY.
+   * Nothing stored for any of them.
    */
-  addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many">;
+  addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many" | "day_orders_full" | "day_bytes_full">;
   /** "added" deletes the earlier unused invites of that name. */
   addInvite(by: string, tokenSha256: string, name: string, kinds: string[], exp: number): Promise<"added" | "taken">;
   /** Deletes the unused invites of that name; how many it deleted. */
@@ -112,6 +114,9 @@ export class Refusal extends Error {
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 16 * 1024;
 const ORDERS_PER_MINUTE = 60; // hub_order_add's limit, supabase/migrations/20261203140000_hub_limits.sql
+// hub_order_add's limits per caller in the last 24 hours, supabase/migrations/20261203180000_hub_day_budget.sql
+const ORDERS_PER_DAY = 1000;
+const ORDER_BYTES_PER_DAY = 8 * 1024 * 1024; // signed orders with their answers
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
@@ -171,7 +176,8 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
   } catch (error) {
     if (error instanceof Refusal && caller !== NO_CALLER) {
       // Best effort: a failed audit write goes to the log line, the refusal still goes out. The trigger
-      // hub_audit_refusal_bound (20261203160000_hub_recheck_fixes.sql) drops the rows past 60 per caller per minute.
+      // hub_audit_refusal_bound (20261203180000_hub_day_budget.sql) drops the rows past 60 per caller in the last
+      // minute or 500 in the last 24 hours.
       await deps.db.audit(caller.id, "refuse", { route: path, status: error.status, reason: error.message })
         .catch((auditError) => line.note.push(`audit-write-failed: ${errorText(auditError)}`));
     }
@@ -320,6 +326,16 @@ async function orderRoute(call: Call, deps: Deps) {
   if (outcome === "changed") throw new Refusal(403, "your rule or the device changed a moment ago: nothing was ordered");
   if (outcome === "too_many") {
     const text = `you placed ${ORDERS_PER_MINUTE} orders in the last minute, the most the hub takes: try again in a minute`;
+    throw new Refusal(429, text);
+  }
+  if (outcome === "day_orders_full") {
+    const text = `you placed ${ORDERS_PER_DAY} orders in the last 24 hours, the most the hub takes from one login: ` +
+      "try again later";
+    throw new Refusal(429, text);
+  }
+  if (outcome === "day_bytes_full") {
+    const text = "with this order, your orders of the last 24 hours and their answers would pass " +
+      `${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login: try again later`;
     throw new Refusal(429, text);
   }
   call.note.push(`order=${orderId} device=${device.name} kind=${kind}`);

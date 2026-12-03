@@ -63,7 +63,13 @@ function world(options: { ownerFactor?: boolean } = {}) {
   const orders: NewOrder[] = [];
   const audit: Array<{ actor: string; action: string; detail: Record<string, unknown> }> = [];
   const logs: string[] = [];
-  const state = { orderChanged: false, tooMany: false, random: 0, created: 0 };
+  const state = {
+    orderChanged: false,
+    tooMany: false,
+    dayFull: null as "day_orders_full" | "day_bytes_full" | null,
+    random: 0,
+    created: 0,
+  };
   const clock = { nowMs: NOW_MS };
 
   const db: Db = {
@@ -100,6 +106,7 @@ function world(options: { ownerFactor?: boolean } = {}) {
     async addOrder(order) {
       if (state.orderChanged) return "changed";
       if (state.tooMany) return "too_many";
+      if (state.dayFull !== null) return state.dayFull;
       orders.push(order);
       return "granted";
     },
@@ -294,6 +301,27 @@ test("an order over the caller's 60 a minute is refused with 429 and audited", a
   assert.deepEqual(answer, { status: 429, body: { error } });
   assert.equal(w.orders.length, 0);
   assert.deepEqual(w.audit, [{ actor: ANNA, action: "refuse", detail: { route: "/order", status: 429, reason: error } }]);
+});
+
+test("an order past the caller's share of the last 24 hours is refused with 429 that names the share, and audited", async () => {
+  const errors = {
+    day_orders_full: "you placed 1000 orders in the last 24 hours, the most the hub takes from one login: try again later",
+    day_bytes_full: "with this order, your orders of the last 24 hours and their answers would pass 8 MiB, the most the " +
+      "hub keeps for one login: try again later",
+  };
+  for (const [outcome, error] of Object.entries(errors)) {
+    for (const [user, body] of [
+      [ANNA, { device: "jetson", kind: "echo", args: {} }],
+      [OWNER, { device: "pi", kind: "info", args: {} }],
+    ] as const) {
+      const w = world();
+      w.state.dayFull = outcome as keyof typeof errors;
+      const answer = await send(w, "POST", "/order", { token: token(user), body });
+      assert.deepEqual(answer, { status: 429, body: { error } }, `${outcome} ${user}`);
+      assert.equal(w.orders.length, 0);
+      assert.deepEqual(w.audit, [{ actor: user, action: "refuse", detail: { route: "/order", status: 429, reason: error } }]);
+    }
+  }
 });
 
 // ---- the caller

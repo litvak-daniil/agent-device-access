@@ -144,7 +144,7 @@ export function postgrestDb(env: Env, fetchFn: Fetch): Db {
         p_kind: order.kind,
         p_signed: order.signed,
         p_exp: order.exp,
-      }, ["granted", "changed", "too_many"]);
+      }, ["granted", "changed", "too_many", "day_orders_full", "day_bytes_full"]);
     },
     async addInvite(by, tokenSha256, name, kinds, exp) {
       return await rpc("hub_invite_add", {

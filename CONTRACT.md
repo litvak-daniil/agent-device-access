@@ -105,8 +105,9 @@ the content, of a deleted `hub_orders` row.
    `hub_orders` shows it. Not in the publication.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
    output). One row per order granted or refused, take, answer, ring, device added, joined or removed, member added or
-   removed. Function and RPCs only. The trigger `hub_audit_refusal_bound` writes at most 60 refusal rows per actor per
-   minute and drops the rest; the caller is refused the same either way. A refusal without a session writes no row.
+   removed. Function and RPCs only. The trigger `hub_audit_refusal_bound` writes at most 60 refusal rows per actor in
+   the last minute and 500 in the last 24 hours, and drops the rest; the caller is refused the same either way. A
+   refusal without a session writes no row.
 7. Retention: the `pg_cron` job `hub-orders-retention` deletes, once a day, the orders (and so their answers) created
    more than 7 days ago and the audit rows older than 90 days.
 
@@ -132,16 +133,20 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
 Called with `apikey: <publishable key>` and, except for `/join`, `Authorization: Bearer <the caller's access token>`;
 `verify_jwt` is off and the function checks the caller with Auth (`GET /auth/v1/user`). JSON in, JSON out; an error is
 `{"error": "<one sentence>"}` with 400 (bad request), 401 (no or bad session), 403 (a rule refuses), 404 (no such
-route, device or member), 405 (a route called with another method), 409 (a name taken), 429 (too many orders), 500
-(`hub misconfigured: <what>` when a secret is missing or malformed, else `hub internal error; the function log has the
-cause`). A `POST` without a `Content-Length` of at most 65536 bytes is refused with 400 before its body is read.
+route, device or member), 405 (a route called with another method), 409 (a name taken), 429 (too many orders in the
+last minute, or the caller's share of the last 24 hours reached), 500 (`hub misconfigured: <what>` when a secret is
+missing or malformed, else `hub internal error; the function log has the cause`). A `POST` without a `Content-Length`
+of at most 65536 bytes is refused with 400 before its body is read.
 
 1. `POST /order` (member or owner) `{"device","kind","args","agent"?}` → `{"order_id","exp","host_key","last_seen"}`.
    The caller's rule must name the device (or `*`) and the kind; the device must allow the kind; the owner may use
    every device. A member's rule is checked first, so a device it does not name gets the same 403 whether it exists
    or not. `args` is at most 16384 bytes of JSON. Within one transaction it reads the rule and the device, inserts the
-   signed order (status `new`) and an audit row, so that a member removed a moment ago is refused at once; a caller
-   who has 60 orders created in the last minute gets 429 and nothing is stored.
+   signed order (status `new`) and an audit row, so that a member removed a moment ago is refused at once. Each
+   caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 1000 orders, and at most 8 MiB
+   (8388608 bytes) of signed orders with their answers, counted with this order's blob and the answers stored so far.
+   A caller past either gets 429 whose message names that share; else one who has 60 orders created in the last
+   minute gets 429. Nothing is stored for any of them.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own

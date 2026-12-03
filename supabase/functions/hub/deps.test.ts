@@ -12,6 +12,7 @@ const HUB_MIGRATIONS = [
   "20261203120000_hub_review_fixes.sql",
   "20261203140000_hub_limits.sql",
   "20261203160000_hub_recheck_fixes.sql",
+  "20261203180000_hub_day_budget.sql",
 ].map((name) => readFileSync(new URL(`../../migrations/${name}`, import.meta.url), "utf8"));
 const ENV = {
   SUPABASE_URL: "https://hub.example.invalid",
@@ -163,4 +164,16 @@ test("an unknown outcome or a failed call is an error, never taken for an outcom
   await assert.rejects(deps.db.join("h", "u", "k"), /hub_join answered "maybe"/);
   await assert.rejects(deps.db.audit("u", "refuse", {}), /POST \/rest\/v1\/hub_audit answered 409/);
   await assert.rejects(deps.db.voidInvites("d"), /hub_invites_void answered null/);
+});
+
+test("addOrder takes every outcome the last hub_order_add returns, and only those", async () => {
+  const declarations = HUB_MIGRATIONS.flatMap((migration) => [
+    ...migration.matchAll(/create (?:or replace )?function public\.hub_order_add\([\s\S]*?\n\$\$;/g),
+  ]);
+  const outcomes = [...new Set([...declarations.at(-1)![0].matchAll(/return '(\w+)'/g)].map((match) => match[1]))];
+  assert.deepEqual(outcomes.sort(), ["changed", "day_bytes_full", "day_orders_full", "granted", "too_many"]);
+  const { deps } = fake([...outcomes.map((outcome): [number, unknown] => [200, outcome]), [200, "day_full"]]);
+  const order = { by: "u", member: null, orderId: "o", device: "d", nodeKey: "k", sub: "owner", kind: "info", signed: "s", exp: 1 };
+  for (const outcome of outcomes) assert.equal(await deps.db.addOrder(order), outcome);
+  await assert.rejects(deps.db.addOrder(order), /hub_order_add answered "day_full"/);
 });
