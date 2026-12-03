@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(177);
+select plan(192);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -730,6 +730,91 @@ reset role;
 select ok(has_function_privilege('authenticated', 'public.session_meets_second_factor()', 'execute')
           and not has_function_privilege('anon', 'public.session_meets_second_factor()', 'execute'),
           'the policies'' rule is executable by authenticated, not by anon');
+
+-- ---- 18. the boundaries of an order's time: exp = now is past; an answer 930 s after the take is late
+
+insert into auth.users (id, email) values
+  ('00000000-0000-4000-8000-0000000000d5', 'device-sql-edge-00000005@devices.invalid'),
+  ('00000000-0000-4000-8000-0000000000d6', 'device-sql-gone-00000006@devices.invalid'),
+  ('00000000-0000-4000-8000-0000000000a7', 'sql-jo@example.invalid');
+insert into public.hub_devices (name, user_id, node_key, kinds, added_by) values
+  ('sql-edge', '00000000-0000-4000-8000-0000000000d5', rpad('edge', 43, 'k'), '{echo}',
+   '00000000-0000-4000-8000-00000000000a');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a7', 'sql-jo@example.invalid', 'sql-jo', '{*}', '{echo}');
+
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a7', 'sql-jo', md5('jo-take'), 'sql-edge', 'echo'),
+          'granted', 'jo orders echo on sql-edge');
+-- node_take reads its clock once and writes it to last_seen before it expires orders, so this trigger can set the exp
+-- of sql-edge's new orders to exactly that clock.
+create function pg_temp.exp_at_take() returns trigger language plpgsql as $$
+begin
+  update public.hub_orders set exp = new.last_seen where device = new.user_id and status = 'new';
+  return new;
+end
+$$;
+create trigger exp_at_take before update on public.hub_devices
+for each row when (new.name = 'sql-edge') execute function pg_temp.exp_at_take();
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d5');
+set local role authenticated;
+select is(public.node_take('v-test') -> 'orders', '[]'::jsonb, 'node_take takes no order whose exp is its clock');
+reset role;
+drop trigger exp_at_take on public.hub_devices;
+select is((select status from public.hub_orders where order_id = md5('jo-take')), 'expired',
+          'it expires the order: exp = now is past');
+
+-- order_ring reads clock_timestamp() on entry, before anything a test sees, so exp = now() (the transaction's start,
+-- which that clock never precedes) is the nearest a test comes to its boundary.
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a7', 'sql-jo', md5('jo-ring'), 'sql-edge', 'echo'),
+          'granted', 'jo orders again');
+update public.hub_orders set exp = now() where order_id = md5('jo-ring');
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a7');
+set local role authenticated;
+select is(public.order_ring(md5('jo-ring')), 'new', 'order_ring answers new for a new order whose exp has passed');
+select is(public.order_ring(md5('jo-take')), 'expired', 'and expired for the order a take expired');
+reset role;
+select ok((select bool_and(rung_at is null) from public.hub_orders
+           where order_id in (md5('jo-ring'), md5('jo-take'))),
+          'it rings neither');
+
+-- jo's day: jo-take (expired) and jo-ring (new) of 37 bytes each, and an answered order of 12320656 bytes with an
+-- answer of 1 byte. Her next order's 37 + 262144 bytes bring it to exactly 12 MiB, unless jo-ring reserves 256 KiB.
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, status) values
+  (md5('jo-big'), '00000000-0000-4000-8000-0000000000d5', 'sql-edge', '00000000-0000-4000-8000-0000000000a7', 'sql-jo',
+   'echo', repeat('x', 12582912 - 262144 - 3 * 37 - 1), now() + interval '300 seconds', 'answered');
+insert into public.hub_answers (order_id, signed) values (md5('jo-big'), 'y');
+update public.hub_orders set exp = now() + interval '1 microsecond' where order_id = md5('jo-ring');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a7', 'sql-jo', md5('jo-next'), 'sql-edge', 'echo'),
+          'day_bytes_full', 'a new order whose exp is a microsecond ahead reserves 256 KiB in hub_order_add');
+update public.hub_orders set exp = now() where order_id = md5('jo-ring');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a7', 'sql-jo', md5('jo-next'), 'sql-edge', 'echo'),
+          'granted', 'at exp = now it reserves nothing');
+
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status,
+                               taken_at)
+values (md5('jo-late'), '00000000-0000-4000-8000-0000000000d5', 'sql-edge', '00000000-0000-4000-8000-0000000000a7',
+        'sql-jo', 'echo', 'blob', now() - interval '700 seconds', now() - interval '1000 seconds', 'taken',
+        now() - interval '930 seconds');
+select pg_temp.claims('00000000-0000-4000-8000-0000000000d5');
+set local role authenticated;
+select throws_ok(format($$select public.node_answer(%L, null)$$, md5('jo-late')), 'P0001',
+                 'the answer is empty or over 256 KiB', 'node_answer refuses a null answer');
+select throws_ok(format($$select public.node_answer(%L, repeat('a', 1025))$$, md5('jo-late')), 'P0001',
+                 'the answer came after its due time and is over 1024 bytes',
+                 'exactly 930 s after the take an answer of 1025 bytes is late');
+reset role;
+
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('4', 64), 'sql-gone', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'an invite for sql-gone');
+select is(public.hub_join(repeat('4', 64), '00000000-0000-4000-8000-0000000000d6', rpad('gone', 43, 'k')), 'joined',
+          'sql-gone joins');
+delete from auth.users where id = '00000000-0000-4000-8000-0000000000d6';
+select is(public.hub_invite_add('00000000-0000-4000-8000-00000000000a', repeat('5', 64), 'sql-gone', '{echo}',
+                                extract(epoch from now())::double precision + 3600),
+          'added', 'the name of a removed device gets a new invite');
+select is((select array_agg(token_sha256 order by token_sha256) from public.hub_invites where name = 'sql-gone'),
+          array[repeat('4', 64), repeat('5', 64)], 'a new invite deletes no used invite of its name');
 
 select * from finish();
 rollback;
