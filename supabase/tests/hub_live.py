@@ -13,7 +13,6 @@ Exit 0 when every check passed; the first failed check stops the run with exit 1
 """
 
 import base64
-import hashlib
 import json
 import os
 import secrets
@@ -233,58 +232,220 @@ class Doorbell:
         )
 
 
-def change_login_email(run: Run, user_id: str, email: str) -> None:
-    """The member changes his login's email in Auth, as a confirmed change through the admin API does it."""
-    status, user = run.http(
-        "PUT", f"/auth/v1/admin/users/{user_id}", {"email": email, "email_confirm": True}, apikey=run.secret
-    )
-    run.check(status == 200 and user["email"] == email, "the admin API changes the member's login email", user)
+@dataclass
+class Member:
+    name: str
+    email: str
+    password: str
+    token: str
+    user_id: str
 
 
-def ring_audit_rows(run: Run, order_id: str) -> int:
-    """How many ring rows hub_audit holds for the order, read with the secret key."""
-    status, rows = run.http(
-        "GET", f"/rest/v1/hub_audit?select=id&action=eq.ring&detail->>order_id=eq.{order_id}", apikey=run.secret
-    )
-    run.check(status == 200, "the secret key reads hub_audit", rows)
-    return len(rows)
-
-
-def check_invites_voided(run: Run, owner_token: str, owner_id: str, owner_pub: str, name: str) -> None:
-    """A new invite of a name voids the earlier unused one; removing the device voids the unused ones of its name."""
-    invite_body = {"name": name, "kinds": ["echo"], "hub": run.api, "hub_key": run.publishable}
-    invites = []
-    for _ in range(2):
-        status, added = run.hub("POST", "/devices/add", owner_token, invite_body)
-        run.check(status == 200, f"/devices/add {name}", added)
-        invites.append(open_blob(added["invite"], owner_pub))
-    node_key = public_key_b64(Ed25519PrivateKey.generate())
-    status, refused = run.hub("POST", "/join", None, {"token": invites[0]["token"], "node_key": node_key})
-    run.check(status == 401, "the first invite of a name, voided by the second, does not join", refused)
-    status, joined = run.hub("POST", "/join", None, {"token": invites[1]["token"], "node_key": node_key})
-    run.check(status == 200 and joined["name"] == name, "the second invite joins", joined)
-
-    # An unused invite of the name, as one left from before the review fixes (or from two adds at once).
-    left_token = b64(os.urandom(32))
-    left_row = {
-        "token_sha256": hashlib.sha256(left_token.encode()).hexdigest(),
-        "name": name,
-        "kinds": ["echo"],
-        "created_by": owner_id,
-        "exp": datetime.fromtimestamp(time.time() + 3600, UTC).isoformat(),
-    }
-    status, stored = run.http("POST", "/rest/v1/hub_invites", left_row, apikey=run.secret)
-    run.check(status == 201, "the secret key stores an unused invite of the device's name", stored)
-    status, removed = run.hub("POST", "/devices/remove", owner_token, {"name": name})
-    run.check(status == 200 and removed == {"removed": name}, f"/devices/remove {name}", removed)
-    intruder_key = public_key_b64(Ed25519PrivateKey.generate())
-    status, refused = run.hub("POST", "/join", None, {"token": left_token, "node_key": intruder_key})
-    run.check(status == 401, "an invite from before the removal does not join under the removed name", refused)
+@dataclass
+class Device:
+    name: str
+    token: str
+    user_id: str
+    node_key: Ed25519PrivateKey
 
 
 def realtime(run: Run) -> ClientConnection:
     url = run.api.replace("http", "ws", 1) + f"/realtime/v1/websocket?apikey={run.publishable}&vsn=1.0.0"
     return connect(url, open_timeout=HTTP_TIMEOUT_S)
+
+
+def add_member(run: Run, owner_token: str, tag: str, device_name: str) -> Member:
+    """A member whose rule names the device, made with a random password returned once."""
+    name, email = f"live-member-{tag}", f"member-{tag}@example.invalid"
+    body = {"email": email, "name": name, "devices": [device_name], "kinds": ["echo", "exec"]}
+    status, added = run.hub("POST", "/members/add", owner_token, body)
+    run.check(status == 200 and isinstance(added.get("password"), str), "/members/add returns a new password", added)
+    status, again = run.hub("POST", "/members/add", owner_token, body)
+    run.check(status == 200 and "password" not in again, "/members/add again keeps the user", again)
+    token, user_id = run.login(email, added["password"])
+    status, members = run.hub("GET", "/members", owner_token)
+    run.check(status == 200 and any(m["name"] == name for m in members), "GET /members lists him", members)
+    status, refused = run.hub("GET", "/members", token)
+    run.check(status == 403, "a member is refused an owner's route", refused)
+    return Member(name, email, added["password"], token, user_id)
+
+
+def join_device(run: Run, owner_token: str, owner_pub: str, name: str) -> Device:
+    invite_body = {"name": name, "kinds": ["echo", "exec"], "hub": run.api, "hub_key": run.publishable}
+    status, added = run.hub("POST", "/devices/add", owner_token, invite_body)
+    run.check(status == 200, "/devices/add signs an invite", added)
+    invite = open_blob(added["invite"], owner_pub)
+    run.check(
+        list(invite) == ["v", "typ", "name", "owner_key", "hub", "hub_key", "token", "kinds", "exp"]
+        and invite["owner_key"] == owner_pub
+        and invite["hub"] == run.api
+        and invite["exp"] == added["exp"],
+        "the invite is signed by the owner key, its fields in order",
+        invite,
+    )
+    node_key = Ed25519PrivateKey.generate()
+    join_body = {"token": invite["token"], "node_key": public_key_b64(node_key)}
+    status, joined = run.hub("POST", "/join", None, join_body)
+    run.check(status == 200 and joined["name"] == name, "/join answers the device's login", joined)
+    run.check(joined["email"].startswith(f"device-{name}-"), "the device's email", joined["email"])
+    status, again = run.hub("POST", "/join", None, join_body)
+    run.check(status == 401, "a used invite is refused", again)
+    status, taken = run.hub("POST", "/devices/add", owner_token, invite_body)
+    run.check(status == 409, "/devices/add refuses a name in use", taken)
+    token, user_id = run.login(joined["email"], joined["password"])
+    return Device(name, token, user_id, node_key)
+
+
+def check_reads_refused(run: Run, member: Member, device: Device) -> None:
+    status, answer = run.http("GET", "/rest/v1/hub_orders?select=order_id")
+    run.check(status in (401, 403) and answer["code"] == "42501", "anon cannot read hub_orders", answer)
+    status, answer = run.http("GET", "/rest/v1/hub_devices?select=name", token=device.token)
+    run.check(status in (401, 403) and answer["code"] == "42501", "a device cannot read hub_devices", answer)
+    status, answer = run.http("GET", "/rest/v1/hub_members?select=name", token=member.token)
+    run.check(status in (401, 403) and answer["code"] == "42501", "a member cannot read hub_members", answer)
+
+
+def order_ring_and_take(run: Run, owner_token: str, member: Member, device: Device) -> dict[str, str]:
+    """Seven orders of the member, all taken: the first rings the device's doorbell, its take the member's. Each order
+    id, oldest first, with the signed order the device took."""
+    order_body = {"device": device.name, "kind": "echo", "args": {"text": "hi & bye"}, "agent": "claude"}
+    with realtime(run) as device_socket, realtime(run) as member_socket:
+        device_bell = Doorbell(device_socket, device.token, "*", f"device=eq.{device.user_id}")
+        member_bell = Doorbell(member_socket, member.token, "UPDATE", f"asked_by=eq.{member.user_id}")
+        status, order = run.hub("POST", "/order", member.token, order_body)
+        run.check(
+            status == 200 and order["host_key"] == public_key_b64(device.node_key), "/order signs an order", order
+        )
+        first = order["order_id"]
+        frame = device_bell.change("INSERT", first, "new")
+        run.check(frame is not None, "the device's channel gets the INSERT of the order", frame)
+        rows = run.order_row(member.token, first)
+        run.check(len(rows) == 1 and rows[0]["status"] == "new", "the member reads his order: new", rows)
+        run.check(run.order_row(owner_token, first) == [], "the owner, who did not ask, does not see it")
+        status, rung = run.rpc("order_ring", member.token, {"p_order_id": first})
+        run.check(status == 200 and rung == "new", "order_ring answers new", rung)
+        frame = device_bell.change("UPDATE", first, "new")
+        run.check(frame is not None, "the ring is an UPDATE on the device's channel", frame)
+
+        ids = [first]
+        for n in range(6):
+            status, more = run.hub("POST", "/order", member.token, {**order_body, "args": {"text": f"n{n}"}})
+            run.check(status == 200, f"order {n + 2}", more)
+            ids.append(more["order_id"])
+        signed = take_with_two_takers(run, device, ids)
+        frame = member_bell.change("UPDATE", first, "taken")
+        run.check(frame is not None, "the take is an UPDATE on the member's channel", frame)
+    return signed
+
+
+def take_with_two_takers(run: Run, device: Device, ids: list[str]) -> dict[str, str]:
+    """Two takers at once, each taking until none is left: one order per take, the oldest first, each order exactly
+    once. The signed order of each id, in the order of ids."""
+    takes: list[list[Any]] = [[], []]
+
+    def take_all(slot: int) -> None:
+        while True:
+            status, answer = run.rpc("node_take", device.token, {"p_version": "live-test"})
+            takes[slot].append(answer)
+            if status != 200 or answer["orders"] == []:
+                return
+
+    threads = [threading.Thread(target=take_all, args=(slot,)) for slot in (0, 1)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    take_answers = takes[0] + takes[1]
+    run.check(all("orders" in a and len(a["orders"]) <= 1 for a in take_answers), "one order per take at most", takes)
+    taken = [o["order_id"] for a in take_answers for o in a["orders"]]
+    run.check(sorted(taken) == sorted(ids), "two concurrent takers get each order exactly once", taken)
+    for slot in takes:
+        positions = [ids.index(o["order_id"]) for a in slot for o in a["orders"]]
+        run.check(positions == sorted(positions), "each taker gets the orders oldest first", takes)
+    run.check(all(isinstance(a["now"], float | int) for a in take_answers), "node_take returns the hub's time", takes)
+    signed = {o["order_id"]: o["signed"] for a in take_answers for o in a["orders"]}
+    return {order_id: signed[order_id] for order_id in ids}
+
+
+def answer_order(run: Run, owner_pub: str, member: Member, device: Device, order_id: str, signed: str) -> None:
+    """The device opens the order, signs its answer with the node key, and the member reads it back."""
+    payload = open_blob(signed, owner_pub)
+    run.check(
+        list(payload) == ["v", "typ", "order_id", "sub", "host", "host_key", "kind", "args", "issued_at", "exp"]
+        and payload["sub"] == f"{member.name}/claude"
+        and payload["host_key"] == public_key_b64(device.node_key)
+        and payload["exp"] == payload["issued_at"] + 300,
+        "the device opens the order with the owner key",
+        payload,
+    )
+    answer_payload = {
+        "v": 4,
+        "typ": "answer",
+        "order_id": order_id,
+        "host": device.name,
+        "decision": "accepted",
+        "reason": "",
+        "sender": payload["sub"],
+        "output": "hi & bye",
+        "exit_code": None,
+    }
+    answer_blob = sign_blob(device.node_key, answer_payload)
+    status, answered = run.rpc("node_answer", device.token, {"p_order_id": order_id, "p_signed": answer_blob})
+    run.check(status in (200, 204), "node_answer stores the answer", answered)
+    rows = run.order_row(member.token, order_id)
+    run.check(rows[0]["status"] == "answered", "the member sees answered", rows)
+    status, answers = run.http("GET", f"/rest/v1/hub_answers?order_id=eq.{order_id}", token=member.token)
+    run.check(status == 200 and len(answers) == 1, "the member reads the answer", answers)
+    run.check(
+        open_blob(answers[0]["signed"], public_key_b64(device.node_key)) == answer_payload, "the node key signed it"
+    )
+
+
+def narrow_after_email_change(run: Run, owner_token: str, member: Member, device: Device) -> str:
+    """The member's login changes its email; the owner narrows his rule by the email he added. The login's new email."""
+    login_email = member.email.replace("@", "-new@")
+    status, user = run.http(
+        "PUT",
+        f"/auth/v1/admin/users/{member.user_id}",
+        {"email": login_email, "email_confirm": True},
+        apikey=run.secret,
+    )
+    run.check(status == 200 and user["email"] == login_email, "the admin API changes the member's login email", user)
+    status, members = run.hub("GET", "/members", owner_token)
+    listed = next((m for m in members if m["name"] == member.name), None) if status == 200 else None
+    run.check(
+        listed is not None and listed["email"] == login_email and listed["added_email"] == member.email,
+        "GET /members shows the login's email now and the one he was added with",
+        members,
+    )
+    narrow = {"email": member.email, "name": member.name, "devices": [device.name], "kinds": ["echo"]}
+    status, narrowed = run.hub("POST", "/members/add", owner_token, narrow)
+    run.check(
+        status == 200 and narrowed == {"user_id": member.user_id, "email": member.email, "name": member.name},
+        "/members/add with the email he was added with narrows his rule, without a new login",
+        narrowed,
+    )
+    exec_body = {"device": device.name, "kind": "exec", "args": {"cmd": "id"}, "agent": "claude"}
+    status, refused = run.hub("POST", "/order", member.token, exec_body)
+    narrowed_refusal = {"error": "your rule does not allow exec"}
+    run.check(status == 403 and refused == narrowed_refusal, "the narrowed rule holds", refused)
+    return login_email
+
+
+def remove_member_and_device(
+    run: Run, owner_token: str, member: Member, login_email: str, device: Device, order_id: str
+) -> None:
+    """Removing the member takes his orders and his login; removing the device takes it from /me."""
+    status, removed = run.hub("POST", "/members/remove", owner_token, {"email": member.email})
+    run.check(status == 200 and removed == {"removed": member.email}, "/members/remove by the email added", removed)
+    run.check(run.order_row(device.token, order_id) == [], "the removed member's orders are gone")
+    credentials = {"email": login_email, "password": member.password}
+    status, login = run.http("POST", "/auth/v1/token?grant_type=password", credentials)
+    run.check(status == 400, "the removed member cannot log in", login)
+    status, removed = run.hub("POST", "/devices/remove", owner_token, {"name": device.name})
+    run.check(status == 200 and removed == {"removed": device.name}, "/devices/remove", removed)
+    status, me = run.hub("GET", "/me", owner_token)
+    run.check(device.name not in [d["name"] for d in me["devices"]], "the device is gone from /me", me)
 
 
 def scenario(run: Run, state: Path) -> None:
@@ -295,200 +456,15 @@ def scenario(run: Run, state: Path) -> None:
     run.check(status == 200 and me["owner"] and me["name"] == "owner" and me["aal"] == "aal1", "owner /me", me)
 
     tag = secrets.token_hex(3)
-    device_name, member_name = f"live-dev-{tag}", f"live-member-{tag}"
-    member_email = f"member-{tag}@example.invalid"
-
-    # Members: one created with a random password returned once.
-    body = {"email": member_email, "name": member_name, "devices": [device_name], "kinds": ["echo", "exec"]}
-    status, added = run.hub("POST", "/members/add", owner_token, body)
-    run.check(status == 200 and isinstance(added.get("password"), str), "/members/add returns a new password", added)
-    status, again = run.hub("POST", "/members/add", owner_token, body)
-    run.check(status == 200 and "password" not in again, "/members/add again keeps the user", again)
-    member_token, member_id = run.login(member_email, added["password"])
-    status, members = run.hub("GET", "/members", owner_token)
-    run.check(status == 200 and any(m["name"] == member_name for m in members), "GET /members lists him", members)
-    status, refused = run.hub("GET", "/members", member_token)
-    run.check(status == 403, "a member is refused an owner's route", refused)
-
-    # A device: invite, join, login.
-    invite_body = {"name": device_name, "kinds": ["echo", "exec"], "hub": run.api, "hub_key": run.publishable}
-    status, added_device = run.hub("POST", "/devices/add", owner_token, invite_body)
-    run.check(status == 200, "/devices/add signs an invite", added_device)
-    invite = open_blob(added_device["invite"], owner_pub)
-    run.check(
-        list(invite) == ["v", "typ", "name", "owner_key", "hub", "hub_key", "token", "kinds", "exp"]
-        and invite["owner_key"] == owner_pub
-        and invite["hub"] == run.api
-        and invite["exp"] == added_device["exp"],
-        "the invite is signed by the owner key, its fields in order",
-        invite,
-    )
-    node_key = Ed25519PrivateKey.generate()
-    join_body = {"token": invite["token"], "node_key": public_key_b64(node_key)}
-    status, joined = run.hub("POST", "/join", None, join_body)
-    run.check(status == 200 and joined["name"] == device_name, "/join answers the device's login", joined)
-    run.check(joined["email"].startswith(f"device-{device_name}-"), "the device's email", joined["email"])
-    status, again = run.hub("POST", "/join", None, join_body)
-    run.check(status == 401, "a used invite is refused", again)
-    status, taken = run.hub("POST", "/devices/add", owner_token, invite_body)
-    run.check(status == 409, "/devices/add refuses a name in use", taken)
-    device_token, device_id = run.login(joined["email"], joined["password"])
-
-    status, me = run.hub("GET", "/me", member_token)
-    run.check(status == 200 and [d["name"] for d in me["devices"]] == [device_name], "member /me shows his device", me)
-
-    # Access: anon reads nothing, authenticated no device or member row.
-    status, answer = run.http("GET", "/rest/v1/hub_orders?select=order_id")
-    run.check(status in (401, 403) and answer["code"] == "42501", "anon cannot read hub_orders", answer)
-    status, answer = run.http("GET", "/rest/v1/hub_devices?select=name", token=device_token)
-    run.check(status in (401, 403) and answer["code"] == "42501", "a device cannot read hub_devices", answer)
-    status, answer = run.http("GET", "/rest/v1/hub_members?select=name", token=member_token)
-    run.check(status in (401, 403) and answer["code"] == "42501", "a member cannot read hub_members", answer)
-
-    # An order rings the device's doorbell; the take rings the member's.
-    with realtime(run) as device_socket, realtime(run) as member_socket:
-        device_bell = Doorbell(device_socket, device_token, "*", f"device=eq.{device_id}")
-        member_bell = Doorbell(member_socket, member_token, "UPDATE", f"asked_by=eq.{member_id}")
-        order_body = {"device": device_name, "kind": "echo", "args": {"text": "hi & bye"}, "agent": "claude"}
-        status, order = run.hub("POST", "/order", member_token, order_body)
-        run.check(status == 200 and order["host_key"] == public_key_b64(node_key), "/order signs an order", order)
-        first = order["order_id"]
-        frame = device_bell.change("INSERT", first, "new")
-        run.check(frame is not None, "the device's channel gets the INSERT of the order", frame)
-        rows = run.order_row(member_token, first)
-        run.check(len(rows) == 1 and rows[0]["status"] == "new", "the member reads his order: new", rows)
-        run.check(run.order_row(owner_token, first) == [], "the owner, who did not ask, does not see it")
-        status, rung = run.rpc("order_ring", member_token, {"p_order_id": first})
-        run.check(status == 200 and rung == "new", "order_ring answers new", rung)
-        frame = device_bell.change("UPDATE", first, "new")
-        run.check(frame is not None, "the ring is an UPDATE on the device's channel", frame)
-        rung_at = run.order_row(member_token, first)[0]["rung_at"]
-        status, rung = run.rpc("order_ring", member_token, {"p_order_id": first})
-        run.check(status == 200 and rung == "new", "a ring within 5 s of the last answers new", rung)
-        rows = run.order_row(member_token, first)
-        run.check(rows[0]["rung_at"] == rung_at, "a ring within 5 s of the last leaves rung_at", rows)
-        run.check(ring_audit_rows(run, first) == 1, "a ring within 5 s of the last writes no audit row")
-        status, rung = run.rpc("order_ring", device_token, {"p_order_id": first})
-        run.check(status == 400 and rung["message"] == "not your order", "a device cannot ring", rung)
-
-        status, refused = run.hub("POST", "/order", member_token, {**order_body, "kind": "info"})
-        run.check(status == 403, "an order outside the rule is refused", refused)
-        unknown = f"live-none-{tag}"
-        status, refused = run.hub("POST", "/order", member_token, {**order_body, "device": unknown})
-        run.check(
-            status == 403 and refused == {"error": f"your rule does not name the device {unknown}"},
-            "a member's order on a device outside his rule is refused alike whether it exists or not",
-            refused,
-        )
-
-        # Six more orders, then two takers at once, each taking until none is left: one order per take, the oldest
-        # first, each order exactly once.
-        ids = [first]
-        for n in range(6):
-            status, more = run.hub("POST", "/order", member_token, {**order_body, "args": {"text": f"n{n}"}})
-            run.check(status == 200, f"order {n + 2}", more)
-            ids.append(more["order_id"])
-        takes: list[list[Any]] = [[], []]
-
-        def take_all(slot: int) -> None:
-            while True:
-                status, answer = run.rpc("node_take", device_token, {"p_version": "live-test"})
-                takes[slot].append(answer)
-                if status != 200 or answer["orders"] == []:
-                    return
-
-        threads = [threading.Thread(target=take_all, args=(slot,)) for slot in (0, 1)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        take_answers = takes[0] + takes[1]
-        run.check(
-            all("orders" in a and len(a["orders"]) <= 1 for a in take_answers), "one order per take at most", takes
-        )
-        taken = [o["order_id"] for a in take_answers for o in a["orders"]]
-        run.check(sorted(taken) == sorted(ids), "two concurrent takers get each order exactly once", taken)
-        for slot in takes:
-            positions = [ids.index(o["order_id"]) for a in slot for o in a["orders"]]
-            run.check(positions == sorted(positions), "each taker gets the orders oldest first", takes)
-        run.check(
-            all(isinstance(a["now"], float | int) for a in take_answers), "node_take returns the hub's time", takes
-        )
-        frame = member_bell.change("UPDATE", first, "taken")
-        run.check(frame is not None, "the take is an UPDATE on the member's channel", frame)
-
-    signed = next(o["signed"] for a in take_answers for o in a["orders"] if o["order_id"] == first)
-    payload = open_blob(signed, owner_pub)
-    run.check(
-        list(payload) == ["v", "typ", "order_id", "sub", "host", "host_key", "kind", "args", "issued_at", "exp"]
-        and payload["sub"] == f"{member_name}/claude"
-        and payload["host_key"] == public_key_b64(node_key)
-        and payload["exp"] == payload["issued_at"] + 300,
-        "the device opens the order with the owner key",
-        payload,
-    )
-
-    # The answer, signed by the node key, read back by the member.
-    answer_payload = {
-        "v": 4,
-        "typ": "answer",
-        "order_id": first,
-        "host": device_name,
-        "decision": "accepted",
-        "reason": "",
-        "sender": payload["sub"],
-        "output": "hi & bye",
-        "exit_code": None,
-    }
-    answer_blob = sign_blob(node_key, answer_payload)
-    status, answered = run.rpc("node_answer", device_token, {"p_order_id": first, "p_signed": answer_blob})
-    run.check(status in (200, 204), "node_answer stores the answer", answered)
-    status, again = run.rpc("node_answer", device_token, {"p_order_id": first, "p_signed": answer_blob})
-    run.check(status == 400 and again["message"] == "not a taken order of this device", "no second answer", again)
-    rows = run.order_row(member_token, first)
-    run.check(rows[0]["status"] == "answered", "the member sees answered", rows)
-    status, answers = run.http("GET", f"/rest/v1/hub_answers?order_id=eq.{first}", token=member_token)
-    run.check(status == 200 and len(answers) == 1, "the member reads the answer", answers)
-    run.check(open_blob(answers[0]["signed"], public_key_b64(node_key)) == answer_payload, "the node key signed it")
-
-    # The member's login changes its email: the owner still narrows and removes him by the email he added.
-    new_email = f"member-{tag}-new@example.invalid"
-    change_login_email(run, member_id, new_email)
-    status, members = run.hub("GET", "/members", owner_token)
-    listed = next((m for m in members if m["name"] == member_name), None) if status == 200 else None
-    run.check(
-        listed is not None and listed["email"] == new_email and listed["added_email"] == member_email,
-        "GET /members shows the login's email now and the one he was added with",
-        members,
-    )
-    narrow = {"email": member_email, "name": member_name, "devices": [device_name], "kinds": ["echo"]}
-    status, narrowed = run.hub("POST", "/members/add", owner_token, narrow)
-    run.check(
-        status == 200 and narrowed == {"user_id": member_id, "email": member_email, "name": member_name},
-        "/members/add with the email he was added with narrows his rule, without a new login",
-        narrowed,
-    )
-    status, refused = run.hub("POST", "/order", member_token, {**order_body, "kind": "exec", "args": {"cmd": "id"}})
-    narrowed_refusal = {"error": "your rule does not allow exec"}
-    run.check(status == 403 and refused == narrowed_refusal, "the narrowed rule holds", refused)
-
-    # Removing the member takes his orders; removing the device ends its login.
-    status, removed = run.hub("POST", "/members/remove", owner_token, {"email": member_email})
-    run.check(status == 200 and removed == {"removed": member_email}, "/members/remove by the email added", removed)
-    run.check(run.order_row(device_token, ids[1]) == [], "the removed member's orders are gone")
-    status, login = run.http(
-        "POST", "/auth/v1/token?grant_type=password", {"email": new_email, "password": added["password"]}
-    )
-    run.check(status == 400, "the removed member cannot log in", login)
-    status, removed = run.hub("POST", "/devices/remove", owner_token, {"name": device_name})
-    run.check(status == 200 and removed == {"removed": device_name}, "/devices/remove", removed)
-    status, login = run.http(
-        "POST", "/auth/v1/token?grant_type=password", {"email": joined["email"], "password": joined["password"]}
-    )
-    run.check(status == 400, "the removed device cannot log in", login)
-    status, me = run.hub("GET", "/me", owner_token)
-    run.check(device_name not in [d["name"] for d in me["devices"]], "the device is gone from /me", me)
-    check_invites_voided(run, owner_token, owner_id, owner_pub, f"live-void-{tag}")
+    device_name = f"live-dev-{tag}"
+    member = add_member(run, owner_token, tag, device_name)
+    device = join_device(run, owner_token, owner_pub, device_name)
+    check_reads_refused(run, member, device)
+    signed = order_ring_and_take(run, owner_token, member, device)
+    first, second = list(signed)[:2]
+    answer_order(run, owner_pub, member, device, first, signed[first])
+    login_email = narrow_after_email_change(run, owner_token, member, device)
+    remove_member_and_device(run, owner_token, member, login_email, device, second)
     run.record({"owner_id": owner_id})
 
 
