@@ -5,7 +5,10 @@
 -- Rollout: the function hub is the same before and after, so this migration alone. A call of either function that
 -- began as its caller before the commit and writes after it is refused with 42501: that one request gets 500.
 -- Undo, in this order: grant insert, update, delete on the two tables to service_role, then alter both functions
--- security invoker.
+-- security invoker. Undo this before the undo of 20261205090000.
+--
+-- A create or replace of either function resets it to security invoker and keeps its rights: it must say security
+-- definer again, or every order and rule change is refused with 42501.
 
 alter function public.hub_order_add(uuid, text, text, text, text, text, text, text, double precision) security definer;
 alter function public.hub_member_add(uuid, uuid, text, text, text[], text[]) security definer;
