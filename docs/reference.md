@@ -210,7 +210,7 @@ any change; 2: the old install did not come back either.
 
 1. `DEVICE_ACCESS_HUB`: the hub link. It wins over the link `login` kept; `login` with another link refuses.
 2. `DEVICE_ACCESS_EMAIL`, `DEVICE_ACCESS_PASSWORD`: an agent's login, both or neither. When the store holds no usable
-   session for that email, the CLI logs in with them and keeps the session in the store.
+   session for that email, the CLI logs in with them and keeps the session in an item of its own (below).
 3. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain) or `file`. Unset: the Keychain on macOS, files
    elsewhere.
 4. `DEVICE_ACCESS_KEYCHAIN_SERVICE`: the Keychain service, default `device-access`.
@@ -220,10 +220,11 @@ any change; 2: the old install did not come back either.
 
 ### The CLI's store
 
-Two items: `hub-link` (the link `login` kept) and `session` (the session and the hub it belongs to; it is sent to no
-other hub). In the Keychain they are accounts of the service `device-access`; in the file store, 0600 files in
-`<config dir>/secrets/`. The config dir is `$XDG_CONFIG_HOME/device-access`, else `~/.config/device-access`
-(`%AppData%\device-access` on Windows).
+The items: `hub-link` (the link `login` kept) and `session` (the session and the hub it belongs to; it is sent to no
+other hub). With `DEVICE_ACCESS_EMAIL` set, every command uses `session-<hex SHA-256 of the lowercased email>` instead,
+so that an agent's login never replaces the session of a person on the same OS user. In the Keychain they are
+accounts of the service `device-access`; in the file store, 0600 files in `<config dir>/secrets/`. The config dir is
+`$XDG_CONFIG_HOME/device-access`, else `~/.config/device-access` (`%AppData%\device-access` on Windows).
 
 ### The device
 

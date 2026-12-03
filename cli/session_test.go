@@ -45,13 +45,15 @@ func keptOf(t *testing.T) keptSession {
 	return kept
 }
 
-func TestAnAgentsLoginFromTheEnvironmentIsKeptAndReused(t *testing.T) {
+func TestAnAgentsLoginFromTheEnvironmentIsKeptApartFromThePersonsAndReused(t *testing.T) {
+	const passwordLogin = "POST /auth/v1/token?grant_type=password"
 	f := newFakeHub(t)
-	f.loggedIn(t) // a session of another email, which the agent's does not reuse
+	f.loggedIn(t) // the person's session on the same OS user
+	person := keptOf(t)
 	f.with(func() { f.me = memberMe })
-	t.Setenv(emailEnv, "bot@example.invalid")
 	t.Setenv(passwordEnv, testPassword)
-	for range 2 {
+	for _, email := range []string{"bot@example.invalid", "Bot@Example.invalid"} {
+		t.Setenv(emailEnv, email)
 		code, stdout, stderr := runMain("status")
 		want := "hub " + f.url + "\nbot@example.invalid: the member bot, kinds info\n" +
 			"jetson-1  last seen 2025-12-03 10:00:00 UTC ("
@@ -60,11 +62,27 @@ func TestAnAgentsLoginFromTheEnvironmentIsKeptAndReused(t *testing.T) {
 			t.Fatalf("status exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	}
-	if logins := f.count("POST /auth/v1/token?grant_type=password"); logins != 1 {
+	if logins := f.count(passwordLogin); logins != 1 {
 		t.Fatalf("%d password logins for two commands", logins)
 	}
-	if kept := keptOf(t); kept.Email != "bot@example.invalid" || kept.Hub != f.url {
-		t.Fatalf("the kept session %+v", kept)
+	if kept := keptOf(t); kept != person {
+		t.Fatalf("the person's session %+v became %+v", person, kept)
+	}
+	store, err := openStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent, found, err := readJSON[keptSession](store, sessionItem()); err != nil || !found || agent.Email != "bot@example.invalid" || agent.Hub != f.url {
+		t.Fatalf("the agent's session %+v, found %t, %v", agent, found, err)
+	}
+
+	t.Setenv(emailEnv, "")
+	if code, _, stderr := runMain("logout"); code != 0 || !strings.Contains(stderr, "deleted the session of "+testEmail) {
+		t.Fatalf("the person's logout exit %d: %s", code, stderr)
+	}
+	t.Setenv(emailEnv, "bot@example.invalid")
+	if code, _, stderr := runMain("status"); code != 0 || f.count(passwordLogin) != 1 {
+		t.Fatalf("after the person's logout the agent's status exit %d, %d password logins: %s", code, f.count(passwordLogin), stderr)
 	}
 
 	t.Setenv(passwordEnv, "wrong")
