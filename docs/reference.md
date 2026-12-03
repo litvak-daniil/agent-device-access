@@ -68,8 +68,8 @@ Runs the command on the device and prints its output.
    Windows): `exec` is root on the device.**
 2. `--timeout-s` is 1 to 600 (default 60). At the timeout the device kills the command and everything it started;
    the answer is `interrupted`, reason `timed out`, with the output so far.
-3. stdout and stderr come back combined, on stdout. Output over 65536 bytes keeps its last 65536 under a first line
-   `[device-access: output cut to its last 65536 of <N> bytes]`.
+3. stdout and stderr come back combined, on stdout. Output over 30720 bytes keeps its last 30720 under a first line
+   `[device-access: output cut to its last 30720 of <N> bytes]`.
 4. The exit code is the command's. A refusal or an interruption exits 255 with
    `device-access: <device> refused the order: <reason>` (or `interrupted`) on stderr.
 5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's

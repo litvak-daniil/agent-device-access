@@ -44,6 +44,9 @@ type Order struct {
 	Exp      float64                    `json:"exp"`
 }
 
+// MaxAnswerBytes is the most node_answer takes of a signed answer.
+const MaxAnswerBytes = 256 << 10
+
 // Answer is signed by the node key.
 type Answer struct {
 	V        int     `json:"v"`

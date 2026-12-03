@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/litvak-daniil/agent-device-access/wire"
 )
 
 const (
@@ -108,6 +109,10 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.mustBeStored(token, "node_answer")
 		var answer nodeAnswer
 		_ = json.Unmarshal(body, &answer)
+		if len(answer.Signed) > wire.MaxAnswerBytes {
+			status, reply = 400, `{"code":"P0001","message":"the answer is empty or over 256 KiB"}`
+			break
+		}
 		h.answers <- answer
 		status, reply = 200, ""
 	case "/functions/v1/hub/join?":

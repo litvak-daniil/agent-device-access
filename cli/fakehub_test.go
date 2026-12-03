@@ -328,8 +328,8 @@ func (f *fakeHub) setStatus(id, status string) {
 func (f *fakeHub) answer(id string, key ed25519.PrivateKey, answer wire.Answer) {
 	answer.V, answer.Typ, answer.OrderID, answer.Host = wire.Version, "answer", id, testDevice
 	signed, err := wire.Sign(key, answer)
-	if err != nil {
-		f.t.Error(err)
+	if err != nil || len(signed) > wire.MaxAnswerBytes {
+		f.t.Errorf("node_answer refuses this answer of %d bytes (%v)", len(signed), err)
 	}
 	f.with(func() {
 		f.orders[id].answer = signed

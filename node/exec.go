@@ -12,7 +12,8 @@ import (
 const (
 	execDefaultTimeoutS = 60
 	execMaxTimeoutS     = 600
-	execOutputLimit     = 64 << 10
+	// The signed answer is b64 of JSON, which writes a byte as at most 6 ("\u0000"): 30 KiB fits wire.MaxAnswerBytes.
+	execOutputLimit = 30 << 10
 	// A background child may hold the output pipe after the shell exits; the answer waits this long for it.
 	execPipeWait = time.Second
 )

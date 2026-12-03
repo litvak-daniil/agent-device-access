@@ -14,6 +14,7 @@ from tests.flow.conftest import TEST_VERSION, World
 from tests.flow.contract import (
     ANSWER_GRACE_S,
     EXEC_FAILED,
+    EXEC_OUTPUT_LIMIT,
     INFO_FACTS,
     KIND_NOT_ALLOWED,
     NOT_TAKEN_YET,
@@ -139,6 +140,15 @@ def test_an_exec_past_its_timeout_is_interrupted_with_the_output_so_far(flow: Hu
 
     assert (done.returncode, done.stdout) == (EXEC_FAILED, "before\n")
     assert f"device-access: {world.every_kind.name} interrupted the order: timed out" in done.stderr
+
+
+def test_an_output_that_json_escapes_six_fold_comes_back_cut_to_the_limit(flow: HubFlow, world: World) -> None:
+    """JSON writes "<" as 6 bytes; the signed answer of the longest output still fits node_answer's 256 KiB."""
+    done = flow.owner.run("exec", world.every_kind.name, "--", "head -c 70000 /dev/zero | tr '\\000' '<'")
+
+    assert done.returncode == 0, done.stderr
+    header = f"[device-access: output cut to its last {EXEC_OUTPUT_LIMIT} of 70000 bytes]\n"
+    assert done.stdout == header + "<" * EXEC_OUTPUT_LIMIT
 
 
 def test_a_removed_member_is_refused_at_once(flow: HubFlow, world: World) -> None:
