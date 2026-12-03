@@ -30,7 +30,7 @@ type fakeHub struct {
 	t     *testing.T
 	url   string
 	close func() // closes the server, waiting for the handlers that run
-	dir   string // the node's state directory, set by the rig
+	dir   string // the node's state directory, set by checkTokensAgainst
 
 	mu        sync.Mutex
 	queue     []takenOrder // node_take hands out the first, as the hub hands out the oldest new order
@@ -141,6 +141,14 @@ func (h *fakeHub) lock(reply func() (int, string)) (int, string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return reply()
+}
+
+// checkTokensAgainst makes the hub hold every token the node uses against <dir>/login.json. Call it after the
+// t.TempDir that holds dir: cleanups run last registered first, so the hub, waiting for the handlers that read dir,
+// closes before dir is removed.
+func (h *fakeHub) checkTokensAgainst(dir string) {
+	h.dir = dir
+	h.t.Cleanup(h.close)
 }
 
 // mustBeStored fails the test when the node uses a session it has not written to login.json yet.

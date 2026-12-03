@@ -33,10 +33,7 @@ func prepareNode(t *testing.T, h *fakeHub, session login) *rig {
 	t.Helper()
 	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
 	writeNodeFiles(t, r.dir, h.url, session)
-	h.dir = r.dir
-	// Cleanups run last registered first: the hub, whose handlers read login.json in r.dir, closes before TempDir
-	// removes r.dir.
-	t.Cleanup(h.close)
+	h.checkTokensAgainst(r.dir)
 	return r
 }
 
@@ -321,7 +318,7 @@ func TestAnAnswerNotYetDeliveredGoesOutAfterARestart(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	r := &rig{t: t, dir: filepath.Join(t.TempDir(), "state")}
 	writeNodeFiles(t, r.dir, proxy.URL, joinedLogin)
-	h.dir = r.dir
+	h.checkTokensAgainst(r.dir)
 	row := signed(t, ownerPriv, order("undelivered", nil))
 	h.add(row)
 	stop := r.serve()
