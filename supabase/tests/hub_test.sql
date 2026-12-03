@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(225);
+select plan(255);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -960,6 +960,169 @@ select pg_temp.put_back('hub_invites_void');
 
 select is((select count(*)::integer from rules_kept where definition = pg_get_functiondef(rule)), 4,
           'every rule is put back as it was');
+
+-- ---- 21. who may call hub_order_add and hub_member_add, the service role calling them as the function hub does, and
+-- the deletes that cascade from auth.users and run the retention job
+
+insert into auth.users (id, email) values
+  ('00000000-0000-4000-8000-0000000000a9', 'sql-lea@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000aa', 'sql-max@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000ab', 'sql-oscar@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000ac', 'sql-ned@example.invalid'),
+  ('00000000-0000-4000-8000-0000000000d7', 'device-sql-rights-00000007@devices.invalid');
+insert into public.hub_devices (name, user_id, node_key, kinds, added_by) values
+  ('sql-rights', '00000000-0000-4000-8000-0000000000d7', rpad('rights', 43, 'k'), '{echo,exec}',
+   '00000000-0000-4000-8000-00000000000a');
+insert into public.hub_members (user_id, email, name, devices, kinds) values
+  ('00000000-0000-4000-8000-0000000000a9', 'sql-lea@example.invalid', 'sql-lea', '{sql-rights}', '{echo,exec}'),
+  ('00000000-0000-4000-8000-0000000000aa', 'sql-max@example.invalid', 'sql-max', '{*}', '{echo}');
+
+-- A function whose ACL is null has the default one, which lets PUBLIC execute it.
+select is(
+  (select array_agg(p.proname::text order by p.proname) from pg_catalog.pg_proc as p
+   where p.oid in ('public.hub_order_add(uuid, text, text, text, text, text, text, text, double precision)'::regprocedure,
+                   'public.hub_member_add(uuid, uuid, text, text, text[], text[])'::regprocedure)
+     and not exists (select 1 from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) as a
+                     where a.grantee = 0 and a.privilege_type = 'EXECUTE')),
+  array['hub_member_add', 'hub_order_add'], 'PUBLIC may execute neither hub_order_add nor hub_member_add');
+select is(
+  (select array_agg(p.proname || ' ' || r.rolname order by p.proname, r.rolname)
+   from pg_catalog.pg_proc as p, pg_catalog.pg_roles as r
+   where p.oid in ('public.hub_order_add(uuid, text, text, text, text, text, text, text, double precision)'::regprocedure,
+                   'public.hub_member_add(uuid, uuid, text, text, text[], text[])'::regprocedure)
+     and r.rolname in ('anon', 'authenticated', 'service_role')
+     and has_function_privilege(r.oid, p.oid, 'execute')),
+  array['hub_member_add service_role', 'hub_order_add service_role'],
+  'of anon, authenticated and the service role, only the service role may execute them');
+
+select pg_temp.claims('00000000-0000-4000-8000-0000000000a9');
+set local role authenticated;
+select throws_ok($$select public.hub_member_add('00000000-0000-4000-8000-0000000000a9',
+                   '00000000-0000-4000-8000-0000000000a9', 'sql-lea@example.invalid', 'sql-lea', '{*}', '{exec}')$$,
+                 '42501', null, 'a member cannot give himself a rule through hub_member_add');
+select throws_ok($$select public.hub_order_add('00000000-0000-4000-8000-0000000000aa', 'sql-max', md5('lea-as-max'),
+                   'sql-rights', rpad('rights', 43, 'k'), 'sql-max', 'echo', 'blob',
+                   extract(epoch from now())::double precision + 300)$$,
+                 '42501', null, 'nor store an order of another member through hub_order_add');
+reset role;
+set local role anon;
+select throws_ok($$select public.hub_member_add('00000000-0000-4000-8000-0000000000a9',
+                   '00000000-0000-4000-8000-0000000000a9', 'sql-lea@example.invalid', 'sql-lea', '{*}', '{exec}')$$,
+                 '42501', null, 'anon cannot call hub_member_add');
+select throws_ok($$select public.hub_order_add('00000000-0000-4000-8000-0000000000aa', 'sql-max', md5('anon-as-max'),
+                   'sql-rights', rpad('rights', 43, 'k'), 'sql-max', 'echo', 'blob',
+                   extract(epoch from now())::double precision + 300)$$,
+                 '42501', null, 'nor hub_order_add');
+reset role;
+
+-- The function hub calls PostgREST with the secret key alone: its claims name the role service_role and no user.
+select set_config('request.jwt.claims', '{"role": "service_role"}', true);
+set local role service_role;
+select is(public.hub_order_add('00000000-0000-4000-8000-0000000000a9', 'sql-lea', md5('lea-new'), 'sql-rights',
+                               rpad('rights', 43, 'k'), 'sql-lea/claude', 'exec', 'blob-' || md5('lea-new'),
+                               extract(epoch from now())::double precision + 300),
+          'granted', 'the service role with the function''s claims stores lea''s order through hub_order_add');
+select is(public.hub_order_add('00000000-0000-4000-8000-0000000000a9', 'sql-lea', md5('lea-taken'), 'sql-rights',
+                               rpad('rights', 43, 'k'), 'sql-lea/claude', 'exec', 'blob-' || md5('lea-taken'),
+                               extract(epoch from now())::double precision + 300),
+          'granted', 'and another of hers');
+select is(public.hub_order_add('00000000-0000-4000-8000-0000000000ab', null, md5('oscar-1'), 'sql-rights',
+                               rpad('rights', 43, 'k'), 'owner', 'echo', 'blob-' || md5('oscar-1'),
+                               extract(epoch from now())::double precision + 300),
+          'granted', 'and an owner''s');
+select is(public.hub_order_add('00000000-0000-4000-8000-0000000000aa', 'sql-max', md5('max-exec'), 'sql-rights',
+                               rpad('rights', 43, 'k'), 'sql-max', 'exec', 'blob-' || md5('max-exec'),
+                               extract(epoch from now())::double precision + 300),
+          'changed', 'and answers changed to an order outside max''s rule');
+reset role;
+select is((select array_agg(sub || ' ' || status order by sub) from public.hub_orders where device_name = 'sql-rights'),
+          array['owner new', 'sql-lea/claude new', 'sql-lea/claude new'],
+          'the three orders granted are stored new, the one changed is not');
+
+update public.hub_orders set status = 'taken', taken_at = now() where order_id = md5('lea-taken');
+select set_config('request.jwt.claims', '{"role": "service_role"}', true);
+set local role service_role;
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000a9',
+                                'sql-lea@example.invalid', 'sql-lea', '{sql-rights}', '{echo}'),
+          'updated', 'the service role narrows lea''s rule to echo through hub_member_add');
+select is(public.hub_member_add('00000000-0000-4000-8000-00000000000a', '00000000-0000-4000-8000-0000000000ac',
+                                'sql-ned@example.invalid', 'sql-ned', '{sql-rights}', '{echo}'),
+          'added', 'and adds ned');
+reset role;
+select is((select array_agg(order_id) from public.hub_orders where asked_by = '00000000-0000-4000-8000-0000000000a9'),
+          array[md5('lea-taken')], 'the narrowed rule deletes lea''s new exec order and keeps her taken one');
+select is((select array_agg(detail ->> 'orders_deleted') from public.hub_audit
+           where action = 'member_add' and detail ->> 'user_id' = '00000000-0000-4000-8000-0000000000a9'),
+          array['1'], 'and its audit row counts the order deleted');
+select is((select array_agg(name || ' ' || kinds::text order by name) from public.hub_members
+           where user_id in ('00000000-0000-4000-8000-0000000000a9', '00000000-0000-4000-8000-0000000000ac')),
+          array['sql-lea {echo}', 'sql-ned {echo}'], 'lea has her new rule and ned his');
+
+-- Auth deletes a user (the admin API the function calls) as supabase_auth_admin, the owner of auth.users.
+select ok(not has_table_privilege('supabase_auth_admin', 'public.hub_orders', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
+          and not has_table_privilege('supabase_auth_admin', 'public.hub_answers',
+                                      'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'),
+          'Auth''s role has no right on hub_orders or hub_answers');
+
+update public.hub_orders set status = 'answered', answered_at = now()
+where order_id in (md5('lea-taken'), md5('oscar-1'));
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, status, answered_at) values
+  (md5('max-jetson'), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000aa',
+   'sql-max', 'echo', 'blob', now() + interval '300 seconds', 'answered', now());
+insert into public.hub_answers (order_id, signed) values
+  (md5('lea-taken'), 'answer-lea'), (md5('oscar-1'), 'answer-oscar'), (md5('max-jetson'), 'answer-max');
+
+delete from auth.users where id = '00000000-0000-4000-8000-0000000000a9';
+select is((select count(*)::integer from public.hub_orders where asked_by = '00000000-0000-4000-8000-0000000000a9'), 0,
+          'deleting a member''s Auth user deletes the orders he asked');
+select is((select count(*)::integer from public.hub_answers where order_id = md5('lea-taken')), 0, 'and their answers');
+select is((select count(*)::integer from public.hub_members where user_id = '00000000-0000-4000-8000-0000000000a9'), 0,
+          'and his member row');
+select is((select count(*)::integer from public.hub_orders where order_id = md5('oscar-1')), 1,
+          'another caller''s order to the same device stays');
+
+delete from auth.users where id = '00000000-0000-4000-8000-0000000000d7';
+select is((select count(*)::integer from public.hub_orders where device = '00000000-0000-4000-8000-0000000000d7'), 0,
+          'deleting a device''s Auth user deletes the orders to it');
+select is((select count(*)::integer from public.hub_answers where order_id = md5('oscar-1')), 0, 'and their answers');
+select is((select count(*)::integer from public.hub_devices where name = 'sql-rights'), 0, 'and its device row');
+select is((select count(*)::integer from public.hub_answers where order_id = md5('max-jetson')), 1,
+          'the answer of an order to another device stays');
+
+-- Postgres runs a referential action as the owner of the referencing table, whoever deleted the referenced row: a role
+-- with no right on hub_answers deletes an answered order, and a trigger sees the delete of its answer run as the owner.
+create role hub_test_deleter nologin;
+grant hub_test_deleter to postgres;
+grant usage on schema extensions to hub_test_deleter;
+grant select, delete on table public.hub_orders to hub_test_deleter;
+create policy hub_test_deleter_all on public.hub_orders for all to hub_test_deleter using (true);
+create temp table cascade_seen (relname text, by_role text);
+grant insert on table cascade_seen to hub_test_deleter;
+create function public.hub_test_cascade_seen() returns trigger language plpgsql as $$
+begin
+  insert into pg_temp.cascade_seen values (tg_table_name, current_user);
+  return old;
+end
+$$;
+create trigger hub_test_cascade_seen before delete on public.hub_answers
+  for each row execute function public.hub_test_cascade_seen();
+select ok(not has_table_privilege('hub_test_deleter', 'public.hub_answers', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'),
+          'hub_test_deleter has no right on hub_answers');
+set local role hub_test_deleter;
+select lives_ok(format('delete from public.hub_orders where order_id = %L', md5('max-jetson')),
+                'hub_test_deleter deletes max''s answered order');
+reset role;
+select is((select array_agg(relname || ' ' || by_role) from pg_temp.cascade_seen),
+          array['hub_answers ' || (select pg_get_userbyid(relowner) from pg_catalog.pg_class
+                                   where oid = 'public.hub_answers'::regclass)],
+          'the cascade deletes its answer as the owner of hub_answers');
+select is((select count(*)::integer from public.hub_answers where order_id = md5('max-jetson')), 0,
+          'and the answer is gone');
+drop trigger hub_test_cascade_seen on public.hub_answers;
+
+select is((select username::text from cron.job where jobname = 'hub-orders-retention'),
+          (select pg_get_userbyid(relowner)::text from pg_catalog.pg_class where oid = 'public.hub_orders'::regclass),
+          'pg_cron runs hub_retention as the owner of hub_orders');
 
 select * from finish();
 rollback;
