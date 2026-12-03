@@ -101,7 +101,7 @@ func TestAnAnswerNotSignedForThisOrderByTheNodeKeyIsNotTaken(t *testing.T) {
 			f.loggedIn(t)
 			f.device(c.steps)
 			code, stdout, stderr := runMain("exec", testDevice, "--", "id")
-			if code != 1 || stdout != "" || !strings.Contains(stderr, c.says) {
+			if code != execFailed || stdout != "" || !strings.Contains(stderr, c.says) {
 				t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 		})
@@ -130,6 +130,17 @@ func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
 	}
 	if body := f.body("POST /rest/v1/rpc/order_ring"); !strings.HasPrefix(body, `{"p_order_id":"`) {
 		t.Errorf("order_ring's body %s", body)
+	}
+}
+
+func TestAnExecNobodyTakesExits255(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.orderLife = 200 * time.Millisecond })
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != execFailed || stdout != "" || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time: it was away or busy with another order\n") {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
@@ -202,7 +213,7 @@ func TestATakenOrderWithoutAnAnswerEnds(t *testing.T) {
 		f.change(id)
 	})
 	code, _, stderr := runMain("exec", testDevice, "--timeout-s", "1", "--", "sleep", "5")
-	if code != 1 || !strings.Contains(stderr, "device-access: taken, no answer: jetson-1 took order ") {
+	if code != execFailed || !strings.Contains(stderr, "device-access: taken, no answer: jetson-1 took order ") {
 		t.Fatalf("exec exit %d: %s", code, stderr)
 	}
 }
@@ -351,7 +362,7 @@ func TestAWaitWhoseReadsNeverReachTheHubSaysSoAtItsDeadline(t *testing.T) {
 		f.change(id)
 	})
 	code, _, stderr := runMain("exec", testDevice, "--timeout-s", "1", "--", "true")
-	if code != 1 || !strings.Contains(stderr, "the hub could not be reached to read order ") || !strings.Contains(stderr, "503") {
+	if code != execFailed || !strings.Contains(stderr, "the hub could not be reached to read order ") || !strings.Contains(stderr, "503") {
 		t.Fatalf("exec exit %d, stderr %q", code, stderr)
 	}
 }
@@ -388,7 +399,7 @@ func TestARefusalOfTheHubSaysItsReason(t *testing.T) {
 		f.loggedIn(t)
 		f.with(func() { f.replies["/order"] = fakeReply{c.status, c.body} })
 		code, stdout, stderr := runMain("exec", testDevice, "--", "true")
-		if code != 1 || stdout != "" || stderr != c.say {
+		if code != execFailed || stdout != "" || stderr != c.say {
 			t.Errorf("exec exit %d, stdout %q, stderr %q; want %q", code, stdout, stderr, c.say)
 		}
 	}

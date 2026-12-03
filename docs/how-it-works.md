@@ -62,9 +62,9 @@ follows what happens in between. The code of each step:
 1. Not taken 5 s after `POST /order` answered: the CLI rings the device's doorbell again (`order_ring`) and says on
    stderr that the device has not taken the order yet, with when it was last seen. It rings again every 30 s.
 2. Still not taken at its expiry: `expired: <device> did not take the order in time: it was away or busy with another
-   order`, exit 1. Nothing ran.
-3. Taken, with no answer by the expiry plus the command's timeout plus 30 s: `taken, no answer`, exit 1. The command
-   may have run.
+   order`, exit 255 (`info`: 1). Nothing ran.
+3. Taken, with no answer by the expiry plus the command's timeout plus 30 s: `taken, no answer`, exit 255
+   (`info`: 1). The command may have run.
 4. The CLI reads its order's row once its socket is subscribed and on every event about it, so a change that came
    before the subscription is not lost.
 

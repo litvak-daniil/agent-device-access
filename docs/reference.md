@@ -72,15 +72,16 @@ Runs the command on the device and prints its output.
 3. stdout and stderr come back combined, on stdout. Output over 30720 bytes keeps its last 30720 under a first line
    `[device-access: output cut to its last 30720 of <N> bytes]`.
 4. The exit code is the command's. A refusal or an interruption exits 255 with
-   `device-access: <device> refused the order: <reason>` (or `interrupted`) on stderr.
+   `device-access: <device> refused the order: <reason>` (or `interrupted`) on stderr; so does every other failure of
+   `device-access` itself, so that a script tells it from the command's own exit code.
 5. `--agent NAME` (here and on `info`) labels the order: it is signed for `<your name>/<NAME>`, which the device's
    journal records. It uses your rule; an agent name gets no rule of its own.
 
 While the order waits: 5 s after the hub accepted it and the device has not taken it, stderr says
 `<device> has not taken the order yet (last seen ...); waiting until <time>` and the CLI rings the device again,
 then every 30 s. An order not taken within 300 s of signing ends with `expired: <device> did not take the order in
-time: it was away or busy with another order` (exit 1): nothing ran. A taken order with no answer by its expiry plus
-the timeout plus 30 s ends with `taken, no answer: ...` (exit 1): the command may have run.
+time: it was away or busy with another order` (exit 255, `info` 1): nothing ran. A taken order with no answer by its
+expiry plus the timeout plus 30 s ends with `taken, no answer: ...` (exit 255, `info` 1): the command may have run.
 
 ### `version`
 
@@ -204,7 +205,7 @@ any change; 2: the old install did not come back either.
 1. 0: done.
 2. 1: an error; one line on stderr starting `device-access:` says what failed and what to do.
 3. 2: a usage error; the list of commands goes to stderr. `upgrade` also exits 2 when its rollback failed.
-4. `exec`: the command's exit code, or 255 when the device refused or interrupted the order.
+4. `exec`: the command's exit code, or 255 for every other failure but a usage error, as `ssh` does.
 
 ## Environment
 

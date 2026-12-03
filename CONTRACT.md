@@ -183,13 +183,14 @@ backoff 1, 2, 5, 10, 30 s.
    is tried again until the order's deadline.
 5. Not `taken` 5 s after `POST /order` answered: the CLI calls `order_ring` and says on stderr that the device has not
    taken the order yet, with the device's `last_seen`; it rings again every 30 s until `exp`. Still `new` at `exp`:
-   `expired: <device> did not take the order in time: it was away or busy with another order`, exit 1. The CLI counts
-   `exp` on its own clock, as the moment `POST /order` answered plus `exp - issued_at` of the signed order (both of the
-   hub's clock), so a local clock that is off moves none of its deadlines.
+   `expired: <device> did not take the order in time: it was away or busy with another order` (exit 255, `info` 1).
+   The CLI counts `exp` on its own clock, as the moment `POST /order` answered plus `exp - issued_at` of the signed
+   order (both of the hub's clock), so a local clock that is off moves none of its deadlines.
 6. The device checks the order (Node checks), runs it, signs the answer and calls `node_answer`: status `answered`.
 7. On `answered` the CLI reads the answer from `hub_answers` and takes it only when the order's `host_key` signed it
    and its `order_id` and `host` are the order's; it prints the output and exits with the command's exit code (255 for
-   a refusal or an interruption). `taken` with no answer by `exp + timeout_s + 30`: `taken, no answer`, exit 1.
+   a refusal or an interruption). `taken` with no answer by `exp + timeout_s + 30`: `taken, no answer` (exit 255,
+   `info` 1).
 
 ## Node checks; the first failure refuses the order with that reason
 
@@ -274,5 +275,5 @@ Every replaced file is written as a temp file, fsynced, renamed, and the directo
    session for that email, and keeps the session in the store item `session-<hex SHA-256 of the lowercased email>`,
    never in the `session` of `login`.
 3. Exit codes: 0 done; 1 a device-access error; 2 a usage error, and for `upgrade` also an old install that did not
-   come back after a failed upgrade; for `exec`, the device's exit code, or 255 when the order was refused or
-   interrupted.
+   come back after a failed upgrade; for `exec`, the device's exit code, or 255 for every other failure but a usage
+   error, as `ssh` does.

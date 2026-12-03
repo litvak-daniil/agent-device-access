@@ -120,11 +120,12 @@ func TestABadConfigurationBeatsTheUsage(t *testing.T) {
 	newFakeHub(t)
 	t.Setenv(hubEnv, "https://ref.supabase.co")
 	badLink := `device-access: DEVICE_ACCESS_HUB: "https://ref.supabase.co" is not a hub link https://<ref>.supabase.co#<publishable key>`
-	for _, args := range [][]string{{"bogus"}, {"status", "--nope"}, {"exec"}, {"login", "now"}, {"member", "a", "b"}, {"link"}} {
+	for _, args := range [][]string{{"bogus"}, {"status", "--nope"}, {"login", "now"}, {"member", "a", "b"}, {"link"}} {
 		checkDispatch(t, []dispatchCase{{args, 1, badLink}})
 	}
+	checkDispatch(t, []dispatchCase{{[]string{"exec"}, execFailed, badLink}})
 	t.Setenv("DEVICE_ACCESS_STORE", "bogus")
-	checkDispatch(t, []dispatchCase{{[]string{"exec", testDevice, "--", "true"}, 1, `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`}})
+	checkDispatch(t, []dispatchCase{{[]string{"exec", testDevice, "--", "true"}, execFailed, `DEVICE_ACCESS_STORE is "bogus"; it is keychain or file`}})
 }
 
 func TestUsageErrorsAndWhatACommandNeedsFirst(t *testing.T) {
@@ -138,7 +139,8 @@ func TestUsageErrorsAndWhatACommandNeedsFirst(t *testing.T) {
 		{[]string{"exec", testDevice}, 2, usageStart},
 		{[]string{"exec", "--timeout-s", "5"}, 2, usageStart},
 		{[]string{"exec", testDevice, "--sender", "claude", "--", "true"}, 2, usageStart},
-		{[]string{"exec", testDevice, "--timeout-s", "0", "--", "true"}, 1, "--timeout-s 0 is not 1 to 600"},
+		{[]string{"exec", testDevice, "--timeout-s", "0", "--", "true"}, execFailed, "--timeout-s 0 is not 1 to 600"},
+		{[]string{"exec", testDevice, "--", "true"}, execFailed, "no hub link: run device-access login <hub link>"},
 		{[]string{"info", testDevice, "now"}, 2, usageStart},
 		{[]string{"status", "--nope"}, 2, usageStart},
 		{[]string{"login", "--email", testEmail}, 2, usageStart},
