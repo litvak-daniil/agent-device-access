@@ -264,7 +264,7 @@ The state directory (0700) holds:
 4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
 5. `the hub refused the session ...: run device-access login`: the session ended; log in again.
 6. `... is not signed by <device>'s node key`: the answer is not taken. Tell the owner.
-7. The owner sees every order, refusal (up to 60 a minute and 500 a day per login), take, answer and change in the hub's
+7. The owner sees every order, refusal (up to 60 a minute and 250 a day per login), take, answer and change in the hub's
    `hub_audit` table and the function's log ([hub.md](hub.md#audit-and-retention)).
 
 ## Known limits
@@ -273,9 +273,10 @@ The state directory (0700) holds:
    What that means: [SECURITY.md](https://github.com/litvak-daniil/agent-device-access/blob/main/SECURITY.md).
 2. One order runs at a time on a device; a long `exec` (up to 600 s) holds the rest, which expire after 300 s.
 3. A device that is offline for the 300 s of an order's life misses it: nothing queues longer.
-4. The hub takes from one login, the owner's too, at most 60 orders a minute, and in any 24 hours at most 1000 orders
-   and 8 MiB of orders with their answers (then 429, which names the limit); at most 16384 bytes of arguments as JSON
-   per order, an `exec` command of about 16 KB (then 400).
+4. The hub takes from one login, the owner's too, at most 60 orders a minute, and in any 24 hours at most 500 orders
+   and 4 MiB of orders with their answers, an answer still to come counted as 256 KiB, so at most 15 orders wait for
+   their answers at once (then 429, which names the limit); at most 16384 bytes of arguments as JSON per order, an
+   `exec` command of about 16 KB (then 400).
 5. A device is Linux with systemd, macOS or Windows. Linux without systemd runs the node only by hand
    (`join --no-service`, then `run`).
 6. Pre-1.0, wire contract v4, no outside security audit.

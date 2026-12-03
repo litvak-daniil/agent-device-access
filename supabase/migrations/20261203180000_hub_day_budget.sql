@@ -1,10 +1,13 @@
--- A day's budget per login for orders, their answers and refusal rows, after 20261203160000_hub_recheck_fixes.sql: a
--- Free-plan project turns read-only past 500 MB of database (SECURITY.md "What the hub keeps" 5). Every statement can
--- run again.
--- 1. hub_order_add: 'day_orders_full' when the caller's orders of the last 24 hours number 1000; 'day_bytes_full' when
---    their signed orders with their answers, and this order, would come to over 8 MiB. Nothing is stored for either.
--- 2. hub_audit keeps at most 500 refusal rows per actor in the last 24 hours, besides the 60 a minute.
--- 3. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
+-- A day's budget per login for orders, their answers and the audit rows they make, after
+-- 20261203160000_hub_recheck_fixes.sql: a Free-plan project turns read-only past 500 MB of database (SECURITY.md
+-- "What the hub keeps" 5). Every statement can run again.
+-- 1. hub_order_add: 'day_orders_full' when the caller's orders of the last 24 hours number 500; 'day_bytes_full' when
+--    their signed orders with their answers, and this order, would come to over 4 MiB, an order that can still be
+--    answered counting 256 KiB for its answer. Nothing is stored for either.
+-- 2. hub_audit keeps at most 250 refusal rows per actor in the last 24 hours, besides the 60 a minute.
+-- 3. order_ring writes no audit row. node_take writes one only for a take that took or expired an order, so an order
+--    makes at most three rows: order, take, answer.
+-- 4. The index hub_orders (asked_by, created_at) serves the minute's and the day's counts. It replaces
 --    hub_orders_asked_by: the other reads by asked_by (the delete cascading from auth.users, the policy
 --    hub_orders_of_caller, hub_member_add's delete) use its first column.
 --
@@ -13,11 +16,11 @@
 --    outcomes there.
 -- 2. The old function on this migration takes 'day_orders_full' and 'day_bytes_full' for unknown outcomes and answers
 --    500 instead of 429 to a caller past his day; nothing is stored either way. The bound on refusal rows and the
---    index work with either function.
--- Undo: hub_order_add of 20261203140000_hub_limits.sql and hub_audit_refusal_bound of 20261203160000 run again; the
--- index may stay.
+--    index work with either function, and so does order_ring: the function does not read its audit rows.
+-- Undo: hub_order_add of 20261203140000_hub_limits.sql, hub_audit_refusal_bound of 20261203160000 and order_ring of
+-- 20261203120000_hub_review_fixes.sql run again; the index may stay.
 
--- ---- 3. one index for the caller's counts
+-- ---- 4. one index for the caller's counts
 
 create index if not exists hub_orders_asked_by_created_at on public.hub_orders (asked_by, created_at);
 drop index if exists public.hub_orders_asked_by;
@@ -30,23 +33,30 @@ create or replace function public.hub_order_add(
 ) returns text
 language plpgsql set search_path = '' as $$
 declare
-  c_day_orders constant integer := 1000;
-  c_day_bytes constant bigint := 8388608; -- 8 MiB
+  c_day_orders constant integer := 500;
+  c_day_bytes constant bigint := 4194304; -- 4 MiB
+  c_answer_reserve constant bigint := 262144; -- the largest answer node_answer takes, 256 KiB
   v_day_orders bigint;
   v_day_bytes bigint;
   v_device public.hub_devices;
   v_member public.hub_members;
 begin
   perform pg_advisory_xact_lock(hashtextextended('hub_order_add:' || p_by, 0));
-  -- octet_length of a stored text reads its size from the TOAST header, without decompressing it.
-  select count(*), coalesce(sum(octet_length(o.signed) + coalesce(octet_length(a.signed), 0)), 0)
+  -- An order without its answer reserves c_answer_reserve while it can still be answered: taken (node_answer takes
+  -- the answer of a taken order at any time), or new before its exp (node_take expires a new order past its exp
+  -- before it takes one). octet_length of a stored text reads its size from the TOAST header, without decompressing.
+  select count(*), coalesce(sum(octet_length(o.signed) + case
+           when a.order_id is not null then octet_length(a.signed)
+           when o.status = 'taken' or (o.status = 'new' and o.exp > now()) then c_answer_reserve
+           else 0
+         end), 0)
   into v_day_orders, v_day_bytes
   from public.hub_orders as o left join public.hub_answers as a on a.order_id = o.order_id
   where o.asked_by = p_by and o.created_at > now() - interval '24 hours';
   if v_day_orders >= c_day_orders then
     return 'day_orders_full';
   end if;
-  if v_day_bytes + octet_length(p_signed) > c_day_bytes then
+  if v_day_bytes + octet_length(p_signed) + c_answer_reserve > c_day_bytes then
     return 'day_bytes_full';
   end if;
   if (select count(*) from public.hub_orders where asked_by = p_by and created_at > now() - interval '1 minute') >= 60
@@ -73,14 +83,14 @@ begin
 end
 $$;
 
--- ---- 2. at most 500 refusal rows per actor in the last 24 hours, and 60 in the last minute
+-- ---- 2. at most 250 refusal rows per actor in the last 24 hours, and 60 in the last minute
 
 -- A refusal row past either bound is not written (null skips the insert); the caller is refused all the same. The
 -- lock: one count per actor at a time.
 create or replace function public.hub_audit_refusal_bound() returns trigger
 language plpgsql set search_path = '' as $$
 declare
-  c_day_refusals constant integer := 500;
+  c_day_refusals constant integer := 250;
 begin
   perform pg_advisory_xact_lock(hashtextextended('hub_audit_refusal_bound:' || new.actor, 0));
   if (select count(*) from public.hub_audit
@@ -97,3 +107,28 @@ begin
 end
 $$;
 revoke execute on function public.hub_audit_refusal_bound() from public, anon, authenticated, service_role;
+
+-- ---- 3. a ring is a doorbell: it writes no audit row. A ring within 5 s of the last changes nothing (the CLI rings
+-- at 5 s, then every 30 s).
+
+create or replace function public.order_ring(p_order_id text) returns text
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_member uuid := auth.uid();
+  v_now timestamptz := clock_timestamp();
+  v_status text;
+  v_exp timestamptz;
+  v_rung_at timestamptz;
+begin
+  select status, exp, rung_at into v_status, v_exp, v_rung_at from public.hub_orders
+  where order_id = p_order_id and asked_by = v_member
+  for update;
+  if not found then
+    raise exception 'not your order';
+  end if;
+  if v_status = 'new' and v_exp > v_now and (v_rung_at is null or v_rung_at <= v_now - interval '5 seconds') then
+    update public.hub_orders set rung_at = v_now where order_id = p_order_id;
+  end if;
+  return v_status;
+end
+$$;

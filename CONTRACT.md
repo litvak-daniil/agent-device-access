@@ -104,10 +104,12 @@ the content, of a deleted `hub_orders` row.
    `created_at`. Inserted only by `node_answer`. `authenticated` may `select` the answer of an order the policy of
    `hub_orders` shows it. Not in the publication.
 6. `hub_audit`: `id`, `at`, `actor` (uuid), `action`, `detail` (jsonb, never a secret, a command's text or an
-   output). One row per order granted or refused, take, answer, ring, device added, joined or removed, member added or
-   removed. Function and RPCs only. The trigger `hub_audit_refusal_bound` writes at most 60 refusal rows per actor in
-   the last minute and 500 in the last 24 hours, and drops the rest; the caller is refused the same either way. A
-   refusal without a session writes no row.
+   output). One row per order granted or refused, take that took or expired an order, answer, device added, joined or
+   removed, member added or removed; a ring writes none, so an order makes at most three rows (the action `ring` stays
+   for the rows written before `20261203180000_hub_day_budget.sql`). Function and RPCs only. A refusal's reason repeats
+   at most the first 100 characters of a value the caller sent, then `...`. The trigger `hub_audit_refusal_bound`
+   writes at most 60 refusal rows per actor in the last minute and 250 in the last 24 hours, and drops the rest; the
+   caller is refused the same either way. A refusal without a session writes no row.
 7. Retention: the `pg_cron` job `hub-orders-retention` deletes, once a day, the orders (and so their answers) created
    more than 7 days ago and the audit rows older than 90 days.
 
@@ -126,7 +128,7 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
    `answered`, `answered_at`.
 3. `order_ring(p_order_id text) returns text`: only for an order the caller asked (else it raises `not your order`):
    when it is `new`, unexpired and not rung in the last 5 s, it sets `rung_at = now()`, which rings the device's
-   doorbell again; otherwise it changes nothing. Returns the order's status.
+   doorbell again; otherwise it changes nothing. It writes no audit row. Returns the order's status.
 
 ## The function `hub` (`/functions/v1/hub/<route>`)
 
@@ -143,10 +145,11 @@ of at most 65536 bytes is refused with 400 before its body is read.
    every device. A member's rule is checked first, so a device it does not name gets the same 403 whether it exists
    or not. `args` is at most 16384 bytes of JSON. Within one transaction it reads the rule and the device, inserts the
    signed order (status `new`) and an audit row, so that a member removed a moment ago is refused at once. Each
-   caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 1000 orders, and at most 8 MiB
-   (8388608 bytes) of signed orders with their answers, counted with this order's blob and the answers stored so far.
-   A caller past either gets 429 whose message names that share; else one who has 60 orders created in the last
-   minute gets 429. Nothing is stored for any of them.
+   caller, the owner too, has a share of the last 24 hours (by `created_at`): at most 500 orders, and at most 4 MiB
+   (4194304 bytes) of signed orders with their answers, this order's blob included. An order without an answer that
+   can still get one (`taken`, or `new` before its `exp`) counts 262144 bytes, `node_answer`'s largest, in place of
+   its answer, and so does this order. A caller past either gets 429 whose message names that share; else one who
+   has 60 orders created in the last minute gets 429. Nothing is stored for any of them.
 2. `GET /me` (anyone logged in) → `{"user_id","email","name","owner","aal","kinds","devices":[{"name","node_key","kinds","last_seen","node_version"}]}`:
    the devices the caller's rule covers (the owner: all).
 3. `POST /devices/add` (owner) `{"name","kinds","hub","hub_key"}` → `{"invite","exp"}`. `hub` must be the project's own

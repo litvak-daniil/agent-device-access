@@ -7,7 +7,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = extensions, public;
 
-select plan(159);
+select plan(160);
 
 -- ---- the users, devices and members the scenarios start from
 
@@ -249,7 +249,7 @@ reset role;
 select is((select rung_at from public.hub_orders where order_id = repeat('2', 32)), (select rung_at from first_ring),
           'a ring within 5 s of the last leaves rung_at');
 select is((select count(*)::integer from public.hub_audit where action = 'ring' and detail ->> 'order_id' = repeat('2', 32)),
-          1, 'a ring within 5 s of the last writes no audit row');
+          0, 'a ring writes no audit row: it is a doorbell, not an action');
 update public.hub_orders set rung_at = rung_at - interval '6 seconds' where order_id = repeat('2', 32);
 select pg_temp.claims('00000000-0000-4000-8000-0000000000b0');
 set local role authenticated;
@@ -258,7 +258,7 @@ reset role;
 select ok((select o.rung_at > f.rung_at from public.hub_orders as o, first_ring as f where o.order_id = repeat('2', 32)),
           'a ring 5 s or more after the last sets rung_at again');
 select is((select count(*)::integer from public.hub_audit where action = 'ring' and detail ->> 'order_id' = repeat('2', 32)),
-          2, 'a ring 5 s or more after the last has its audit row');
+          0, 'nor does a ring 5 s or more after the last');
 
 -- ---- 6. deleted users take their rows and orders with them
 
@@ -417,10 +417,12 @@ reset role;
 
 -- ---- 11. at most 60 orders per caller in the last minute
 
-insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp)
+-- Answered, so that they reserve no 256 KiB for an answer in carl's day (15).
+insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, status)
 select md5('carl-' || i), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000c0',
-       'sql-carl', 'echo', 'blob', now() + interval '300 seconds'
+       'sql-carl', 'echo', 'blob', now() + interval '300 seconds', 'answered'
 from generate_series(1, 59) as i;
+insert into public.hub_answers (order_id, signed) select md5('carl-' || i), 'answer' from generate_series(1, 59) as i;
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('e', 32), 'sql-jetson', 'echo'),
           'granted', 'carl''s 60th order of the minute is granted');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000c0', 'sql-carl', repeat('f', 32), 'sql-jetson', 'echo'),
@@ -499,7 +501,7 @@ select ok(not has_function_privilege('service_role', 'public.hub_audit_refusal_b
           and not has_function_privilege('anon', 'public.hub_audit_refusal_bound()', 'execute'),
           'the trigger function is executable by no API role');
 
--- ---- 14. at most 1000 orders per caller in the last 24 hours, the owner too
+-- ---- 14. at most 500 orders per caller in the last 24 hours, the owner too
 
 insert into auth.users (id, email) values
   ('00000000-0000-4000-8000-0000000000a2', 'sql-gina@example.invalid'),
@@ -513,7 +515,7 @@ select is((select array_agg(indexdef order by indexname) from pg_catalog.pg_inde
           array['CREATE INDEX hub_orders_asked_by_created_at ON public.hub_orders USING btree (asked_by, created_at)'],
           'one index on hub_orders serves the reads by asked_by and the caller''s counts');
 
--- Orders an hour old: in the caller's day, not in his minute.
+-- Orders an hour old and past their exp, never taken: in the caller's day, not in his minute, no answer to come.
 create function pg_temp.past_orders(p_by text, p_sub text, p_count integer) returns void
 language sql as $$
   insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at)
@@ -522,20 +524,20 @@ language sql as $$
   from generate_series(1, p_count) as i
 $$;
 
-select pg_temp.past_orders('00000000-0000-4000-8000-0000000000a2', 'sql-gina', 999);
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-1000'), 'sql-jetson', 'echo'),
-          'granted', 'gina''s 1000th order of the last 24 hours is granted');
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-1001'), 'sql-jetson', 'echo'),
-          'day_orders_full', 'her 1001st is refused');
-select is((select count(*)::integer from public.hub_orders where order_id = md5('gina-1001')), 0,
+select pg_temp.past_orders('00000000-0000-4000-8000-0000000000a2', 'sql-gina', 499);
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-500'), 'sql-jetson', 'echo'),
+          'granted', 'gina''s 500th order of the last 24 hours is granted');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-501'), 'sql-jetson', 'echo'),
+          'day_orders_full', 'her 501st is refused');
+select is((select count(*)::integer from public.hub_orders where order_id = md5('gina-501')), 0,
           'an order refused for the day is not stored');
-select is((select count(*)::integer from public.hub_audit where action = 'order' and detail ->> 'order_id' = md5('gina-1001')),
+select is((select count(*)::integer from public.hub_audit where action = 'order' and detail ->> 'order_id' = md5('gina-501')),
           0, 'and has no order row in the audit');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-1'), 'sql-jetson', 'echo'),
           'granted', 'another caller''s orders of the day are counted apart');
 update public.hub_orders set created_at = now() - interval '24 hours 1 second'
 where order_id = md5('00000000-0000-4000-8000-0000000000a2-1');
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-1001'), 'sql-jetson', 'echo'),
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', md5('gina-501'), 'sql-jetson', 'echo'),
           'granted', 'an order older than 24 hours is not counted');
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp)
 select md5('gina-now-' || i), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a2',
@@ -545,30 +547,36 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a2', 'sql-gina', 
           'day_orders_full', 'with her minute and her day both full, the day is answered');
 
 select pg_temp.past_orders('00000000-0000-4000-8000-00000000000a', 'owner',
-                           999 - (select count(*)::integer from public.hub_orders
+                           499 - (select count(*)::integer from public.hub_orders
                                   where asked_by = '00000000-0000-4000-8000-00000000000a'
                                     and created_at > now() - interval '24 hours'));
-select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-1000'), 'sql-jetson', 'echo'),
-          'granted', 'the owner''s 1000th order of the last 24 hours is granted');
-select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-1001'), 'sql-jetson', 'echo'),
-          'day_orders_full', 'the owner''s 1001st is refused too');
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-500'), 'sql-jetson', 'echo'),
+          'granted', 'the owner''s 500th order of the last 24 hours is granted');
+select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-501'), 'sql-jetson', 'echo'),
+          'day_orders_full', 'the owner''s 501st is refused too');
 
--- ---- 15. at most 8 MiB (8388608 bytes) of signed orders with their answers per caller in the last 24 hours, the
--- owner too. pg_temp.order_add signs 37 bytes ('blob-' and 32 hex); hank's day holds hank-1 (37 bytes).
+-- ---- 15. at most 4 MiB (4194304 bytes) of signed orders with their answers per caller in the last 24 hours, the
+-- owner too; an order that can still be answered counts 256 KiB (262144 bytes) for its answer. pg_temp.order_add
+-- signs 37 bytes ('blob-' and 32 hex), so a new order counts 37 + 262144. hank's day holds hank-1, new and open.
 
 insert into public.hub_orders (order_id, device, device_name, asked_by, sub, kind, signed, exp, created_at, status)
 values (md5('hank-big'), '00000000-0000-4000-8000-0000000000d1', 'sql-jetson', '00000000-0000-4000-8000-0000000000a3',
-        'sql-hank', 'echo', repeat('x', 8388608 - 262144 - 37 * 3), now() - interval '1 hour' + interval '300 seconds',
-        now() - interval '1 hour', 'taken');
+        'sql-hank', 'echo', repeat('x', 4194304 - 3 * 262144 - 2 * 37 + 1),
+        now() - interval '1 hour' + interval '300 seconds', now() - interval '1 hour', 'taken');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-2'), 'sql-jetson', 'echo'),
-          'granted', 'below 8 MiB hank''s order is granted');
-insert into public.hub_answers (order_id, signed) values (md5('hank-big'), repeat('y', 262144));
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-3'), 'sql-jetson', 'echo'),
-          'granted', 'the order that brings his orders with their answers to exactly 8 MiB is granted');
-select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-4'), 'sql-jetson', 'echo'),
-          'day_bytes_full', 'the next is refused: the answer counts with its order');
-select is((select count(*)::integer from public.hub_orders where order_id = md5('hank-4')), 0,
+          'day_bytes_full', 'one byte past 4 MiB is refused, each open order (new, or taken without an answer) and '
+                            || 'this one counting 256 KiB for its answer');
+select is((select count(*)::integer from public.hub_orders where order_id = md5('hank-2')), 0,
           'an order refused for the day''s bytes is not stored');
+update public.hub_orders set status = 'answered', answered_at = now() where order_id = md5('hank-big');
+insert into public.hub_answers (order_id, signed) values (md5('hank-big'), repeat('y', 100));
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-2'), 'sql-jetson', 'echo'),
+          'granted', 'an answer of 100 bytes replaces its order''s 256 KiB');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-3'), 'sql-jetson', 'echo'),
+          'day_bytes_full', 'with hank-1 and hank-2 open, his next is refused');
+update public.hub_orders set exp = now() - interval '1 second' where order_id = md5('hank-1');
+select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', md5('hank-3'), 'sql-jetson', 'echo'),
+          'granted', 'a new order past its exp, which no take will hand out, reserves nothing');
 select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a1', 'sql-anna', md5('anna-day'), 'sql-jetson', 'echo'),
           'granted', 'another caller''s bytes of the day are counted apart');
 update public.hub_orders set created_at = now() - interval '24 hours 1 second' where order_id = md5('hank-big');
@@ -578,33 +586,33 @@ select is(pg_temp.order_add('00000000-0000-4000-8000-0000000000a3', 'sql-hank', 
 update public.hub_orders set created_at = now() - interval '25 hours'
 where asked_by = '00000000-0000-4000-8000-00000000000a';
 select is(public.hub_order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-big'), 'sql-jetson',
-                               rpad('jetson', 43, 'k'), 'owner', 'echo', repeat('x', 8388608),
+                               rpad('jetson', 43, 'k'), 'owner', 'echo', repeat('x', 4194304 - 262144),
                                extract(epoch from now())::double precision + 300),
-          'granted', 'the owner''s order that alone is 8 MiB is granted');
+          'granted', 'the owner''s order that with its 256 KiB for the answer comes to 4 MiB is granted');
 select is(pg_temp.order_add('00000000-0000-4000-8000-00000000000a', null, md5('owner-next'), 'sql-jetson', 'echo'),
           'day_bytes_full', 'the owner''s next is refused');
 
--- ---- 16. at most 500 refusal rows per actor in the last 24 hours, the owner too
+-- ---- 16. at most 250 refusal rows per actor in the last 24 hours, the owner too
 
 insert into public.hub_audit (actor, action, at)
-select '00000000-0000-4000-8000-0000000000a4', 'refuse', now() - interval '1 hour' from generate_series(1, 499);
+select '00000000-0000-4000-8000-0000000000a4', 'refuse', now() - interval '1 hour' from generate_series(1, 249);
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 499,
-          '499 refusal rows of the last 24 hours, none in the last minute, are written');
+           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 249,
+          '249 refusal rows of the last 24 hours, none in the last minute, are written');
 insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000a4', 'refuse');
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 500,
-          'the 500th is written');
+           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 250,
+          'the 250th is written');
 insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000a4', 'refuse');
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 500,
-          'the 501st is not');
+           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 250,
+          'the 251st is not');
 set local role service_role;
 select lives_ok($$insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000a4', 'refuse')$$,
                 'the service role''s insert of a refusal row past the day succeeds');
 reset role;
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 500,
+           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 250,
           'and writes no row');
 insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000a3', 'refuse');
 select is((select count(*)::integer from public.hub_audit
@@ -614,18 +622,18 @@ update public.hub_audit set at = now() - interval '24 hours 1 second'
 where id = (select min(id) from public.hub_audit where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse');
 insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-0000000000a4', 'refuse');
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 501,
+           where actor = '00000000-0000-4000-8000-0000000000a4' and action = 'refuse'), 251,
           'a refusal row older than 24 hours is not counted');
 
 insert into public.hub_audit (actor, action, at)
-select '00000000-0000-4000-8000-00000000000a', 'refuse', now() - interval '1 hour' from generate_series(1, 500);
+select '00000000-0000-4000-8000-00000000000a', 'refuse', now() - interval '1 hour' from generate_series(1, 250);
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-00000000000a' and action = 'refuse'), 500,
-          'the owner''s 500 refusal rows of the last 24 hours are written');
+           where actor = '00000000-0000-4000-8000-00000000000a' and action = 'refuse'), 250,
+          'the owner''s 250 refusal rows of the last 24 hours are written');
 insert into public.hub_audit (actor, action) values ('00000000-0000-4000-8000-00000000000a', 'refuse');
 select is((select count(*)::integer from public.hub_audit
-           where actor = '00000000-0000-4000-8000-00000000000a' and action = 'refuse'), 500,
-          'the owner''s 501st is not');
+           where actor = '00000000-0000-4000-8000-00000000000a' and action = 'refuse'), 250,
+          'the owner''s 251st is not');
 
 select * from finish();
 rollback;

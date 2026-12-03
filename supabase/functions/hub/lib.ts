@@ -152,11 +152,22 @@ export function makeInvite(invite: InviteFields) {
 
 // ---- checks; each returns why a value is refused, or null
 
+const ECHO_CHARS = 100;
+
+/**
+ * Text the caller sent, as a refusal's reason repeats it: its first ECHO_CHARS characters (code points, so no
+ * surrogate pair is split), then "..." when it was longer. The reason goes into hub_audit.
+ */
+export function echoed(text: string): string {
+  const characters = Array.from(text);
+  return characters.length <= ECHO_CHARS ? text : characters.slice(0, ECHO_CHARS).join("") + "...";
+}
+
 /** At least one kind, each known, none twice. */
 export function kindsProblem(kinds: unknown): string | null {
   if (!Array.isArray(kinds) || kinds.length === 0) return "kinds names no kind";
   for (const kind of kinds) {
-    if (typeof kind !== "string" || !KINDS.includes(kind)) return `the unknown kind ${JSON.stringify(kind)}`;
+    if (typeof kind !== "string" || !KINDS.includes(kind)) return `the unknown kind ${echoed(JSON.stringify(kind))}`;
   }
   if (new Set(kinds).size !== kinds.length) return "a kind is named twice";
   return null;
@@ -167,7 +178,9 @@ export function devicesProblem(devices: unknown): string | null {
   if (!Array.isArray(devices) || devices.length === 0) return "devices names no device";
   if (devices.length === 1 && devices[0] === ALL_DEVICES) return null;
   for (const name of devices) {
-    if (typeof name !== "string" || !NAME_PATTERN.test(name)) return `${JSON.stringify(name)} is not a device name`;
+    if (typeof name !== "string" || !NAME_PATTERN.test(name)) {
+      return `${echoed(JSON.stringify(name))} is not a device name`;
+    }
   }
   if (new Set(devices).size !== devices.length) return "a device is named twice";
   return null;
@@ -188,7 +201,7 @@ export function hubProblem(hub: unknown, supabaseUrl: string): string | null {
     return "hub is not an https:// URL without a path (or http://127.0.0.1:<port> on a local stack)";
   }
   const own = supabaseUrl === LOCAL_STACK_URL ? LOCAL_HUB.test(hub) : hub === supabaseUrl;
-  return own ? null : `hub ${hub} is not this project's URL`;
+  return own ? null : `hub ${echoed(hub)} is not this project's URL`;
 }
 
 // ---- the access token

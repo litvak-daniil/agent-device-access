@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import {
   b64,
   devicesProblem,
+  echoed,
   goJSON,
   hubProblem,
   importSeed,
@@ -148,4 +149,14 @@ test("readConfig names what is missing or malformed", () => {
   for (const [change, message] of cases) {
     assert.throws(() => readConfig({ ...ENV, ...change }), (error) => error instanceof Misconfigured && message.test(error.message));
   }
+});
+
+test("a value the caller sent is repeated in a reason cut to its first 100 characters", () => {
+  const long = "x".repeat(64000);
+  assert.equal(kindsProblem([long]), `the unknown kind "${"x".repeat(99)}...`);
+  assert.equal(devicesProblem([long]), `"${"x".repeat(99)}... is not a device name`);
+  const host = `https://${"h".repeat(64000)}.example.invalid`;
+  assert.equal(hubProblem(host, "https://hub.example.invalid"), `hub ${host.slice(0, 100)}... is not this project's URL`);
+  assert.equal(echoed("x".repeat(100)), "x".repeat(100));
+  assert.equal(echoed("😀".repeat(101)), "😀".repeat(100) + "...");
 });

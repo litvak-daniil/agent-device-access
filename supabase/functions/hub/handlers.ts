@@ -4,6 +4,7 @@
 import {
   b64,
   devicesProblem,
+  echoed,
   EMAIL_PATTERN,
   hex,
   hubProblem,
@@ -72,7 +73,8 @@ export type Db = {
   /**
    * "changed": the member, his rule or the device changed since the handler read them; "too_many": the caller stored
    * ORDERS_PER_MINUTE orders in the last minute; "day_orders_full": ORDERS_PER_DAY in the last 24 hours;
-   * "day_bytes_full": his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY.
+   * "day_bytes_full": his orders of the last 24 hours with their answers, and this one, would pass ORDER_BYTES_PER_DAY,
+   * an order that can still be answered counting 256 KiB for its answer.
    * Nothing stored for any of them.
    */
   addOrder(order: NewOrder): Promise<"granted" | "changed" | "too_many" | "day_orders_full" | "day_bytes_full">;
@@ -115,8 +117,8 @@ const MAX_BODY_BYTES = 64 * 1024;
 const MAX_ARGS_BYTES = 16 * 1024;
 const ORDERS_PER_MINUTE = 60; // hub_order_add's limit, supabase/migrations/20261203140000_hub_limits.sql
 // hub_order_add's limits per caller in the last 24 hours, supabase/migrations/20261203180000_hub_day_budget.sql
-const ORDERS_PER_DAY = 1000;
-const ORDER_BYTES_PER_DAY = 8 * 1024 * 1024; // signed orders with their answers
+const ORDERS_PER_DAY = 500;
+const ORDER_BYTES_PER_DAY = 4 * 1024 * 1024; // signed orders with their answers, 256 KiB for each answer still to come
 const MAX_EMAIL_CHARS = 254;
 const HUB_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,1024}$/; // a publishable key, or a legacy anon JWT
 const SECOND_FACTOR_TEXT =
@@ -163,7 +165,9 @@ async function dispatch(request: Request, deps: Deps, line: { route: string; use
   line.route = path;
   const config = readConfig(deps.env);
   const route = Object.hasOwn(ROUTES, path) ? ROUTES[path] : undefined;
-  if (route === undefined) throw new Refusal(404, `no route ${path}; the routes are ${Object.keys(ROUTES).join(" ")}`);
+  if (route === undefined) {
+    throw new Refusal(404, `no route ${echoed(path)}; the routes are ${Object.keys(ROUTES).join(" ")}`);
+  }
   if (request.method !== route.method) throw new Refusal(405, `${path} takes ${route.method}`);
   const caller = route.access === "none" ? NO_CALLER : await authenticate(request, deps, config);
   if (caller !== NO_CALLER) line.user = `${caller.id} aal=${caller.aal ?? "-"}`;
@@ -334,8 +338,9 @@ async function orderRoute(call: Call, deps: Deps) {
     throw new Refusal(429, text);
   }
   if (outcome === "day_bytes_full") {
-    const text = "with this order, your orders of the last 24 hours and their answers would pass " +
-      `${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login: try again later`;
+    const text = "with this order, your orders of the last 24 hours and their answers, 256 KiB counted for each answer " +
+      `still to come, would pass ${ORDER_BYTES_PER_DAY / (1024 * 1024)} MiB, the most the hub keeps for one login: ` +
+      "try again later";
     throw new Refusal(429, text);
   }
   call.note.push(`order=${orderId} device=${device.name} kind=${kind}`);

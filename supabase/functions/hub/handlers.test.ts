@@ -305,9 +305,9 @@ test("an order over the caller's 60 a minute is refused with 429 and audited", a
 
 test("an order past the caller's share of the last 24 hours is refused with 429 that names the share, and audited", async () => {
   const errors = {
-    day_orders_full: "you placed 1000 orders in the last 24 hours, the most the hub takes from one login: try again later",
-    day_bytes_full: "with this order, your orders of the last 24 hours and their answers would pass 8 MiB, the most the " +
-      "hub keeps for one login: try again later",
+    day_orders_full: "you placed 500 orders in the last 24 hours, the most the hub takes from one login: try again later",
+    day_bytes_full: "with this order, your orders of the last 24 hours and their answers, 256 KiB counted for each answer " +
+      "still to come, would pass 4 MiB, the most the hub keeps for one login: try again later",
   };
   for (const [outcome, error] of Object.entries(errors)) {
     for (const [user, body] of [
@@ -322,6 +322,18 @@ test("an order past the caller's share of the last 24 hours is refused with 429 
       assert.deepEqual(w.audit, [{ actor: user, action: "refuse", detail: { route: "/order", status: 429, reason: error } }]);
     }
   }
+});
+
+test("a refusal repeats at most 100 characters of what the caller sent, in its answer and its audit row", async () => {
+  const w = world();
+  const body = { email: "kim@example.invalid", name: "kim", devices: ["*"], kinds: ["x".repeat(64000)] };
+  const answer = await send(w, "POST", "/members/add", { token: token(OWNER), body });
+  const error = `the unknown kind "${"x".repeat(99)}...`;
+  assert.deepEqual(answer, { status: 400, body: { error } });
+  assert.deepEqual(w.audit, [{ actor: OWNER, action: "refuse", detail: { route: "/members/add", status: 400, reason: error } }]);
+  const path = await send(w, "GET", `/${"p".repeat(64000)}`, { token: token(OWNER) });
+  assert.equal(path.status, 404);
+  assert.ok(path.body.error.startsWith(`no route /${"p".repeat(99)}...; the routes are /order `), path.body.error);
 });
 
 // ---- the caller
