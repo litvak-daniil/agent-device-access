@@ -52,12 +52,13 @@ type JoinOptions struct {
 // serviceDir is a state directory the unit, the plist and the service's command line take without quoting.
 var serviceDir = regexp.MustCompile(`^[A-Za-z0-9/._:\\-]+$`)
 
-// Join installs the node with the invite on stdin; print shows one line.
+// Join installs the node with the invite on stdin; print shows one line. Without a service it writes only into
+// opts.Dir, so it needs no root: whoever may write there runs the node with device-access run.
 func Join(stdin io.Reader, print func(string), opts JoinOptions) error {
-	if err := requireAdmin(); err != nil {
-		return err
-	}
 	if !opts.NoService {
+		if err := requireAdmin(); err != nil {
+			return err
+		}
 		if err := requireServiceManager(); err != nil {
 			return err
 		}

@@ -14,7 +14,7 @@ additional_redirect_urls = ["http://127.0.0.1:53682/callback"]
 # the admin API). Supabase Auth has no switch for "email sign-up off, OAuth sign-up on": this one blocks new users on
 # every path but the admin API, and an existing user still signs in with Google once the provider's verified
 # email matches (identity linking: supabase/auth internal/api/external.go checks DisableSignup only when it would
-# create an account, not when it links one; docs/issuer.md quotes it).
+# create an account, not when it links one).
 enable_signup = false
 enable_anonymous_sign_ins = false
 enable_manual_linking = false

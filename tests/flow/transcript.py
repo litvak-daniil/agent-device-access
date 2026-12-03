@@ -1,196 +1,149 @@
-"""The flow test's transcript of every CLI call and device command; signed blobs and bundles are masked."""
+"""The flow tests' transcript: every CLI call and device command with its output and exit, masked, and the line that
+replays the run."""
 
-import json
+import getpass
+import os
 import re
 import shlex
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Self
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-# Git ignores it (.gitignore): a transcript names the hosts and paths of the machine that ran it.
+# Git ignores it (.gitignore): a transcript names the paths of the machine that ran it.
 TRANSCRIPTS = PROJECT_ROOT / "tests" / "flow" / "transcripts"
 
-SIGNED_BLOB = re.compile(r"[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{40,}")
-# A bundle (`device-access pass`) is b64 of JSON that starts with {"v":3,"typ":"bundle": a secret like an API key.
-BUNDLE = re.compile(r"eyJ2IjozLCJ0eXAiOiJidW5kbGUi[A-Za-z0-9_-]+")
+# A JWT (an access token) first: its three parts would read as a signed blob and a stray part.
+JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+# An order, an answer or an invite: b64(payload) "." b64(signature of 64 bytes).
+SIGNED_BLOB = re.compile(r"[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{80,}")
+PASSWORD_LINE = re.compile(r"(DEVICE_ACCESS_PASSWORD=)\S+")
 # A Supabase project's host (`<ref>.supabase.co`, the ref is 20 lowercase letters) names the owner's project.
 SUPABASE_HOST = re.compile(r"\b[a-z]{20}\.supabase\.(?:co|in)\b")
+PUBLISHABLE_KEY = re.compile(r"\bsb_publishable_[A-Za-z0-9_-]+")
+SECRET_KEY = re.compile(r"\bsb_secret_[A-Za-z0-9_-]+")
+# Test addresses end in .invalid (RFC 2606); any other address is a person's.
+REAL_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]*\.invalid\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 TEMP_DIRS = sorted({tempfile.gettempdir(), str(Path(tempfile.gettempdir()).resolve())}, key=len, reverse=True)
-VM = "device-access-test"
+# info answers with the machine's name, and pytest's temp dir carries the user's: both name a person.
+HOSTNAMES = sorted({socket.gethostname(), socket.gethostname().removesuffix(".local")}, key=len, reverse=True)
+PYTEST_TEMP = f"pytest-of-{getpass.getuser()}"
 
 
 def mask(text: str) -> str:
+    """The text without tokens, signed blobs, passwords, project hosts, keys, real emails, local paths and names."""
     text = text.replace(str(PROJECT_ROOT), "<repo>")
     for temp_dir in TEMP_DIRS:
         text = text.replace(temp_dir, "<tmp>")
-    text = text.replace(str(Path.home()), "~")
+    text = text.replace(str(Path.home()), "~").replace(PYTEST_TEMP, "pytest-of-<user>")
+    for hostname in HOSTNAMES:
+        text = text.replace(hostname, "<hostname>")
+    text = JWT.sub("<jwt>", text)
+    text = SIGNED_BLOB.sub("<signed blob>", text)
+    text = PASSWORD_LINE.sub(r"\1<password>", text)
     text = SUPABASE_HOST.sub("<project>.supabase.co", text)
-    return BUNDLE.sub("<bundle>", SIGNED_BLOB.sub("<signed blob>", text))
-
-
-@dataclass
-class Criterion:
-    passed: bool
-    detail: str
+    text = PUBLISHABLE_KEY.sub("sb_publishable_<key>", text)
+    text = SECRET_KEY.sub("<secret key>", text)
+    return REAL_EMAIL.sub("<email>", text)
 
 
 @dataclass
 class Transcript:
+    """Lines in the order the calls ended; secrets registered with hide() never reach the file."""
+
     path: Path
-    env: dict[str, str]
-    cli: Path
     lines: list[str] = field(default_factory=list)
-    criteria: dict[str, Criterion] = field(default_factory=dict)
-    measured: dict[str, Any] = field(default_factory=dict)
-    polls: int = 0
-    bundles: set[str] = field(default_factory=set)
+    secrets: set[str] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     @classmethod
-    def for_run(cls, name: str, env: dict[str, str], cli: Path) -> Self:
-        """tests/flow/transcripts/<UTC date>/<name>.txt and .json; an existing one is an earlier run's evidence."""
-        transcript = cls(TRANSCRIPTS / datetime.now(UTC).date().isoformat() / name, env, cli)
-        existing = [path for path in (transcript.txt_path, transcript.json_path) if path.exists()]
-        if existing:
-            raise FileExistsError(f"{existing[0]} is the evidence of an earlier run: give another --flow-run number")
+    def for_run(cls, name: str, replay: str) -> "Transcript":
+        """tests/flow/transcripts/<UTC date>/<UTC time>-<name>.txt, headed by the command that replays the run."""
+        now = datetime.now(UTC)
+        transcript = cls(TRANSCRIPTS / now.date().isoformat() / f"{now.strftime('%H%M%S')}-{name}.txt")
+        transcript.note(f"replay: {replay}")
         return transcript
 
-    @property
-    def txt_path(self) -> Path:
-        return self.path.with_suffix(".txt")
-
-    @property
-    def json_path(self) -> Path:
-        return self.path.with_suffix(".json")
-
-    def hide_bundle(self, bundle: str) -> str:
-        bundle = bundle.strip()
-        if bundle == "":
-            raise ValueError("the bundle is empty")
-        self.bundles.add(bundle)
-        return bundle
-
-    def device_access(
-        self,
-        *args: str,
-        timeout_s: float = 120.0,
-        env: dict[str, str] | None = None,
-        stdin: str | None = None,
-        quiet: bool = False,
-    ) -> subprocess.CompletedProcess[str]:
-        return self._run(["device-access", *args], [str(self.cli), *args], timeout_s, stdin, env, quiet)
-
-    def shell(self, line: str, timeout_s: float = 300.0, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-        return self._run([line], ["/bin/sh", "-c", line], timeout_s, stdin)
-
-    def device(
-        self, script: str, timeout_s: float = 120.0, *, quiet: bool = False, stdin: str | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        command = ["limactl", "shell", "--workdir", "/", VM, "sh", "-c", script]
-        return self._run([f"[device {VM}]", script], command, timeout_s, stdin, quiet=quiet)
-
-    def host(self, *command: str, timeout_s: float = 300.0) -> subprocess.CompletedProcess[str]:
-        return self._run(list(command), list(command), timeout_s)
+    def hide(self, secret: str) -> str:
+        if secret.strip() == "":
+            raise ValueError("an empty secret would hide nothing")
+        with self.lock:
+            self.secrets.add(secret)
+        return secret
 
     def note(self, text: str) -> None:
         with self.lock:
-            self.lines.append(f"[{_clock()}] # {mask(text)}")
+            self.lines.append(f"[{_clock()}] # {text}")
 
-    def record(self, name: str, passed: bool, detail: str) -> None:
-        with self.lock:
-            self.criteria[name] = Criterion(passed, mask(detail))
-        self.note(f"{name} {'PASS' if passed else 'FAIL'}: {detail}")
-
-    def hide_registered_bundles(self, text: str) -> str:
-        for bundle in sorted(self.bundles, key=len, reverse=True):
-            text = text.replace(bundle, "<bundle>")
-        return text
-
-    def write(self, run: int) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.lock:
-            text = self.hide_registered_bundles("\n".join(self.lines) + "\n")
-            criteria = {
-                name: {"passed": criterion.passed, "detail": self.hide_registered_bundles(criterion.detail)}
-                for name, criterion in self.criteria.items()
-            }
-            results = {"run": run, "criteria": criteria, "measured": self.measured, "polls_not_written": self.polls}
-            with self.txt_path.open("x") as written:
-                written.write(text)
-            with self.json_path.open("x") as written:
-                written.write(self.hide_registered_bundles(json.dumps(results, indent=2)) + "\n")
-        on_disk = self.txt_path.read_text() + self.json_path.read_text()
-        leaked = sum(bundle in on_disk for bundle in self.bundles)
-        if leaked:
-            raise RuntimeError(f"{leaked} registered bundle(s) reached {self.txt_path.name} or its .json")
-
-    def write_call(
-        self, started_at: str, shown: list[str], stdin: str | None, ended: str, stdout: str, stderr: str
-    ) -> None:
-        with self.lock:
-            self._write_command(started_at, shown, stdin)
-            self._write_ending(ended, stdout, stderr)
-
-    def _write_command(self, started_at: str, shown: list[str], stdin: str | None) -> None:
-        """Callers hold the lock."""
-        self.lines.append(f"[{started_at}] $ {mask(shlex.join(shown))}")
-        if stdin is not None:
-            self.lines.append("  stdin:")
-            self.lines.extend(f"    {line}" for line in mask(stdin).splitlines())
-
-    def _write_ending(self, ended: str, stdout: str, stderr: str) -> None:
-        """Callers hold the lock."""
-        self.lines.append(f"  {ended}")
-        for stream, text in (("stdout", stdout), ("stderr", stderr)):
-            if text:
-                self.lines.append(f"  {stream}:")
-                self.lines.extend(f"    {line}" for line in mask(text).splitlines())
-
-    def _run(
+    def run(
         self,
         shown: list[str],
         command: list[str],
-        timeout_s: float,
+        *,
+        env: dict[str, str],
         stdin: str | None = None,
-        env: dict[str, str] | None = None,
-        quiet: bool = False,
+        timeout_s: float,
     ) -> subprocess.CompletedProcess[str]:
-        """A quiet call is counted, not written, and a timeout is a failed poll (exit -1)."""
-        started = time.monotonic()
-        with self.lock:
-            if quiet:
-                self.polls += 1
-            else:
-                self._write_command(_clock(), shown, stdin)
+        """Runs command and writes shown, stdin, the exit and both outputs as one block when it ends."""
+        started_at, started = _clock(), time.monotonic()
         try:
             done = subprocess.run(
-                command,
-                env={**self.env, **(env or {})},
-                input=stdin,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-                cwd=PROJECT_ROOT,
+                command, env=env, input=stdin, capture_output=True, text=True, timeout=timeout_s, check=False
             )
         except subprocess.TimeoutExpired:
-            if quiet:
-                return subprocess.CompletedProcess(command, -1, "", "timed out")
-            with self.lock:
-                self.lines.append(f"  timed out after {timeout_s:.0f} s")
+            self.block(started_at, shown, stdin, f"timed out after {timeout_s:.0f} s", "", "")
             raise
-        if not quiet:
-            with self.lock:
-                self._write_ending(
-                    f"exit {done.returncode} in {time.monotonic() - started:.2f} s", done.stdout, done.stderr
-                )
+        ended = f"exit {done.returncode} in {time.monotonic() - started:.2f} s"
+        self.block(started_at, shown, stdin, ended, done.stdout, done.stderr)
         return done
+
+    def block(self, started_at: str, shown: list[str], stdin: str | None, ended: str, stdout: str, stderr: str) -> None:
+        lines = [f"[{started_at}] $ {shlex.join(shown)}"]
+        if stdin is not None:
+            lines += ["  stdin:", *(f"    {line}" for line in stdin.splitlines())]
+        lines.append(f"  {ended}")
+        for stream, text in (("stdout", stdout), ("stderr", stderr)):
+            if text:
+                lines += [f"  {stream}:", *(f"    {line}" for line in text.splitlines())]
+        with self.lock:
+            self.lines.extend(lines)
+
+    def attach(self, title: str, text: str) -> None:
+        """A file's text, a node's log say, under a title."""
+        with self.lock:
+            self.lines.append(f"[{_clock()}] # {title}:")
+            self.lines.extend(f"    {line}" for line in text.splitlines())
+
+    def masked(self) -> str:
+        with self.lock:
+            text = "\n".join(self.lines) + "\n"
+            secrets = sorted(self.secrets, key=len, reverse=True)
+        for secret in secrets:
+            text = text.replace(secret, "<secret>")
+        return mask(text)
+
+    def write(self) -> Path:
+        """Writes the masked lines; a registered secret that still reached the file is an error."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        text = self.masked()
+        with self.path.open("x") as written:
+            written.write(text)
+        leaked = sum(secret in text for secret in self.secrets)
+        if leaked:
+            raise RuntimeError(f"{leaked} registered secret(s) reached {self.path}")
+        return self.path
+
+
+def replay_command(variables: list[str]) -> str:
+    """The pytest command of this run, with the environment it reads named, not valued."""
+    env = " ".join(f'{name}="${name}"' for name in variables if name in os.environ)
+    return f"{env} uv run pytest {shlex.join(sys.argv[1:])}".strip()
 
 
 def _clock() -> str:

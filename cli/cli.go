@@ -28,25 +28,26 @@ everyone:
   mfa enroll                            add a second factor (TOTP)
   logout
   status                                who you are, your kinds and your devices
+  devices                               your devices, with their last seen
   info <device> [--agent NAME]
   exec <device> [--timeout-s 60] [--agent NAME] -- <command>
   version
 owner:
   add <device> [--kinds info,exec] [--os linux|macos|windows] [--arch A | --download-url URL] [--sha256 HEX]
   remove <device>
-  devices
   member add <email> --devices a,b|'*' [--kinds info,exec] [--name NAME] [--password-stdin]
   member remove <email>
   member list
   link                                  print the hub link for the members
   update <device> [--version vX.Y.Z | --download-url URL --sha256 HEX | --rollback] [--wait 5m]
-device (as root, or Administrator on Windows):
-  join - [--dir D] [--no-service] [--health-addr A]   the invite on stdin, as the line add prints pipes it
+device (as root, or Administrator on Windows; join --no-service and run need only the right to write D):
+  join - [--dir D] [--no-service] [--health-addr 127.0.0.1:7701]   the invite on stdin, as the line add prints pipes it
   run [--dir D]                         the node itself, what the service starts
-  check [--dir D]
-  uninstall [--purge]
+  check [--dir D]                       PASS or FAIL for the service, the node key, /health and hub_up
+  uninstall [--purge]                   --purge removes D too, with the node key
   upgrade --binary PATH [--wait 2m] [--detach]
   upgrade --rollback [--wait 2m] [--detach]
+  D, the state directory: /var/lib/device-access on Linux, /var/db/device-access on macOS, %ProgramData%\device-access on Windows
 environment:
   DEVICE_ACCESS_HUB                     the hub link; wins over the one login <hub link> kept
   DEVICE_ACCESS_EMAIL, DEVICE_ACCESS_PASSWORD   an agent's login, used when no session of that email is kept

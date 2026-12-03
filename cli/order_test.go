@@ -133,6 +133,65 @@ func TestAnOrderNobodyTakesIsRungThenExpires(t *testing.T) {
 	}
 }
 
+// The hub's clock is an hour off the local one either way: the order still lives its exp - issued_at from the moment
+// /order answered, and the ring says when that ends on the local clock.
+func TestTheWaitCountsTheOrdersLifeOnTheLocalClock(t *testing.T) {
+	shortDelays(t)
+	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+		t.Run(skew.String(), func(t *testing.T) {
+			f := newFakeHub(t)
+			f.loggedIn(t)
+			f.with(func() { f.orderLife, f.skew = 500*time.Millisecond, skew })
+			start := time.Now()
+			code, _, stderr := runMain("info", testDevice)
+			took := time.Since(start)
+			if code != 1 || !strings.HasSuffix(stderr, "device-access: expired: jetson-1 did not take the order in time\n") {
+				t.Fatalf("info exit %d, stderr %q", code, stderr)
+			}
+			if took < 450*time.Millisecond || took > 5*time.Second {
+				t.Errorf("gave up after %s; the order lives 500 ms", took)
+			}
+			until := start.Add(500 * time.Millisecond).UTC()
+			if !strings.Contains(stderr, "waiting until "+until.Format("15:04:05 UTC")) &&
+				!strings.Contains(stderr, "waiting until "+until.Add(time.Second).Format("15:04:05 UTC")) {
+				t.Errorf("the ring does not say the local end %s:\n%s", until.Format("15:04:05.000"), stderr)
+			}
+		})
+	}
+}
+
+// A taken order whose answer comes after the CLI saw it taken plus timeout_s and the grace, but before its exp plus
+// them, is still waited for: it may have waited for an order taken with it.
+func TestATakenOrderIsWaitedForUntilItsExpPlusTimeoutAndGrace(t *testing.T) {
+	shortDelays(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.orderLife, f.skew = time.Second, time.Hour })
+	f.device(func(f *fakeHub, id string) {
+		f.setStatus(id, "taken")
+		f.change(id)
+		time.Sleep(time.Second + answerGrace/2) // past taken + timeout_s 0 + grace, before exp + grace
+		f.answer(id, f.node, accepted("late\n", 0))
+		f.change(id)
+	})
+	code, stdout, stderr := runMain("info", testDevice)
+	if code != 0 || stdout != "late\n\n" {
+		t.Fatalf("info exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestAnOrderWhoseLifeIsNotOneTheCLIWaitsForIsNotWaitedFor(t *testing.T) {
+	for _, life := range []time.Duration{0, -time.Second, 2 * time.Hour} {
+		f := newFakeHub(t)
+		f.loggedIn(t)
+		f.with(func() { f.orderLife = life })
+		code, _, stderr := runMain("info", testDevice)
+		if code != 1 || !strings.Contains(stderr, "from issued_at to exp, not more than 0 and at most 1 hour") {
+			t.Errorf("an order living %s: info exit %d, stderr %q", life, code, stderr)
+		}
+	}
+}
+
 func TestATakenOrderWithoutAnAnswerEnds(t *testing.T) {
 	shortDelays(t)
 	f := newFakeHub(t)
@@ -184,6 +243,57 @@ func TestTheWaitSurvivesOneClosedSocket(t *testing.T) {
 	}
 	if joins := f.count("JOIN "); joins != 2 {
 		t.Errorf("%d joins", joins)
+	}
+}
+
+// CONTRACT.md "Realtime": after any close the CLI reconnects with backoff, and reads the row after each reconnect.
+func TestTheWaitReconnectsAfterEveryCloseAndReadsTheRowEachTime(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() { f.subscribe = false }) // no read follows a subscription: only the reconnects and the frames read
+	f.device(func(f *fakeHub, id string) {
+		f.setStatus(id, "taken")
+		for range 3 {
+			f.closeSockets()
+			f.waitJoined()
+		}
+		f.answer(id, f.node, accepted("after three closes\n", 0))
+		f.change(id)
+	})
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "after three closes\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if joins, reads := f.count("JOIN "), f.count("GET /rest/v1/hub_orders?"); joins != 4 || reads < 5 {
+		t.Errorf("%d joins and %d reads of the row; want 4 joins, and a read after /order, after each reconnect and on the change", joins, reads)
+	}
+}
+
+// With Realtime down for the whole wait, the reads after the attempts to reconnect find the answer before the deadline.
+func TestAWaitWithoutRealtimeFindsTheAnswerByTheReadsAfterItsAttempts(t *testing.T) {
+	shortBackoff(t)
+	f := newFakeHub(t)
+	f.loggedIn(t)
+	f.with(func() {
+		f.noSocket = true
+		f.onOrder = func(f *fakeHub, id string) {
+			go func() {
+				time.Sleep(300 * time.Millisecond)
+				f.answer(id, f.node, accepted("no doorbell\n", 0))
+			}()
+		}
+	})
+	start := time.Now()
+	code, stdout, stderr := runMain("exec", testDevice, "--", "true")
+	if code != 0 || stdout != "no doorbell\n" {
+		t.Fatalf("exec exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("the answer came after %s: the reads after the attempts did not find it", took)
+	}
+	if f.count("JOIN ") != 0 {
+		t.Error("a socket joined while Realtime was down")
 	}
 }
 

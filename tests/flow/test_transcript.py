@@ -1,153 +1,74 @@
-"""What a published transcript must never carry, and where a VM test's run writes it. Runs by default, no VM."""
+"""What a flow test's transcript must never carry, and what it keeps. Runs by default, without a hub."""
 
-import http.server
-import json
+import socket
+import sys
 import tempfile
-import threading
-import urllib.request
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from tests.flow import transcript
-from tests.flow.test_issuer import REFRESH_PATH, IssuerSetup, ProjectRelay, Scrubber
-from tests.flow.transcript import PROJECT_ROOT, Transcript, mask
+from tests.flow.transcript import Transcript, mask
 
-ECHO = Path("/bin/echo")
-ADMIN_EMAIL = "admin@example.test"
-
-
-def test_the_mask_hides_the_temp_dir_the_home_and_a_supabase_project_host() -> None:
-    temp_dir = tempfile.gettempdir()
-    line = f"{temp_dir}/run.log {Path.home()}/x https://abcdefghijklmnopqrst.supabase.co/functions/v1/issuer"
-
-    masked = mask(line)
-
-    assert masked == "<tmp>/run.log ~/x https://<project>.supabase.co/functions/v1/issuer"
+JWT_SAMPLE = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLW9mLXRoZS10b2tlbg"
+PUBLIC_KEY = "iwnT0PYA3W-6LgjxtnETGgpX1K4OX4Bw1n5b2ZGiinQ"
+SIGNED = "eyJ2Ijo0LCJ0eXAiOiJvcmRlciJ9." + "A" * 86
 
 
-def test_the_mask_hides_the_resolved_temp_dir_too() -> None:
-    resolved = str(Path(tempfile.gettempdir()).resolve())
-
-    assert mask(f"{resolved}/a") == "<tmp>/a"
-
-
-def test_a_transcript_is_written_into_a_directory_that_does_not_exist_yet(tmp_path: Path) -> None:
-    directory = tmp_path / "transcripts" / "2026-12-01"
-    t = Transcript(directory / "v3-quick-start-run1", {}, tmp_path / "device-access")
-    t.note("quick start run 1")
-    t.record("Q1", True, "1 lines")
-
-    t.write(1)
-
-    assert sorted(path.name for path in directory.iterdir()) == ["v3-quick-start-run1.json", "v3-quick-start-run1.txt"]
-    text = (directory / "v3-quick-start-run1.txt").read_text()
-    assert [line.split("] ", 1)[1] for line in text.splitlines()] == ["# quick start run 1", "# Q1 PASS: 1 lines"]
-    results = json.loads((directory / "v3-quick-start-run1.json").read_text())
-    criteria = {"Q1": {"passed": True, "detail": "1 lines"}}
-    assert results == {"run": 1, "criteria": criteria, "measured": {}, "polls_not_written": 0}
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        (f"Authorization: Bearer {JWT_SAMPLE}", "Authorization: Bearer <jwt>"),
+        (f"printf '%s\\n' '{SIGNED}' | sudo", "printf '%s\\n' '<signed blob>' | sudo"),
+        ("DEVICE_ACCESS_PASSWORD=Zk3-9_x", "DEVICE_ACCESS_PASSWORD=<password>"),
+        ("https://abcdefghijklmnopqrst.supabase.co/functions/v1/hub", "https://<project>.supabase.co/functions/v1/hub"),
+        ("http://127.0.0.1:54321#sb_publishable_ACJ-1_x", "http://127.0.0.1:54321#sb_publishable_<key>"),
+        ("apikey sb_secret_N7x-1", "apikey <secret key>"),
+        ("owner anna@example.com", "owner <email>"),
+        ("member e2e-1-person@example.invalid", "member e2e-1-person@example.invalid"),
+        (f"{tempfile.gettempdir()}/flow0 {Path.home()}/x", "<tmp>/flow0 ~/x"),
+        (f'{{"hostname":"{socket.gethostname()}"}}', '{"hostname":"<hostname>"}'),
+        (f"node key {PUBLIC_KEY}", f"node key {PUBLIC_KEY}"),
+    ],
+)
+def test_the_mask_hides_secrets_and_names_and_keeps_public_keys_and_test_addresses(text: str, masked: str) -> None:
+    assert mask(text) == masked
 
 
-def test_a_run_s_transcript_goes_to_tests_flow_transcripts_under_the_utc_date_the_run_started(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(transcript, "TRANSCRIPTS", tmp_path)
-    before = datetime.now(UTC).date().isoformat()
-    t = Transcript.for_run("v3-flow-run1", {}, PROJECT_ROOT / "bin" / "device-access")
-    after = datetime.now(UTC).date().isoformat()
-
-    assert t.path in {tmp_path / before / "v3-flow-run1", tmp_path / after / "v3-flow-run1"}
-
-
-def test_a_second_run_with_the_same_number_is_refused_and_keeps_the_first_transcript(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.setattr(transcript, "TRANSCRIPTS", tmp_path)
-    first = Transcript.for_run("v3-flow-run1", {}, ECHO)
-    first.note("the failed run")
-    first.write(1)
-
-    with pytest.raises(FileExistsError, match="another --flow-run number"):
-        Transcript.for_run("v3-flow-run1", {}, ECHO)
-
-    assert "the failed run" in first.txt_path.read_text()
-
-
-def test_a_registered_bundle_is_masked_in_the_calls_before_and_after_its_registration_and_on_disk(
+def test_a_run_is_written_with_its_command_stdin_exit_and_outputs_and_a_hidden_secret_never_reaches_the_file(
     tmp_path: Path,
 ) -> None:
-    bundle = "not-a-v3-prefix-" + "A1b2C3d4" * 6
-    t = Transcript(tmp_path / "run", {}, ECHO)
-    t.device_access(bundle)
-    t.hide_bundle(f"{bundle}\n")
-    t.device_access("again", bundle)
-    t.record("X1", True, f"bundle {bundle}")
+    t = Transcript(tmp_path / "2026-12-03" / "120000-flow.txt")
+    secret = t.hide("s3cret-pw")
+    command = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read()); print('oops', file=sys.stderr)"]
 
-    t.write(1)
+    done = t.run(["[owner]", "device-access", "login"], command, env={}, stdin=f"anna\n{secret}\n", timeout_s=30)
+    path = t.write()
 
-    on_disk = t.txt_path.read_text() + t.json_path.read_text()
-    assert bundle not in on_disk
-    assert on_disk.count("<bundle>") == 6
-
-
-def test_a_quiet_call_is_counted_and_not_written_and_a_timeout_is_a_failed_poll(tmp_path: Path) -> None:
-    t = Transcript(tmp_path / "run", {}, Path("/bin/sleep"))
-
-    done = t.device_access("5", timeout_s=0.1, quiet=True)
-
-    assert (done.returncode, done.stderr, t.polls, t.lines) == (-1, "timed out", 1, [])
+    assert done.returncode == 0
+    lines = path.read_text().splitlines()
+    assert lines[0].endswith("] $ '[owner]' device-access login")
+    assert lines[1:4] == ["  stdin:", "    anna", "    <secret>"]
+    assert lines[4].startswith("  exit 0 in ")
+    assert lines[5:] == ["  stdout:", "    anna", "    <secret>", "  stderr:", "    oops"]
 
 
-def test_calls_from_several_threads_are_written_whole(tmp_path: Path) -> None:
-    t = Transcript(tmp_path / "run", {}, ECHO)
-    threads = [threading.Thread(target=t.device_access, args=(f"call{n}",)) for n in range(20)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+def test_a_secret_the_placeholder_holds_fails_the_write(tmp_path: Path) -> None:
+    t = Transcript(tmp_path / "flow.txt")
+    t.hide("secret")
+    t.note("the password is secret")
 
-    exits = [line for line in t.lines if line.startswith("  exit 0")]
-    printed = sorted(line.strip() for line in t.lines if line.startswith("    call"))
-    assert len(exits) == 20
-    assert printed == sorted(f"call{n}" for n in range(20))
+    with pytest.raises(RuntimeError, match="1 registered secret"):
+        t.write()
 
 
-class RefreshGrantAnswer(http.server.BaseHTTPRequestHandler):
-    """Supabase Auth's answer to a refresh grant, in the shape of its source; every POST gets it."""
+def test_a_run_goes_under_the_utc_date_and_is_headed_by_its_replay_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(transcript, "TRANSCRIPTS", tmp_path)
 
-    def do_POST(self) -> None:
-        self.rfile.read(int(self.headers["Content-Length"]))
-        user = {"id": "user-1", "email": ADMIN_EMAIL, "identities": [{"identity_data": {"email": ADMIN_EMAIL}}]}
-        tokens = {"access_token": "access-2", "token_type": "bearer", "expires_in": 3600, "refresh_token": "refresh-2"}
-        raw = json.dumps({**tokens, "user": user}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+    t = Transcript.for_run("flow", "uv run pytest -m hub tests/flow")
 
-    def log_message(self, format: str, *args: object) -> None:
-        return
-
-
-def test_the_issuer_relay_writes_a_refresh_grant_without_its_tokens_or_the_admin_email(tmp_path: Path) -> None:
-    project = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RefreshGrantAnswer)
-    threading.Thread(target=project.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{project.server_port}"
-    setup = IssuerSetup(url, "sb_publishable_fake-key", "sb_secret_fake-key", ADMIN_EMAIL, "not-sent")
-    t = Transcript(tmp_path / "run", {}, ECHO)
-    scrub = Scrubber()
-    scrub.hide_personal("admin email", ADMIN_EMAIL)
-    grant = json.dumps({"refresh_token": "refresh-1"}).encode()
-    try:
-        with ProjectRelay(t, scrub, setup) as relay:
-            urllib.request.urlopen(urllib.request.Request(relay.url + REFRESH_PATH, data=grant, method="POST")).close()
-    finally:
-        project.shutdown()
-        project.server_close()
-
-    written = "\n".join(scrub(line) for line in t.lines)
-    for value in ("refresh-1", "refresh-2", "access-2", ADMIN_EMAIL):
-        assert value not in written
-    assert "<refresh token of the owner's CLI>" in written
+    assert t.path.parent.parent == tmp_path
+    assert t.path.name.endswith("-flow.txt")
+    assert t.lines[0].endswith("# replay: uv run pytest -m hub tests/flow")

@@ -124,7 +124,8 @@ Each is `security definer` with `search_path = ''`, executable by `authenticated
 Called with `apikey: <publishable key>` and, except for `/join`, `Authorization: Bearer <the caller's access token>`;
 `verify_jwt` is off and the function checks the caller with Auth (`GET /auth/v1/user`). JSON in, JSON out; an error is
 `{"error": "<one sentence>"}` with 400 (bad request), 401 (no or bad session), 403 (a rule refuses), 404 (no such
-device or member), 409 (a name taken).
+route, device or member), 405 (a route called with another method), 409 (a name taken), 500 (`hub misconfigured:
+<what>` when a secret is missing or malformed, else `hub internal error; the function log has the cause`).
 
 1. `POST /order` (member or owner) `{"device","kind","args","agent"?}` → `{"order_id","exp","host_key","last_seen"}`.
    The caller's rule must name the device (or `*`) and the kind; the device must allow the kind; the owner may use
@@ -167,11 +168,14 @@ backoff 1, 2, 5, 10, 30 s.
 3. The device calls `node_take` on every frame whose row has status `new`, on the join reply, on the
    `Subscribed to PostgreSQL` system message (it comes up to 2.5 s after the join reply) and after every reconnect. An
    order is taken once: status `taken`; the member's channel sees the update.
-4. The CLI reads its order row once after `Subscribed to PostgreSQL`, so that a change before its subscription is not
-   lost, and again on every frame about its order.
+4. The CLI reads its order row when `POST /order` answered (its signed order gives the deadlines, 5), once after
+   `Subscribed to PostgreSQL`, so that a change before its subscription is not lost, after each attempt to reconnect
+   its socket, and on every frame about its order.
 5. Not `taken` 5 s after `POST /order` answered: the CLI calls `order_ring` and says on stderr that the device has not
    taken the order yet, with the device's `last_seen`; it rings again every 30 s until `exp`. Still `new` at `exp`:
-   `expired: <device> did not take the order in time`, exit 1.
+   `expired: <device> did not take the order in time`, exit 1. The CLI counts `exp` on its own clock, as the moment
+   `POST /order` answered plus `exp - issued_at` of the signed order (both of the hub's clock), so a local clock that is
+   off moves none of its deadlines.
 6. The device checks the order (Node checks), runs it, signs the answer and calls `node_answer`: status `answered`.
 7. On `answered` the CLI reads the answer from `hub_answers` and takes it only when the order's `host_key` signed it
    and its `order_id` and `host` are the order's; it prints the output and exits with the command's exit code (255 for
@@ -219,8 +223,9 @@ corrected time. A device has no order to check before its first take answers.
 The steps are Linux's (systemd); on macOS `join` installs a launchd daemon and on Windows a service, in the same
 order.
 
-1. `device-access join - [--dir D] [--no-service] [--health-addr A]` reads the invite from stdin. It needs root
-   (Administrator on Windows) and, unless `--no-service`, systemd. In this order: checks the invite; loads or makes
+1. `device-access join - [--dir D] [--no-service] [--health-addr A]` reads the invite from stdin. Unless
+   `--no-service`, it needs root (Administrator on Windows) and systemd; with `--no-service` it writes only into `<dir>`
+   and needs only the right to write there. In this order: checks the invite; loads or makes
    the node key in `<dir>`; calls `POST /join`; writes `node.json` and `login.json` (0600) in `<dir>` (0700); then,
    unless `--no-service`, copies its executable to `/usr/local/bin/device-access`, writes the unit
    `device-access-node.service` (`ExecStart=/usr/local/bin/device-access run --dir <dir>`, `Restart=always`,
@@ -252,5 +257,6 @@ Every replaced file is written as a temp file, fsynced, renamed, and the directo
 2. The session comes from the store (`login`: browser for Google or GitHub, or `--password`; `mfa enroll` adds TOTP).
    With `DEVICE_ACCESS_EMAIL` and `DEVICE_ACCESS_PASSWORD` set, the CLI logs in with them when the store holds no
    session for that email, and keeps the session in the store.
-3. Exit codes: 0 done; 1 a device-access error; 2 a usage error; for `exec`, the device's exit code, or 255 when the
-   order was refused or interrupted.
+3. Exit codes: 0 done; 1 a device-access error; 2 a usage error, and for `upgrade` also an old install that did not
+   come back after a failed upgrade; for `exec`, the device's exit code, or 255 when the order was refused or
+   interrupted.

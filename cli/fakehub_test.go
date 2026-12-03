@@ -52,8 +52,10 @@ type fakeHub struct {
 	me        string                      // GET /me's reply
 	orders    map[string]*fakeOrder       // by order id
 	orderLife time.Duration               // exp - issued_at
+	skew      time.Duration               // the hub's clock minus the local one
 	onOrder   func(f *fakeHub, id string) // the device, after the order is in its table and before /order answers
 	subscribe bool                        // Realtime says "Subscribed to PostgreSQL" after the join reply
+	noSocket  bool                        // Realtime answers every websocket with 503
 	sockets   []*websocket.Conn
 	topic     string
 	joined    chan string // the binding's filter of each join
@@ -271,7 +273,7 @@ func (f *fakeHub) function(w http.ResponseWriter, route string, body map[string]
 		args, _ := json.Marshal(body["args"])
 		var argsMap map[string]json.RawMessage
 		_ = json.Unmarshal(args, &argsMap)
-		now := float64(time.Now().UnixMilli()) / 1000
+		now := float64(time.Now().Add(f.skew).UnixMilli()) / 1000
 		sub := "alice"
 		if agent := text(body, "agent"); agent != "" {
 			sub += "/" + agent
@@ -342,6 +344,13 @@ func accepted(output string, code int) wire.Answer {
 
 // realtime is a Phoenix server: it answers the join and heartbeats, and change sends an UPDATE of an order's row.
 func (f *fakeHub) realtime(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	down := f.noSocket
+	f.mu.Unlock()
+	if down {
+		http.Error(w, "realtime is down", http.StatusServiceUnavailable)
+		return
+	}
 	if r.URL.Query().Get("apikey") != testKey {
 		http.Error(w, "no apikey", http.StatusUnauthorized)
 		return
@@ -440,6 +449,13 @@ func runMain(args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := Main(args, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
+}
+
+// shortBackoff makes a reconnect of the CLI's socket wait milliseconds.
+func shortBackoff(t *testing.T) {
+	before := reconnectBackoff
+	reconnectBackoff = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 100 * time.Millisecond}
+	t.Cleanup(func() { reconnectBackoff = before })
 }
 
 // shortDelays makes an order's wait take milliseconds.

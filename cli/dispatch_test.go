@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"flag"
 	"maps"
 	"os"
 	"path/filepath"
@@ -44,6 +45,49 @@ func TestTheUsageListsExactlyTheCommandsOfV4(t *testing.T) {
 		if strings.Contains(usage, gone) {
 			t.Errorf("the usage still names %q", gone)
 		}
+	}
+}
+
+// usageFlags is every --flag the usage's lines of the command name.
+func usageFlags(command string) []string {
+	var names []string
+	for _, line := range strings.Split(usage, "\n") {
+		if !strings.HasPrefix(line, "  "+command+" ") {
+			continue
+		}
+		for _, word := range strings.Fields(line) {
+			name, found := strings.CutPrefix(strings.Trim(word, "[]"), "--")
+			if found && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
+	return slices.Sorted(slices.Values(names))
+}
+
+func TestTheUsageNamesExactlyTheFlagsOfTheDevicesCommands(t *testing.T) {
+	runSet, _ := dirFlags("run")
+	checkSet, _ := dirFlags("check")
+	joinSet, _ := joinFlags()
+	uninstallSet, _ := uninstallFlags()
+	upgradeSet, _ := upgradeFlags()
+	for command, flags := range map[string]*flag.FlagSet{"run": runSet, "check": checkSet, "join": joinSet,
+		"uninstall": uninstallSet, "upgrade": upgradeSet} {
+		var accepted []string
+		flags.VisitAll(func(f *flag.Flag) { accepted = append(accepted, f.Name) })
+		if got, want := usageFlags(command), slices.Sorted(slices.Values(accepted)); !slices.Equal(got, want) {
+			t.Errorf("the usage names %v for %s, which takes %v", got, command, want)
+		}
+	}
+	_, opts := joinFlags()
+	_, upgrade := upgradeFlags()
+	for _, want := range []string{"--health-addr " + opts.HealthAddr + "]", "--wait " + strings.TrimSuffix(upgrade.wait.String(), "0s") + "]"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the usage does not show the default %q", want)
+		}
+	}
+	if !strings.Contains(usage, node.DefaultDir) {
+		t.Errorf("the usage does not name this system's state directory %s", node.DefaultDir)
 	}
 }
 
