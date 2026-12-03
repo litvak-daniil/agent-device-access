@@ -204,7 +204,7 @@ the new install runs; 1: it rolled back, or failed before any change; 2: the old
 
 `--rollback` does the same with `previous` in place of the new binary. When a run did not end (its process was
 killed, the power went) and left in `swap` a binary other than the installed one, the binary that ran before that run,
-`--rollback` installs that one instead.
+the next run moves it to `previous` first: `--rollback` installs it, and an upgrade keeps it for `--rollback`.
 
 ## Exit codes
 
@@ -218,7 +218,9 @@ killed, the power went) and left in `swap` a binary other than the installed one
 1. `DEVICE_ACCESS_HUB`: the hub link. It wins over the link `login` kept; `login` with another link refuses.
 2. `DEVICE_ACCESS_EMAIL`, `DEVICE_ACCESS_PASSWORD`: an agent's login, both or neither. When the store holds no usable
    session for that email, the CLI logs in with them and keeps the session in an item of its own (below). `login` and
-   `mfa enroll` refuse while `DEVICE_ACCESS_EMAIL` is set: unset both to log in, or add a factor, as yourself.
+   `mfa enroll` refuse while `DEVICE_ACCESS_EMAIL` is set: unset both to log in, or add a factor, as yourself. When
+   the hub refuses the agent's kept session (a new password, a revoked session), `logout` deletes it and the next
+   command logs in again with the password.
 3. `DEVICE_ACCESS_STORE`: `keychain` (the macOS login Keychain) or `file`. Unset: the Keychain on macOS, files
    elsewhere.
 4. `DEVICE_ACCESS_KEYCHAIN_SERVICE`: the Keychain service, default `device-access`.
@@ -269,7 +271,8 @@ The state directory (0700) holds:
 3. `taken, no answer`: the device took the order and its answer did not come. The command may have run: look before
    sending a changing command again.
 4. `the hub refused: ...`: the hub's own sentence names the rule or the device. A member asks the owner.
-5. `the hub refused the session ...: run device-access login`: the session ended; log in again.
+5. `the hub refused the session ...: run device-access login`: the session ended; log in again. An agent's shell
+   says `run device-access logout` instead: the next command logs in again with `DEVICE_ACCESS_PASSWORD`.
 6. `... is not signed by <device>'s node key`: the answer is not taken. Tell the owner.
 7. The owner sees every order, refusal (up to 60 a minute and 250 a day per login), take, answer and change in the hub's
    `hub_audit` table and the function's log ([hub.md](hub.md#audit-and-retention)).

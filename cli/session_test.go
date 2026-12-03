@@ -107,7 +107,8 @@ func TestLoginRefusesInAShellThatLogsInAsAnAgent(t *testing.T) {
 	useStdin(t, testEmail+"\n"+testPassword+"\n")
 	code, _, stderr := runMain("login", "--password", f.url+"/#"+testKey)
 	if code != 1 || !strings.HasSuffix(stderr, "device-access: DEVICE_ACCESS_EMAIL is set: this shell logs in as bot@example.invalid, "+
-		"an agent's login, without login; to log in as yourself, unset DEVICE_ACCESS_EMAIL and DEVICE_ACCESS_PASSWORD\n") {
+		"an agent's login, without login; after device-access logout the next command logs in again with DEVICE_ACCESS_PASSWORD; "+
+		"to log in as yourself, unset DEVICE_ACCESS_EMAIL and DEVICE_ACCESS_PASSWORD\n") {
 		t.Fatalf("login with DEVICE_ACCESS_EMAIL set exit %d: %s", code, stderr)
 	}
 	store, err := openStore()
@@ -121,6 +122,31 @@ func TestLoginRefusesInAShellThatLogsInAsAnAgent(t *testing.T) {
 	}
 	if calls := f.called(); len(calls) != 0 {
 		t.Errorf("the hub was called: %v", calls)
+	}
+}
+
+// The hub refuses an agent's session that is not near its end when Auth revoked it or the owner gave a new password.
+func TestAnAgentWhoseSessionTheHubRefusedLogsOutAndInAgain(t *testing.T) {
+	const passwordLogin = "POST /auth/v1/token?grant_type=password"
+	f := newFakeHub(t)
+	f.with(func() { f.me = memberMe })
+	t.Setenv(emailEnv, "bot@example.invalid")
+	t.Setenv(passwordEnv, testPassword)
+	if code, _, stderr := runMain("status"); code != 0 {
+		t.Fatalf("status exit %d: %s", code, stderr)
+	}
+	f.with(func() { f.tokens = map[string]string{} })
+	code, _, stderr := runMain("status")
+	if code != 1 || !strings.HasSuffix(stderr, "(the access token is not valid or has expired: log in again): "+
+		"run device-access logout, and the next command logs in again with DEVICE_ACCESS_PASSWORD\n") {
+		t.Fatalf("status with a refused session exit %d: %s", code, stderr)
+	}
+	code, _, stderr = runMain("logout")
+	if code != 0 || !strings.HasSuffix(stderr, "; the next command logs in again with DEVICE_ACCESS_PASSWORD\n") {
+		t.Fatalf("logout exit %d: %s", code, stderr)
+	}
+	if code, _, stderr := runMain("status"); code != 0 || f.count(passwordLogin) != 2 {
+		t.Fatalf("status after logout exit %d, %d password logins: %s", code, f.count(passwordLogin), stderr)
 	}
 }
 

@@ -69,8 +69,8 @@ func runLogin(e *env, args []string) error {
 	}
 	// The session would go to the store item of that email, and the next command would replace it with that login's.
 	if email := os.Getenv(emailEnv); email != "" {
-		return fmt.Errorf("%s is set: this shell logs in as %s, an agent's login, without login; to log in as yourself, unset %s and %s",
-			emailEnv, email, emailEnv, passwordEnv)
+		return fmt.Errorf("%s is set: this shell logs in as %s, an agent's login, without login; after device-access logout "+
+			"the next command %s; to log in as yourself, unset %s and %s", emailEnv, email, agentLogsInAgain, emailEnv, passwordEnv)
 	}
 	if link != "" {
 		parsed, err := hub.ParseLink(link)
@@ -360,7 +360,11 @@ func runLogout(e *env, args []string) error {
 	if err := e.store.Delete(sessionItem()); err != nil {
 		return err
 	}
-	e.out.say("deleted the session of %s from %s; device-access login logs in again", kept.Email, e.store.Where())
+	again := "device-access login logs in again"
+	if os.Getenv(emailEnv) != "" {
+		again = "the next command " + agentLogsInAgain
+	}
+	e.out.say("deleted the session of %s from %s; %s", kept.Email, e.store.Where(), again)
 	return nil
 }
 

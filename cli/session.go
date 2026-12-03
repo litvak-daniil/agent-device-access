@@ -123,6 +123,9 @@ func (e *env) fresh(c *hub.Client, s hub.Session) (hub.Session, error) {
 	return refreshed, nil
 }
 
+// An agent's shell logs in with its password only when it keeps no session of its own.
+const agentLogsInAgain = "logs in again with " + passwordEnv
+
 func (e *env) keep(s hub.Session) error {
 	return writeJSON(e.store, sessionItem(), keptSession{Hub: e.link.URL, Session: s})
 }
@@ -143,6 +146,10 @@ func refused(err error) error {
 	case !errors.As(err, &refusal):
 		return err
 	case refusal.Status == http.StatusUnauthorized:
+		if os.Getenv(emailEnv) != "" {
+			return fmt.Errorf("the hub refused the session (%s): run device-access logout, and the next command %s",
+				refusal.Message, agentLogsInAgain)
+		}
 		return fmt.Errorf("the hub refused the session (%s): run device-access login", refusal.Message)
 	case refusal.Status == http.StatusForbidden:
 		return fmt.Errorf("the hub refused: %s", refusal.Message)
